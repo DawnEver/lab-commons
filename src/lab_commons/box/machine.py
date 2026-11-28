@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
+from lab_commons.config import section
 from lab_commons.hpc._retired_compute import COMPUTE
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     'VENDOR_TOOLS',
     'ReserveTable',
     'UndeclaredSeat',
+    'declared',
     'own_reserve',
     'provided',
     'reserve_table',
@@ -220,6 +222,15 @@ def provided(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             raise ValueError(msg)
         out[name] = dict(facts)
     return out
+
+
+def declared() -> frozenset[str]:
+    """The names of this machine's ``[capabilities]`` tables, each validated by :func:`provided`.
+
+    A narrow read of the declaration: no supply probe runs and no seat is counted
+    (:func:`lab_commons.box.providers.seat_sizes` measures them).
+    """
+    return frozenset(provided(section('capabilities')))
 
 
 def watched(capabilities: Mapping[str, Mapping[str, Any]]) -> dict[str, tuple[str, ...]]:
