@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from test_hpc_prep import _BUILDING, _login_text
-from test_hpc_run import COST, MACHINE, POLICY, SHA, FakeRunCluster
+from test_hpc_run import MACHINE, POLICY, SHA, FakeRunCluster
 
 from lab_commons.hpc import pytest_item
 from lab_commons.hpc.builds import Builds
@@ -103,7 +103,7 @@ def test_each_item_is_a_cell_its_exit_decides_and_a_raise_is_an_environment_erro
 
 def test_the_prep_collects_through_the_entry_items_never_pytest() -> None:
     fake = FakeRunCluster()
-    submit_run(_spec(), MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     assert f'{ENTRY_MODULE}.py {_FAKE}:items {SHA}' in fake.prep
     assert 'pytest' not in fake.prep.split('"$P/collected.sh"')[1], 'no pytest collection for an entry part'
     sent = _login_text(fake)
@@ -137,10 +137,10 @@ class _EntryCluster(FakeRunCluster):
 
 def test_gather_records_each_entry_item_as_a_cell_named_by_its_node(tmp_path: Path) -> None:
     fake = _EntryCluster(tmp_path)
-    submit_run(_spec(), MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     record = None
     for _ in range(3):
-        record = gather_run(SHA, PART, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
+        record = gather_run(SHA, PART, MACHINE, lambda _g: fake, policy=POLICY)
         if record is not None:
             break
     assert record is not None

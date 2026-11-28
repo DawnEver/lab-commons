@@ -149,7 +149,7 @@ def test_run_submit_at_hard_is_no_room(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run_module, 'submit_prep', lambda *_a, **_k: built.append('prep'))
     machine = Machine(session=None, grants=(_grant(),))
     with pytest.raises(run_module.NoRoom, match='HOME-QUOTA-HARD: run submit'):
-        run_module.submit_run(RunSpec(sha='a' * 40, repo_url='u'), machine, lambda _g: home, cost=None, policy=None)
+        run_module.submit_run(RunSpec(sha='a' * 40, repo_url='u'), machine, lambda _g: home, policy=None)
     assert built == []
 
 

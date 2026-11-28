@@ -20,6 +20,10 @@ The dev-lab tick reads the account's build state through :func:`env_ready` and :
 AN ENVIRONMENT PREP JOB (:func:`submit_env_prep`) is the same door for a served repo's own environment: the cron
 tick, ON the login node, ``sbatch``-es a shell line as one job of the account's grant keyed by the environment key,
 and never queues a second one for a key in flight.
+
+WHAT A PREP JOB ASKS is DECLARED, never the per-test cost: the repo's ``[tool.lab_commons.hpc] prep`` (memory,
+CPUs, wall as quantities; :class:`lab_commons.hpc.builds.PrepAsk` holds the family defaults). An ask no grant's
+ceiling can ever hold is refused by name before anything is ``sbatch``-ed (:class:`PrepUnsatisfiable`).
 """
 
 from __future__ import annotations
@@ -28,10 +32,10 @@ import shlex
 from pathlib import Path
 from typing import Final
 
-from lab_commons.hpc.builds import Builds
+from lab_commons.hpc.builds import Builds, PrepAsk, prep_ask
 from lab_commons.hpc.cluster import Runner, local_runner, probe
 from lab_commons.hpc.config import Cost, Policy
-from lab_commons.hpc.grants import Machine, load_grants
+from lab_commons.hpc.grants import Grant, Machine, load_grants
 from lab_commons.hpc.layout import BIN, ENVS, NATIVE, PACKS, REQUIRE_ROOT, RUNS
 from lab_commons.hpc.plan import Plan, allocate
 from lab_commons.hpc.shell import (
@@ -45,24 +49,24 @@ from lab_commons.hpc.shell import (
     needs_script,
     pack,
 )
+from lab_commons.hpc.slurm import Snapshot
 
 __all__ = [
     'INSTALLED',
-    'PREP_SECONDS',
     'STEPS',
+    'PrepUnsatisfiable',
     'env_prep_dir',
     'env_prep_name',
     'env_ready',
+    'prep_cost',
     'prep_dir',
     'prep_needed',
     'prep_script',
     'read_prep',
+    'refuse_unsatisfiable',
     'submit_env_prep',
     'submit_prep',
 ]
-
-#: The wall a prep job asks: a cold env plus a cold native build, measured well under it.
-PREP_SECONDS: Final = 3600
 
 #: The stamp a finished keyed build leaves in its directory (:func:`lab_commons.hpc.shell.keyed_build`).
 INSTALLED: Final = '.lab-ci-installed'
@@ -75,6 +79,40 @@ _STEP: Final = 'LAB_CI_PREP_STEP'
 
 #: Marks each file's start in :func:`read_prep`'s one read.
 _FILE: Final = '@@@ prep-file'
+
+
+class PrepUnsatisfiable(ValueError):
+    """A declared prep ask no grant's ceiling can ever hold: a declaration to correct, never a wait."""
+
+
+def prep_cost(ask: PrepAsk) -> Cost:
+    """The one-task :class:`~lab_commons.hpc.config.Cost` of a prep job asking *ask*."""
+    return Cost(cpus=ask.cpus, mem_gb=ask.mem_gb, seconds=ask.seconds)
+
+
+def refuse_unsatisfiable(ask: PrepAsk, snapshots: list[tuple[Grant, Snapshot]]) -> None:
+    """Refuse *ask* by name when no grant's CEILING (memory, CPUs; ``None`` is none) could ever hold it.
+
+    Only the ceiling is read: a grant busy NOW holds the job later, so headroom is :func:`allocate`'s to judge.
+    """
+    held = [
+        g
+        for g, s in snapshots
+        if (s.quota.mem_mb is None or s.quota.mem_mb >= ask.mem_gb * 1024)
+        and (s.quota.cpus is None or s.quota.cpus >= ask.cpus)
+    ]
+    if held or not snapshots:
+        return
+    ceilings = '; '.join(
+        f'{g.name}: mem {"none" if s.quota.mem_mb is None else f"{s.quota.mem_mb / 1024:g} GiB"}, '
+        f'cpus {"none" if s.quota.cpus is None else f"{s.quota.cpus:g}"}'
+        for g, s in snapshots
+    )
+    msg = (
+        f'[tool.lab_commons.hpc] prep = {{ mem = "{ask.mem_gb:g} GiB", cpus = {ask.cpus} }} fits no grant ceiling '
+        f'({ceilings}): declare a prep the grant can hold, or a grant that holds it'
+    )
+    raise PrepUnsatisfiable(msg)
 
 
 def prep_dir(sha: str, part: str) -> str:
@@ -245,8 +283,9 @@ def submit_env_prep(
 
     Runs ON the account's login node (the cron tick) through *run*, its own shell: only ``squeue``, ``sacct``,
     ``cat``, ``tail``, ``mkdir`` and ``sbatch`` reach it. The job is the prep job's shape -- one task of the
-    grant :func:`~lab_commons.hpc.plan.allocate` picks among *machine*'s (default: this login's ``[hpc]``),
-    :data:`PREP_SECONDS` of wall -- named :func:`env_prep_name`, its log in :func:`env_prep_dir` under *root*.
+    grant :func:`~lab_commons.hpc.plan.allocate` picks among *machine*'s (default: this login's ``[hpc]``), asking
+    what *checkout*'s ``[tool.lab_commons.hpc] prep`` declares (:class:`PrepUnsatisfiable` when no grant can) --
+    named :func:`env_prep_name`, its log in :func:`env_prep_dir` under *root*.
 
     - a job of that name queued or running: ``job <id> already queued for <key>``, nothing submitted;
     - the last job of *key* ended non-zero (``sacct``) and its log is there, under the same *kit*:
@@ -282,15 +321,17 @@ def submit_env_prep(
             why = f'job {last} failed under kit {under or "(unrecorded)"}, not {kit}: '
         else:
             return f'job {last} failed: {where}/prep.log: {failed}'
+    ask = prep_ask(run(f'cat {shlex.quote(checkout.as_posix())}/pyproject.toml 2>/dev/null || true', None))
     grants = (machine or load_grants()).grants
     snapshots = [(g, probe(run, g.slurm_account, exclude=g.exclude_nodes)) for g in grants]
+    refuse_unsatisfiable(ask, snapshots)
     _, plan = allocate(
         1,
-        Cost(seconds=PREP_SECONDS),
+        prep_cost(ask),
         snapshots,
         session=None,
-        policy=Policy(shard_minutes_max=PREP_SECONDS / 60),
-        seconds=[PREP_SECONDS],
+        policy=Policy(shard_minutes_max=ask.seconds / 60),
+        seconds=[ask.seconds],
         rerun_safe=True,
     )
     run(

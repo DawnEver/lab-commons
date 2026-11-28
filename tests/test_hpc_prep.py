@@ -10,12 +10,21 @@ import json
 from pathlib import Path
 
 import pytest
-from test_hpc_run import COST, MACHINE, POLICY, SHA, FakeRunCluster, _gather
+from test_hpc_run import MACHINE, POLICY, SHA, FakeRunCluster, _gather
 
-from lab_commons.hpc.builds import Builds
+from lab_commons.hpc.builds import Builds, PrepAsk, read_builds
+from lab_commons.hpc.declared import InvalidDeclaration
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.plan import Plan
-from lab_commons.hpc.prep import env_ready, prep_dir, prep_needed, prep_script, read_prep, submit_env_prep
+from lab_commons.hpc.prep import (
+    PrepUnsatisfiable,
+    env_ready,
+    prep_dir,
+    prep_needed,
+    prep_script,
+    read_prep,
+    submit_env_prep,
+)
 from lab_commons.hpc.run import submit_run
 from lab_commons.hpc.shell import RunSpec, build_script, collect_command
 
@@ -33,8 +42,10 @@ _BUILDING = (
 _FETCHING = ('git -C', 'git init', 'index-pack')
 
 
-def _spec() -> RunSpec:
-    builds = Builds(install='uv sync --frozen', env_key='k1', native_key='n1', native_build='cargo build')
+def _spec(prep: PrepAsk | None = None) -> RunSpec:
+    builds = Builds(
+        install='uv sync --frozen', env_key='k1', native_key='n1', native_build='cargo build', prep=prep or PrepAsk()
+    )
     return RunSpec(sha=SHA, repo_url='https://g/r.git', builds=builds, vocabulary=Vocabulary(('win',)))
 
 
@@ -45,7 +56,7 @@ def _login_text(fake: FakeRunCluster) -> list[str]:
 
 def test_submit_sends_the_login_node_only_writes_and_one_sbatch() -> None:
     fake = FakeRunCluster()
-    state = submit_run(_spec(), MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    state = submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     sent = _login_text(fake)
     assert not [c for c in sent if any(word in c for word in (*_BUILDING, *_FETCHING))], 'no build, fetch or collect'
     assert [c for c in sent if 'sbatch ' in c] == [f'cd {prep_dir(SHA, BASE)} && sbatch --parsable prep.sbatch']
@@ -63,7 +74,7 @@ def test_planted_control_the_old_login_flow_is_what_the_detector_refuses() -> No
 
 def test_the_prep_script_fetches_builds_and_collects_per_resource_on_the_compute_node() -> None:
     fake = FakeRunCluster()
-    submit_run(_spec(), MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     script = fake.prep
     assert script.startswith('#!/bin/bash\n#SBATCH --job-name=run-')
     for word in ('@@@ missing', 'cat-file', 'uv venv', 'uv sync --frozen', 'CARGO_TARGET_DIR', 'lab_ci_collect.py'):
@@ -76,7 +87,7 @@ def test_the_prep_script_fetches_builds_and_collects_per_resource_on_the_compute
 
 def test_the_test_array_is_submitted_by_the_first_gather_after_the_prep_left_slurm() -> None:
     fake = FakeRunCluster()
-    submit_run(_spec(), MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     fake.queue_prep = 'RUNNING'
     assert _gather(fake) is None
     assert not fake.manifests, 'the prep still runs: no array'
@@ -90,7 +101,7 @@ def test_the_test_array_is_submitted_by_the_first_gather_after_the_prep_left_slu
 
 def test_a_failed_prep_build_is_not_submitted_and_quotes_its_log() -> None:
     fake = FakeRunCluster(build_fails=True)
-    submit_run(_spec(), MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     with pytest.raises(RuntimeError, match=r'(?s)build for a{12} failed .*prep job 4242.*could not find `cargo`'):
         _gather(fake)
     assert fake.steps == ['needs', 'fetch', 'built'], 'the job stopped at the build'
@@ -133,9 +144,17 @@ class _Login:
     """The account's login shell as the cron tick sees it: Slurm's queue and accounting, and the job files."""
 
     def __init__(
-        self, *, queued: str = '', last: str = '', state: str = '', log: str | None = None, kit: str = 'kit1\n'
+        self,
+        *,
+        queued: str = '',
+        last: str = '',
+        state: str = '',
+        log: str | None = None,
+        kit: str = 'kit1\n',
+        pyproject: str = '',
     ) -> None:
         self.queued, self.last, self.state, self.log, self.kit = queued, last, state, log, kit
+        self.pyproject = pyproject
         self.probe = FakeRunCluster()
         self.calls: list[tuple[str, str | None]] = []
         self.script = ''
@@ -148,6 +167,8 @@ class _Login:
             return self.last
         if command.endswith('/kit 2>/dev/null || true'):
             return self.kit
+        if command.endswith('/pyproject.toml 2>/dev/null || true'):
+            return self.pyproject
         if command.startswith('sacct '):
             return self.state
         if command.startswith('[ -f ') and 'tail -n' in command:
@@ -240,3 +261,59 @@ def test_env_prep_refuses_a_broken_invocation() -> None:
         _env_prep(_Login(), key=' ')
     with pytest.raises(ValueError, match='needs the kit'):
         _env_prep(_Login(), kit=' ')
+
+
+# THE PREP JOB'S ASK IS DECLARED ([tool.lab_commons.hpc] prep), never one test's cost. Ada 2026-11-28: two
+# environment preps asked one test task's memory and were OOM-killed in a release `cargo rustc` (exit 101).
+
+
+def _declaring(prep: str) -> str:
+    return f'[tool.lab_commons.hpc]\nprep = {prep}\n'
+
+
+def test_an_undeclared_env_prep_asks_the_family_default_not_a_test_tasks_cost() -> None:
+    """PLANTED: the per-test cost (1 GiB, 1 CPU) is what the old prep asked; these assertions refuse it."""
+    login = _Login()
+    _env_prep(login)
+    assert '#SBATCH --mem=16384M\n' in login.script
+    assert '#SBATCH --cpus-per-task=8\n' in login.script
+
+
+def test_the_env_prep_sbatch_carries_the_declared_mem_cpus_and_wall() -> None:
+    login = _Login(pyproject=_declaring('{ mem = "24 GiB", cpus = 4, wall = "2 h" }'))
+    assert _env_prep(login) == 'submitted job 777'
+    assert '#SBATCH --mem=24576M\n' in login.script
+    assert '#SBATCH --cpus-per-task=4\n' in login.script
+    minutes = int(next(line for line in login.script.splitlines() if '--time=' in line).split('=')[1])
+    assert minutes >= 120, 'the declared wall, never the 1 h default'
+
+
+def test_an_env_prep_no_grant_can_hold_is_refused_by_name_before_sbatch() -> None:
+    login = _Login(pyproject=_declaring('{ mem = "1 TiB" }'))  # the fake grant's ceiling is mem=360G
+    with pytest.raises(PrepUnsatisfiable, match=r'\[tool.lab_commons.hpc\] prep = .*1024 GiB.*fits no grant'):
+        _env_prep(login)
+    assert not [c for c, _ in login.calls if 'sbatch' in c]
+
+
+def test_the_run_prep_asks_its_declared_mem_and_the_default_when_undeclared() -> None:
+    default, declared = FakeRunCluster(), FakeRunCluster()
+    submit_run(_spec(), MACHINE, lambda _g: default, policy=POLICY, stamp='t0')
+    submit_run(_spec(PrepAsk(mem_gb=20.0, cpus=2)), MACHINE, lambda _g: declared, policy=POLICY, stamp='t0')
+    assert '#SBATCH --mem=16384M\n' in default.prep
+    assert '#SBATCH --mem=20480M\n' in declared.prep
+    assert '#SBATCH --cpus-per-task=2\n' in declared.prep
+
+
+def test_a_run_prep_no_grant_can_hold_is_refused_before_sbatch() -> None:
+    fake = FakeRunCluster()
+    with pytest.raises(PrepUnsatisfiable, match='fits no grant'):
+        submit_run(_spec(PrepAsk(cpus=512)), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
+    assert not [c for c, _ in fake.calls if 'sbatch' in c]
+
+
+def test_the_prep_declaration_reads_quantities_and_refuses_a_bad_one() -> None:
+    assert read_builds(_declaring('{ mem = "8 GiB", wall = "30 min" }')).prep == PrepAsk(mem_gb=8.0, seconds=1800)
+    assert read_builds('').prep == PrepAsk()
+    for bad in ('{ mem = 16 }', '{ mem = "16 s" }', '{ cpus = 0 }', '{ memory = "16 GiB" }', '"16 GiB"'):
+        with pytest.raises(InvalidDeclaration, match='prep'):
+            read_builds(_declaring(bad))

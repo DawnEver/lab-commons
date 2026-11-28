@@ -80,7 +80,7 @@ from lab_commons.hpc.homedoor import QuotaRefused, guard
 from lab_commons.hpc.layout import RUNS, run_tree
 from lab_commons.hpc.needsets import need_sets
 from lab_commons.hpc.plan import SUBMIT_ROOM_SPENT, Plan, allocate, grantable_gb, spend
-from lab_commons.hpc.prep import PREP_SECONDS, prep_dir, read_prep, submit_prep
+from lab_commons.hpc.prep import prep_cost, prep_dir, read_prep, refuse_unsatisfiable, submit_prep
 from lab_commons.hpc.records import (
     current_state,
     record_of,
@@ -342,7 +342,6 @@ def submit_run(
     machine: Machine,
     connect: Callable[[Grant], Runner],
     *,
-    cost: Cost,
     policy: Policy,
     stamp: str | None = None,
     history: dict[str, Any] | None = None,
@@ -357,13 +356,15 @@ def submit_run(
     """
     runners = {g.account: connect(g) for g in machine.grants}
     snapshots = [(g, probe(runners[g.account], g.slurm_account, exclude=g.exclude_nodes)) for g in machine.grants]
+    ask = spec.builds.prep  # the prep job's declared ask, never one test's *cost*
+    refuse_unsatisfiable(ask, snapshots)
     grant, plan = allocate(
         1,
-        cost,
+        prep_cost(ask),
         snapshots,
         session=machine.session,
         policy=policy,
-        seconds=[PREP_SECONDS],
+        seconds=[ask.seconds],
         paging=machine.paging,
         rerun_safe=True,
     )

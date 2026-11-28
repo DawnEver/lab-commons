@@ -11,6 +11,7 @@ THE REPO DECLARES ITS INPUTS ONCE, in its pyproject (read at the commit being ju
     timeout = { incremental = "5 min", full = "50 min" }    # pytest --timeout per run scope (absent: the repo's own)
     item_wall = { multiple = 10, floor = "5 min", unmeasured = "1 h", ceiling = "2 h" }  # per-test kill (defaults)
     priced = "tests/priced.toml"                            # measured peaks/walls, no margin (read_priced)
+    prep = { mem = "16 GiB", cpus = 8, wall = "1 h" }       # the prep job's ask (defaults: :class:`PrepAsk`)
 
 Every duration is a quantity string (user ruling 2026-11-25, :mod:`lab_commons.quantity`); the unit-suffixed
 spellings ``timeout_s`` and ``item_wall``'s ``floor_s``/``unmeasured_s``/``ceiling_s`` are refused with their new line.
@@ -61,8 +62,10 @@ __all__ = [
     'SCOPES',
     'Builds',
     'ItemWall',
+    'PrepAsk',
     'builds_at',
     'key_of',
+    'prep_ask',
     'read_builds',
     'read_priced',
 ]
@@ -109,6 +112,22 @@ class ItemWall:
 
 
 @dataclass(frozen=True)
+class PrepAsk:
+    """WHAT ONE PREP JOB ASKS -- the run's prep and the environment prep alike (:mod:`lab_commons.hpc.prep`).
+
+    The prep job builds the venv and the release native build, never a test, so the per-test cost is the wrong
+    source. Measured 2026-11-28 (Ada): two environment preps asked one test task's memory and were OOM-killed in
+    ``cargo rustc --profile release`` of a pyo3 crate (exit 101, ``oom_kill``). These defaults are the family's
+    one place the numbers live: a release Rust build with eight codegen jobs fits in 16 GiB, and a cold env plus
+    a cold native build was measured well under the hour. A repo whose build needs more declares ``prep``.
+    """
+
+    mem_gb: float = 16.0
+    cpus: int = 8
+    seconds: int = 3600
+
+
+@dataclass(frozen=True)
 class Builds:
     """The declaration, plus the keys computed for one commit (empty when undeclared)."""
 
@@ -129,6 +148,8 @@ class Builds:
     priced_floors: dict[str, dict[str, float]] = field(default_factory=dict)
     #: The per-test wall the item runner kills a hung test at (:class:`ItemWall`).
     item_wall: ItemWall = field(default_factory=ItemWall)
+    #: What the prep job asks (:class:`PrepAsk`).
+    prep: PrepAsk = field(default_factory=PrepAsk)
 
 
 _TABLE: Final = '[tool.lab_commons.hpc]'
@@ -175,6 +196,36 @@ def _item_wall(raw: dict[str, object]) -> ItemWall:
         msg = f'{_TABLE} item_wall {raw!r}: floor may not pass ceiling'
         raise InvalidDeclaration(msg)
     return wall
+
+
+_PREP_KEYS: Final = frozenset({'mem', 'cpus', 'wall'})
+
+
+def _prep(raw: object) -> PrepAsk:
+    """The ``prep`` table: ``mem`` a size, ``cpus`` a positive whole number, ``wall`` a duration; absent: default."""
+    if not isinstance(raw, dict) or set(raw) - _PREP_KEYS:
+        msg = (
+            f'{_TABLE} prep {raw!r}: keys {sorted(_PREP_KEYS)}, '
+            'such as prep = { mem = "16 GiB", cpus = 8, wall = "1 h" }'
+        )
+        raise InvalidDeclaration(msg)
+    cpus = raw.get('cpus', PrepAsk.cpus)
+    if isinstance(cpus, bool) or not isinstance(cpus, int) or cpus < 1:
+        msg = f'{_TABLE} prep.cpus = {cpus!r}: a positive whole number of CPUs, such as 8'
+        raise InvalidDeclaration(msg)
+    mem_gb = PrepAsk.mem_gb
+    if 'mem' in raw:
+        try:
+            mem_gb = parse(f'{_TABLE} prep.mem', raw['mem'], 'size', positive=True) / 1024.0**3
+        except QuantityRefused as bad:
+            raise InvalidDeclaration(str(bad)) from bad
+    seconds = _seconds('prep.wall', raw['wall']) if 'wall' in raw else PrepAsk.seconds
+    return PrepAsk(mem_gb=mem_gb, cpus=cpus, seconds=seconds)
+
+
+def prep_ask(text: str) -> PrepAsk:
+    """The prep job's ask pyproject *text* declares (``[tool.lab_commons.hpc] prep``); the defaults when absent."""
+    return _prep(kit_tables(text).get('hpc', {}).get('prep', {}))
 
 
 def _timeout(raw: dict[str, object]) -> dict[str, int]:
@@ -264,6 +315,7 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         timeout_s=_timeout(raw),
         item_wall=_item_wall(dict(raw.get('item_wall', {}))),
         priced=str(raw.get('priced', '')),
+        prep=_prep(raw.get('prep', {})),
     )
     if builds.dependency_inputs and not builds.source_roots:
         msg = '[tool.lab_commons.hpc] dependency_inputs needs source_roots: a shared venv holds no sha source'
