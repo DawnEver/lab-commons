@@ -745,8 +745,9 @@ def _launch(
     **kw: object,
 ) -> dict:
     """``submit_run`` (the prep job), then the ONE gather that plans round 0 once the prep left Slurm."""
+    cost = kw.pop('cost')  # the gather's per-test cost; the prep asks its declared PrepAsk
     submit_run(spec, machine, connect, **kw)
-    cost, policy = kw['cost'], kw['policy']
+    policy = kw['policy']
     gather_run(spec.sha, spec.part, machine, connect, cost=cost, policy=policy, carry=carry)
     return load_state(spec.sha, spec.part, machine, {g.account: connect(g) for g in machine.grants})[0]
 

@@ -344,7 +344,6 @@ def _run_submit(args: argparse.Namespace, machine: Machine, config: Config) -> i
             spec,
             machine,
             submitter(),
-            cost=config.cost,
             policy=config.policy,
             history=learned.learned(spec.repo_url),
         )
