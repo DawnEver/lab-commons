@@ -14,6 +14,7 @@ from lab_commons.box.machine import (
     DEFAULT_CPU_MARGIN,
     DEFAULT_CPU_MARGIN_SHARE,
     DEFAULT_MEM_MARGIN,
+    RULED_SEATS,
     UNLIMITED,
     own_reserve,
     provided,
@@ -131,31 +132,45 @@ def test_a_malformed_supply_is_refused_by_name(tmp_path: Path, monkeypatch: pyte
 def test_an_unlimited_seat_count_is_no_cap_and_a_count_still_caps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``seats = "unlimited"`` (Maxwell, user ruling 2026-11-27) sizes as no cap: no claim is refused for its seat.
+    """``seats = "unlimited"`` (FEMM 5, user ruling 2026-11-27) sizes as no cap: no claim is refused for its seat.
 
     PLANTED CONTROL: an integer count beside it still caps -- the same holdings leave it none.
     """
     _capabilities(
-        tmp_path, monkeypatch, f'[capabilities.maxwell]\nseats = "{UNLIMITED}"\n[capabilities.jmag]\nseats = 2\n'
+        tmp_path, monkeypatch, f'[capabilities.femm]\nseats = "{UNLIMITED}"\n[capabilities.jmag]\nseats = 2\n'
     )
     sizes, blind = seat_sizes()
-    assert sizes == {'maxwell': math.inf, 'jmag': 2}
+    assert sizes == {'femm': math.inf, 'jmag': 2}
     assert blind == {}
     held = [
-        Holding(what=f'run {pid}', pid=pid, cpu=0, mem_bytes=0, seats={'maxwell': 50, 'jmag': 1}, deadline=0.0)
+        Holding(what=f'run {pid}', pid=pid, cpu=0, mem_bytes=0, seats={'femm': 50, 'jmag': 1}, deadline=0.0)
         for pid in (1, 2)
     ]
     idle = Reading(cores=8.0, idle_cores=8.0, total_bytes=16 * GB, available_bytes=16 * GB, usage={})
     free = room(Capacity(cpu=8.0, mem_bytes=16 * GB, seats=sizes), held, idle)
-    assert free['maxwell'] == math.inf
+    assert free['femm'] == math.inf
     assert free['jmag'] == 0
 
 
 @pytest.mark.parametrize('typo', ['infinite', 'Unlimited', 'inf', ''])
 def test_a_seat_string_other_than_unlimited_is_refused_by_name(typo: str) -> None:
     with pytest.raises(
-        ValueError, match=rf'\[capabilities\.maxwell\] seats = {typo!r}: declare a positive int or "unlimited"'
+        ValueError, match=rf'\[capabilities\.femm\] seats = {typo!r}: declare a positive int or "unlimited"'
     ):
-        provided({'maxwell': {'seats': typo}})
-    assert seat_count('maxwell', UNLIMITED) == math.inf
-    assert seat_count('maxwell', 3) == 3
+        provided({'femm': {'seats': typo}})
+    assert seat_count('femm', UNLIMITED) == math.inf
+    assert seat_count('femm', 3) == 3
+
+
+
+def test_maxwell_is_ruled_one_seat() -> None:
+    """Maxwell is ONE seat on every machine (user ruling 2026-11-28): any other count is refused by name.
+
+    PLANTED CONTROL: 1 passes, and an unruled tool still takes "unlimited".
+    """
+    assert seat_count('maxwell', 1) == 1
+    assert RULED_SEATS == {'maxwell': 1}
+    for other in (UNLIMITED, 2, 3):
+        with pytest.raises(ValueError, match=r'\[capabilities\.maxwell\] seats = .*maxwell is ruled 1 seat'):
+            seat_count('maxwell', other)
+    assert seat_count('femm', UNLIMITED) == math.inf
