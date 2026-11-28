@@ -22,6 +22,7 @@ __all__ = [
     'DEFAULT_MEM_MARGIN',
     'NON_VENDOR_CHECKS',
     'RESOURCE_NAME',
+    'RULED_SEATS',
     'UNLIMITED',
     'VENDOR_TOOLS',
     'ReserveTable',
@@ -51,9 +52,13 @@ RESOURCE_NAME: Final = re.compile(r'^[a-z][a-z0-9_]*$')
 _WHERE: Final = 'the machine file'
 
 #: The one spelling of a seat count with NO CAP (``seats = "unlimited"``): a tool whose license admits any number of
-#: concurrent solves (user ruling 2026-11-27: "Maxwell has no seat limit on any machine"). Sized as ``math.inf``, so
-#: no claim is ever refused for lack of its seat; every other string is refused by name.
+#: concurrent solves (free software: FEMM 5, OpenFOAM, user ruling 2026-11-27). Sized as ``math.inf``, so no claim is
+#: ever refused for lack of its seat; every other string is refused by name.
 UNLIMITED: Final = 'unlimited'
+
+#: Seat counts the USER has ruled for a tool on every machine: a host file declaring another count is refused by
+#: :func:`seat_count`. Maxwell is ONE seat (user ruling 2026-11-28, superseding the 2026-11-27 "no seat limit").
+RULED_SEATS: Final = {'maxwell': 1}
 
 #: The tools whose seats are VENDOR seats -- a license or a measured concurrency, never a guess: an undeclared
 #: one is WITHHELD (:func:`withheld`, user ruling 2026-11-18), never lent 1. Every
@@ -94,6 +99,12 @@ def seat_count(name: str, value: object) -> float:
         ValueError: *value* is neither a positive int nor :data:`UNLIMITED`; the message names the row and both forms.
 
     """
+    if name in RULED_SEATS and value != RULED_SEATS[name]:
+        msg = (
+            f'{_WHERE}: [capabilities.{name}] seats = {value!r}: {name} is ruled {RULED_SEATS[name]} seat(s) on every '
+            f'machine (lab_commons.box.machine.RULED_SEATS); declare seats = {RULED_SEATS[name]} in its host file'
+        )
+        raise ValueError(msg)
     if value == UNLIMITED:
         return math.inf
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
