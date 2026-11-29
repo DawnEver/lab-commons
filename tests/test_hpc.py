@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import textwrap
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import pytest
 import lab_commons.hpc.config as config_module
 from lab_commons.hpc.cluster import _completed, render_script, submit, throttle
 from lab_commons.hpc.config import Cluster, Config, Cost, JobSpec, Limits, Policy, load_config
-from lab_commons.hpc.plan import free_slots, make_plan, quota_slots
+from lab_commons.hpc.plan import Plan, Unplaceable, free_slots, make_plan, quota_slots
 from lab_commons.hpc.sacct import job_states, shard_states
 from lab_commons.hpc.slurm import parse_minutes, parse_records, parse_snapshot, parse_tres
 from lab_commons.width import fits
@@ -128,6 +129,57 @@ def test_an_item_priced_past_every_ceiling_gets_the_longest_wall_never_a_stuck_r
     assert (plan.partitions, plan.minutes) == (('defq',), 2 * 24 * 60)
     short = make_plan(10, Cost(), snap, cluster=CLUSTER, policy=Policy(), limits=Limits(), seconds=[60.0] * 10)
     assert short.minutes < 2 * 24 * 60
+
+
+def _short_headroom(policy: Policy, seconds: Sequence[float] | None = None) -> Plan:
+    """30 items of 15 min (22.5 padded) on an account whose headroom runs 2 tasks at once."""
+    snap = parse_snapshot(IDLE_CALLER)
+    cost = Cost(seconds=15 * 60)
+    return make_plan(30, cost, snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=2), seconds=seconds)
+
+
+def test_a_task_ceiling_cuts_more_waves_never_a_longer_task() -> None:
+    """Measured 2026-11-29: headroom for 2 tasks packed 30 items into 2 shards of 855 min (job 8566020).
+
+    ``[policy] longest_task`` joins the partition's and the QOS's ceilings: no shard's padded wall passes it,
+    and the array holds more shards than its headroom runs at once -- waves under the throttle. A
+    ``longest_shard`` above the ceiling never packs past it.
+    """
+    plan = _short_headroom(Policy(shard_minutes_max=90, task_minutes_max=60))
+    padded = 15 * 60 * 1.5
+    assert all((b - a) * padded <= 60 * 60 for a, b in plan.shards), 'no task wall passes the ceiling'
+    assert plan.minutes <= 60
+    assert plan.room == plan.throttle == 2
+    assert len(plan.shards) > plan.room, 'more shards than run at once: several waves'
+    assert plan.shards[-1][1] == 30, 'every item is placed'
+    assert plan.makespan_minutes > plan.minutes
+    assert plan.top_minutes == 60, 'a task cut at the ceiling cannot be given more'
+
+
+def test_without_a_task_ceiling_one_wave_is_still_the_plan() -> None:
+    """PLANTED CONTROL for the task ceiling: the same headroom with no ``longest_task`` keeps ONE wave.
+
+    2 shards of 15 items, 338 min each -- the incident's shape, legitimate when the caller sets no ceiling.
+    """
+    plan = _short_headroom(Policy(shard_minutes_max=90))
+    assert plan.shards == ((0, 15), (15, 30))
+    assert plan.minutes == 338
+    assert plan.makespan_minutes == plan.minutes, 'one wave: the makespan is the wall'
+
+
+def test_an_item_whose_padded_time_alone_passes_the_task_ceiling_is_refused_naming_it_and_the_key() -> None:
+    """No cut holds one item over the caller's ceiling: the plan refuses, naming the item, its time and the key.
+
+    A defect of the request, not of room (never :class:`Unplaceable`): a billed grant cannot buy it.
+    PLANTED CONTROL: the same item padded to exactly the ceiling plans at it.
+    """
+    seconds = [600.0] * 3 + [45 * 60.0] + [600.0] * 26
+    named = r'item 3 needs 67\.5 padded min .*past the 60-min \[policy\] longest_task'
+    with pytest.raises(ValueError, match=named) as refused:
+        _short_headroom(Policy(task_minutes_max=60), seconds)
+    assert not isinstance(refused.value, Unplaceable), 'every grant answers the same: never a reason to bill'
+    seconds[3] = 40 * 60.0
+    assert _short_headroom(Policy(task_minutes_max=60), seconds).minutes == 60
 
 
 def test_a_held_quota_throttles_by_the_headroom_and_records_that_none_is_left() -> None:
@@ -269,11 +321,15 @@ def test_config_round_trip_and_typos_are_refused(tmp_path: Path) -> None:
     path = tmp_path / 'hpc.toml'
     path.write_text(
         '[cost]\ncpus = 2\nmem = "4 GiB"\nwall = "90 s"\n[job]\nitems = "items.json"\n'
-        '[policy]\nlongest_shard = "30 min"\nstall = "1 h"\npoll = "2 min"\n',
+        '[policy]\nlongest_shard = "30 min"\nlongest_task = "1 h"\nstall = "1 h"\npoll = "2 min"\n',
         encoding='utf-8',
     )
     config = load_config(path)
     assert config.policy.shard_minutes_max == pytest.approx(30.0, abs=1e-9)
+    assert config.policy.task_minutes_max == pytest.approx(60.0, abs=1e-9)
+    assert Policy().task_minutes_max is None, 'no ceiling of its own unless the job declares one'
+    with pytest.raises(ValueError, match='unusable policy'):
+        Policy(task_minutes_max=0)
     assert config.policy.stall_minutes == pytest.approx(60.0, abs=1e-9)
     assert config.policy.poll_seconds == pytest.approx(120.0, abs=1e-9)
     assert config.cost == Cost(cpus=2, mem_gb=4, seconds=90)
@@ -387,6 +443,7 @@ def test_every_job_file_example_the_package_documents_loads(tmp_path: Path) -> N
     assert config.cost.mem_gb == pytest.approx(2.0, abs=1e-9)  # GiB
     assert config.cost.seconds == pytest.approx(90.0, abs=1e-9)  # s
     assert config.policy.shard_minutes_max == pytest.approx(30.0, abs=1e-9)  # min
+    assert config.policy.task_minutes_max == pytest.approx(60.0, abs=1e-9)  # min
 
     path.write_text(example.replace('mem = "2 GiB"', 'mem_gb = 2'), encoding='utf-8')
     with pytest.raises(ValueError, match=re.escape('write mem = "2 GiB"')):

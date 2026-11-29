@@ -2,8 +2,9 @@
 
 A shard holds enough padded time to amortize start-up (``[policy] shortest_shard``) without passing
 ``longest_shard``; both bounds grow until the array fits what runs at once, so one wave is the
-makespan (:func:`one_wave`). :func:`balance` refills the same number of shards longest-processing-time first.
-The plan that carries them is :func:`lab_commons.hpc.plan.make_plan`.
+makespan (:func:`one_wave`) -- unless that wave's wall breaks the time ceiling (partition, QOS, or the
+caller's ``[policy] longest_task``), which cuts more waves instead. :func:`balance` refills the same number
+of shards longest-processing-time first. The plan that carries them is :func:`lab_commons.hpc.plan.make_plan`.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import heapq
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 
 from lab_commons.hpc.config import Policy
 
@@ -87,9 +89,20 @@ def one_wave(
     Measured 2026-10-10: a round planned 24 shards of 21 min for 17 concurrent tasks -- a 42-min makespan
     under a 21-min wall, so every task was killed at half the time the round itself expected to take.
     A second wave buys nothing a longer wall does not, and the longer wall is what a slow id needs.
+
+    The waves *ceiling* forces are cut with the shard window held under it, so ``longest_shard`` above the
+    ceiling never packs a shard past it. Measured 2026-11-29: with headroom for 2 tasks, 30 items of 57 padded
+    min became 2 shards of 855 min (job 8566020); under a 60-min ``[policy] longest_task`` they are 30 shards
+    of 57 min, run 2 at a time.
     """
     cap = at_once if room is None else min(room, at_once)
     shards = _shards(padded, policy, cap)
     if ceiling is not None and _wall(padded, shards) > ceiling:
-        shards = _shards(padded, policy, room)
+        shards = _shards(padded, _under(policy, ceiling), room)
     return shards, _wall(padded, shards)
+
+
+def _under(policy: Policy, ceiling: float) -> Policy:
+    """*policy* with its shard window held under *ceiling* minutes."""
+    high = min(policy.shard_minutes_max, ceiling)
+    return replace(policy, shard_minutes_min=min(policy.shard_minutes_min, high), shard_minutes_max=high)

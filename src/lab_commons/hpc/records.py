@@ -266,7 +266,9 @@ def fold(
         measured.killed(group, folded, spent.get(index, 0.0), timed_out=shard in cut, top=top)
         if shard in cut and top is not None and walls[shard] >= top - _KILL_SLACK_S:
             cells[rest[0]] = _cell(
-                Status.TIMEOUT, 'timeout', f'cut at {top / 60:.0f} min, the longest wall any partition grants'
+                Status.TIMEOUT,
+                'timeout',
+                f'cut at {top / 60:.0f} min, the longest wall a partition or [policy] longest_task grants',
             )
             rest = rest[1:]
             pending += [rest] if rest else []

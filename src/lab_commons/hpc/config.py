@@ -27,6 +27,7 @@ Example::
 
     [policy]                              # optional: how the work is cut
     longest_shard = "30 min"              # also shortest_shard, stall, poll: each a duration
+    longest_task = "1 h"                  # optional: no array task's wall passes it -- more waves, never a longer task
     grants = ["ada-alice"]                # optional: only these grants (user or <cluster>-<user>) may run it
 
     [task]                                # optional: what ONE array task holds (default: one item, shared node)
@@ -118,6 +119,9 @@ class Policy:
     file_budget: int = 10
     #: The grants this job may be placed on (``user`` or ``<cluster>-<user>``); empty: every reachable grant.
     grants: tuple[str, ...] = ()
+    #: The caller's hard ceiling on one array task's wall (``[policy] longest_task``), a ceiling beside the
+    #: partition's and the QOS's (:func:`lab_commons.hpc.plan.make_plan`); ``None``: only theirs.
+    task_minutes_max: float | None = None
 
     def __post_init__(self) -> None:
         """A window that is empty or inverted cannot place a single shard."""
@@ -128,6 +132,7 @@ class Policy:
             or self.stall_minutes <= 0
             or self.poll_seconds < POLL_FLOOR_S
             or self.file_budget < 1
+            or (self.task_minutes_max is not None and self.task_minutes_max <= 0)
         ):
             msg = f'an unusable policy: {self}'
             raise ValueError(msg)
@@ -224,6 +229,7 @@ _QUANTITIES: Final[dict[str, dict[str, tuple[str, str, float]]]] = {
     'policy': {
         'shortest_shard': ('shard_minutes_min', 'duration', 60.0),
         'longest_shard': ('shard_minutes_max', 'duration', 60.0),
+        'longest_task': ('task_minutes_max', 'duration', 60.0),
         'stall': ('stall_minutes', 'duration', 60.0),
         'poll': ('poll_seconds', 'duration', 1.0),
     },

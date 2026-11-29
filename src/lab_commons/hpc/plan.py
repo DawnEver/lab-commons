@@ -12,13 +12,18 @@ THREE NUMBERS ARE DECIDED, IN THIS ORDER.
    (``[policy] shortest_shard``) without passing ``longest_shard``; both bounds are then grown until the
    array fits ``max_array``, the QOS's per-user submit limit (each array task is one job to Slurm) and
    what the quota CEILING runs at once -- ONE WAVE, so the makespan is the wall and never longer; a
-   second wave is cut only when one wave's wall would break the time ceiling.
+   second wave is cut only when one wave's wall would break the time ceiling. That ceiling is the
+   partition's, the QOS's, and -- when the job declares it -- the caller's own ``[policy] longest_task``:
+   no array task's wall passes it, so a short headroom buys more waves under the throttle, never a longer
+   task. Measured 2026-11-29: with headroom for 2 tasks, 30 items of 57 padded min were cut into 2 shards
+   of 855 min (job 8566020), past the caller's 1-hour task rule with no key to say so. One item whose
+   padded time alone passes ``longest_task`` is refused, naming the item and the key.
    An item's time is MEASURED when the caller has it (``seconds``, one per item) and ``cost.seconds``
    otherwise; the wall limit is the SLOWEST shard's padded sum, never an average. Measured on a real cluster
    (2026-10-09): a flat 120 s per test file planned 129-min shards that ran 1h25-2h07, and 23 of 99 hit
    the limit. Decided per candidate, because the QOS differs.
-2. **Partitions** -- every candidate whose time ceiling (partition AND QOS) holds the shard's padded wall
-   time is admissible; the first, in the caller's order, with a free slot now (else the first) fixes the
+2. **Partitions** -- every candidate whose time ceiling (partition, QOS, ``longest_task``) holds the shard's
+   padded wall time is admissible; the first, in the caller's order, with a free slot now (else the first) fixes the
    QOS, and the plan asks for EVERY admissible candidate under that QOS as one ``--partition=a,b``, so
    Slurm starts each task wherever it fits first. Measured 2026-10-10: array 1000001 named ``shortq``
    alone and pended for hours while ``defq``, declared beside it, had idle nodes. One ``sbatch`` carries
@@ -109,7 +114,8 @@ class Plan:
     setup: tuple[str, ...] = ()
     #: Tasks of this cost the account's headroom holds NOW (:func:`quota_slots` of what is left); ``None`` unread.
     room: int | None = None
-    #: The longest wall (minutes) any open candidate granted when planned; ``None`` when one is unbounded or unread.
+    #: The longest wall (minutes) any open candidate granted when planned, ``[policy] longest_task`` included;
+    #: ``None`` when one is unbounded or unread.
     #: A shard cut at it cannot be given more (:func:`lab_commons.hpc.records.fold`).
     top_minutes: float | None = None
     #: The task holds its node alone (``--exclusive``); :func:`lab_commons.hpc.jobs.tiered` stamps it.
@@ -180,15 +186,17 @@ def _lower(cluster: float | None, local: float | None) -> float | None:
     return min(values) if values else None
 
 
-def _ceiling(snapshot: Snapshot, partition: str, qos: str) -> float | None:
-    """The tighter of the partition's and the QOS's time limits, in minutes."""
+def _ceiling(snapshot: Snapshot, partition: str, qos: str, task: float | None) -> float | None:
+    """The tightest of the partition's, the QOS's and the caller's *task* wall (``longest_task``), in minutes."""
     part = snapshot.partitions[partition].max_minutes
     q = snapshot.quota.qos_minutes.get(qos)
-    values = [v for v in (part, q) if v is not None]
+    values = [v for v in (part, q, task) if v is not None]
     return min(values) if values else None
 
 
-def _open(snapshot: Snapshot, cluster: Cluster) -> tuple[list[tuple[str, str, int | None, float | None]], list[str]]:
+def _open(
+    snapshot: Snapshot, cluster: Cluster, policy: Policy
+) -> tuple[list[tuple[str, str, int | None, float | None]], list[str]]:
     """The candidates open to a submit now -- ``(name, qos, submit room, ceiling)`` -- and why the rest are not."""
     open_, refusals = [], []
     for name in cluster.partitions or tuple(snapshot.partitions):
@@ -204,7 +212,7 @@ def _open(snapshot: Snapshot, cluster: Cluster) -> tuple[list[tuple[str, str, in
         if room == 0:
             refusals.append(f'{name}: qos {qos!r} {SUBMIT_ROOM_SPENT}')
             continue
-        open_.append((name, qos, room, _ceiling(snapshot, name, qos)))
+        open_.append((name, qos, room, _ceiling(snapshot, name, qos, policy.task_minutes_max)))
     return open_, refusals
 
 
@@ -220,6 +228,24 @@ def _held(seconds: Sequence[float], policy: Policy, ceilings: Sequence[float | N
     padded = [s * policy.safety for s in seconds]
     top = _top(ceilings)
     return padded if top is None else [min(p, top * 60) for p in padded]
+
+
+def _within_task_wall(seconds: Sequence[float], policy: Policy) -> None:
+    """Refuse when one item's padded time alone passes ``[policy] longest_task``: no cut holds it under the ceiling.
+
+    A defect of the request, never of room -- a plain ``ValueError``, not :class:`Unplaceable` -- since every grant
+    answers the same and a billed one cannot buy it.
+    """
+    limit = policy.task_minutes_max
+    over = [] if limit is None else [i for i, s in enumerate(seconds) if s * policy.safety > limit * 60]
+    if over:
+        first, more = over[0], f' (and {len(over) - 1} more)' if len(over) > 1 else ''
+        msg = (
+            f'item {first}{more} needs {seconds[first] * policy.safety / 60:.1f} padded min '
+            f'({seconds[first] / 60:.1f} min x [policy] safety {policy.safety:g}), past the {limit:g}-min '
+            f"[policy] longest_task; raise longest_task, or lower the item's time ([cost] wall) or the safety"
+        )
+        raise ValueError(msg)
 
 
 def _top(ceilings: Iterable[float | None]) -> float | None:
@@ -248,18 +274,21 @@ def make_plan(
     if n_items < 1:
         msg = 'nothing to plan: the item list is empty'
         raise ValueError(msg)
+    each = seconds or [cost.seconds] * n_items
+    _within_task_wall(each, policy)
     allowed = quota_slots(snapshot, cost, limits)
     if allowed < 1:
         msg = f'the quota ceiling of account {snapshot.quota.account!r} cannot fit even one item of {cost}'
         raise Unplaceable(msg)
-    open_, refusals = _open(snapshot, cluster)
-    padded = _held(seconds or [cost.seconds] * n_items, policy, [o[3] for o in open_])
+    open_, refusals = _open(snapshot, cluster, policy)
+    padded = _held(each, policy, [o[3] for o in open_])
     options = []
     for name, qos, room, ceiling in open_:
         at_once = min(allowed, snapshot.quota.qos_max_jobs.get(qos) or allowed)
         shards, minutes = one_wave(padded, policy, room, at_once=at_once, ceiling=ceiling)
         if ceiling is not None and minutes > ceiling:
-            refusals.append(f'{name}: a {minutes}-min shard exceeds its {ceiling:.0f}-min ceiling')
+            door = ' ([policy] longest_task)' if ceiling == policy.task_minutes_max else ''
+            refusals.append(f'{name}: a {minutes}-min shard exceeds its {ceiling:.0f}-min ceiling{door}')
             continue
         options.append((name, qos, shards, minutes, ceiling))
     if not options:
