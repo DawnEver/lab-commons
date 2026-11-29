@@ -28,6 +28,7 @@ ceiling can ever hold is refused by name before anything is ``sbatch``-ed (:clas
 
 from __future__ import annotations
 
+import re
 import shlex
 from pathlib import Path
 from typing import Final
@@ -234,6 +235,20 @@ _LIVE: Final = frozenset({'PENDING', 'RUNNING', 'REQUEUED', 'RESIZING', 'SUSPEND
 #: The lines of a failed job's log its one-line report quotes.
 _TAIL: Final = 5
 
+#: The log lines read to find a compiler error (rustc prints it far above uv's 'Caused by' chain).
+_SCAN: Final = 400
+
+#: A rustc error line (``error[E0425]: ...`` / ``error: ...``), the first *_ERRORS* of which the report quotes.
+_COMPILER_ERROR: Final = re.compile(r'error(\[E\d{4}\])?: ')
+_ERRORS: Final = 2
+
+#: A linker failure line, quoted when no rustc error is there.
+_LINKER: Final = re.compile(r'\b(ld|collect2|linker)\b.*error|undefined reference|linking with .* failed')
+
+#: The longest quoted line, and the longest report: never a whole command line.
+_LINE: Final = 200
+_SAID: Final = 500
+
 
 def env_prep_name(key: str) -> str:
     """The Slurm job name of the environment prep of *key*: ``envprep-<key12>``."""
@@ -354,8 +369,28 @@ def _failed(run: Runner, job_id: str, where: str) -> str | None:
     if not states or states[0] == 'COMPLETED' or states[0] in _LIVE:
         return None
     log = f'{shlex.quote(where)}/prep.log'
-    tail = run(f'[ -f {log} ] && tail -n {_TAIL} {log} && echo @@@ log || true', None)
+    tail = run(f'[ -f {log} ] && tail -n {_SCAN} {log} && echo @@@ log || true', None)
     if not tail.rstrip().endswith('@@@ log'):
         return None
     lines = [line.strip() for line in tail.rstrip().removesuffix('@@@ log').splitlines() if line.strip()]
-    return f'{states[0]}: ' + (' / '.join(lines) or '(empty log)')
+    said = ' / '.join(_cause(lines)) or '(empty log)'
+    return f'{states[0]}: ' + (said if len(said) <= _SAID else said[: _SAID - 3] + '...')
+
+
+def _cause(lines: list[str]) -> list[str]:
+    """The lines naming why: the compiler's first errors with their ``-->`` location, else the log's last lines.
+
+    A uv native build prints rustc's errors ABOVE its 'Caused by' chain, whose last link is the whole cargo
+    command line; the tail alone quotes the command and never the error. Each quoted line is clipped.
+    """
+    picked: list[str] = []
+    for at, line in enumerate(lines):
+        if _COMPILER_ERROR.match(line) and not line.startswith('error: could not compile'):
+            picked.append(line)
+            if at + 1 < len(lines) and lines[at + 1].startswith('-->'):
+                picked.append(lines[at + 1])
+        if len(picked) >= _ERRORS * 2:
+            break
+    if not picked:
+        picked = [line for line in lines if _LINKER.search(line)][:_ERRORS]
+    return [line if len(line) <= _LINE else line[: _LINE - 3] + '...' for line in picked or lines[-_TAIL:]]

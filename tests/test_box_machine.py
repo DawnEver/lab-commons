@@ -162,7 +162,6 @@ def test_a_seat_string_other_than_unlimited_is_refused_by_name(typo: str) -> Non
     assert seat_count('femm', 3) == 3
 
 
-
 def test_maxwell_is_ruled_one_seat() -> None:
     """Maxwell is ONE seat on every machine (user ruling 2026-11-28): any other count is refused by name.
 
