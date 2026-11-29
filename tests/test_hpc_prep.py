@@ -260,6 +260,31 @@ def test_a_failed_native_build_names_the_compiler_error_and_its_location() -> No
     assert len(said) < 600
 
 
+_UV_FRAMED_FAILURE = (
+    '  x Failed to build `pkg @ file:///src`\n'
+    '  |-> The build backend returned an error\n'
+    '  `-> Call to `maturin.build_wheel` failed (exit status: 1)\n'
+    '\n'
+    '      [stderr]\n'
+    '      |          Compiling pkg v0.1.0 (/src)\n'
+    '      |            error[E0425]: cannot find value `gain` in this scope\n'
+    '      |             --> src/lib.rs:3:5\n'
+    '      |            error: could not compile `pkg` (lib) due to 1 previous error\n'
+    + ''.join(f'      |          note: padding line {n}\n' for n in range(40))
+    + 'FAILED:\n'
+    '      |            Caused by: Failed to build a native library through cargo\n'
+    '      |            Caused by: Cargo build finished with "exit status: 101": `env -u CARGO "cargo" "rustc" '
+    '"--profile" "release" "--message-format" "json-render-diagnostics"`\n'
+)
+
+
+def test_a_compiler_error_inside_uv_frame_is_still_named() -> None:
+    """Ada 2026-11-29: uv frames a native build's stderr with ``|``; the rustc error sat behind it, unmatched."""
+    said = _env_prep(_Login(last='600\n', state='FAILED\n', log=_UV_FRAMED_FAILURE))
+    assert 'error[E0425]: cannot find value `gain` in this scope / --> src/lib.rs:3:5' in said
+    assert '"rustc" "--profile"' not in said, 'never the command line'
+
+
 def test_planted_control_a_log_without_a_compiler_error_keeps_its_chain() -> None:
     log = 'FAILED:\n  Caused by: no lockfile\n  Caused by: uv exited 2\n'
     said = _env_prep(_Login(last='600\n', state='FAILED\n', log=log))

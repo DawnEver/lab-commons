@@ -242,6 +242,9 @@ _SCAN: Final = 400
 _COMPILER_ERROR: Final = re.compile(r'error(\[E\d{4}\])?: ')
 _ERRORS: Final = 2
 
+#: uv frames a build backend's stderr with ``|`` (and indents it): the frame is dropped before a line is read.
+_UV_FRAME: Final = re.compile(r'^[|\s]+')
+
 #: A linker failure line, quoted when no rustc error is there.
 _LINKER: Final = re.compile(r'\b(ld|collect2|linker)\b.*error|undefined reference|linking with .* failed')
 
@@ -381,8 +384,10 @@ def _cause(lines: list[str]) -> list[str]:
     """The lines naming why: the compiler's first errors with their ``-->`` location, else the log's last lines.
 
     A uv native build prints rustc's errors ABOVE its 'Caused by' chain, whose last link is the whole cargo
-    command line; the tail alone quotes the command and never the error. Each quoted line is clipped.
+    command line; the tail alone quotes the command and never the error. uv's ``|`` frame around the backend's
+    stderr is dropped first (Ada 2026-11-29: it hid every error line). Each quoted line is clipped.
     """
+    lines = [_UV_FRAME.sub('', line) for line in lines]
     picked: list[str] = []
     for at, line in enumerate(lines):
         if _COMPILER_ERROR.match(line) and not line.startswith('error: could not compile'):
