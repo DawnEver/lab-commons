@@ -231,6 +231,41 @@ def test_a_failed_job_is_reported_with_its_log_tail_and_not_resubmitted() -> Non
     assert not [c for c, _ in login.calls if 'sbatch' in c]
 
 
+_CARGO = 'env -u CARGO PYO3_BUILD_EXTENSION_MODULE="1" "cargo" "rustc" "--profile" "release" ' + '"--cfg" "x" ' * 60
+_UV_NATIVE_FAILURE = '\n'.join(
+    [
+        '   Compiling native v0.1.0 (/src/native)',
+        'error[E0425]: cannot find value `gain` in this scope',
+        ' --> src/lib.rs:3:5',
+        '  |',
+        '3 |     gain * x',
+        '  |     ^^^^ not found in this scope',
+        '',
+        'For more information about this error, try `rustc --explain E0425`.',
+        'error: could not compile `native` (lib) due to 1 previous error',
+        *['padding line'] * 40,
+        'FAILED:',
+        '  Caused by: Failed to build a native library through cargo',
+        f'  Caused by: Cargo build finished with "exit status: 101": `{_CARGO}`',
+        '',
+    ]
+)
+
+
+def test_a_failed_native_build_names_the_compiler_error_and_its_location() -> None:
+    """A uv build's 'Caused by' chain ends at the cargo command line; the rustc error above it is the cause."""
+    said = _env_prep(_Login(last='600\n', state='FAILED\n', log=_UV_NATIVE_FAILURE))
+    assert 'error[E0425]: cannot find value `gain` in this scope / --> src/lib.rs:3:5' in said
+    assert '"rustc" "--profile"' not in said, 'never the command line'
+    assert len(said) < 600
+
+
+def test_planted_control_a_log_without_a_compiler_error_keeps_its_chain() -> None:
+    log = 'FAILED:\n  Caused by: no lockfile\n  Caused by: uv exited 2\n'
+    said = _env_prep(_Login(last='600\n', state='FAILED\n', log=log))
+    assert said.endswith('FAILED: FAILED: / Caused by: no lockfile / Caused by: uv exited 2')
+
+
 def test_a_failure_under_an_older_kit_is_resubmitted_once_naming_why() -> None:
     """Ada 2026-11-28: envprep jobs failed before the kit installed cargo, and nothing could ever retry them.
 
