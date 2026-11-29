@@ -8,9 +8,13 @@ probe (:data:`~lab_commons.compute.toolchecks.CHECKS`), so a fake install must c
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import sys
+import urllib.error
+import urllib.request
 from collections.abc import Callable
+from email.message import Message
 from pathlib import Path
 
 import pytest
@@ -383,3 +387,39 @@ def test_a_repo_may_narrow_the_family_floor_never_lower_it(tmp_path: Path) -> No
         compose(tool, Requirement('5.0', 'FEMM 5', below=NEW, incompatible='x'))
     (tmp_path / 'pyproject.toml').write_text('[tool.lab_commons.tools]\nfemm = {floor = "5.0", reason = "r"}\n')
     assert requirements(tmp_path, {'femm': tool})['femm'] == tool.floor
+
+
+class _Refusing:
+    """A server refusing urllib's default client name with 406, as the FEMM site did (2026-11-29)."""
+
+    def __init__(self) -> None:
+        self.asked: list[dict[str, str]] = []
+
+    def __call__(self, request: object, timeout: float) -> io.BytesIO:
+        del timeout
+        headers = dict(getattr(request, 'header_items', list)())
+        self.asked.append(headers)
+        agent = headers.get('User-agent', '')
+        if not agent or agent.startswith('Python-urllib'):
+            url = 'https://x'
+            raise urllib.error.HTTPError(url, 406, 'Not Acceptable', Message(), None)
+        return io.BytesIO(b'payload')
+
+
+def test_a_download_names_its_client_so_a_server_refusing_the_default_one_serves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FEMM 5's site answered 406 to urllib's default User-Agent and 200 to a named one (measured 2026-11-29)."""
+    server = _Refusing()
+    monkeypatch.setattr(door.urllib.request, 'urlopen', server)
+    door.download('https://example.org/tool.exe', tmp_path / 'tool.exe')
+    assert (tmp_path / 'tool.exe').read_bytes() == b'payload'
+    assert server.asked[0]['User-agent'] == door.USER_AGENT
+    assert server.asked[0]['Accept'] == '*/*'
+
+
+def test_planted_control_the_default_client_name_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake refuses a request with no named client: it can say no."""
+    monkeypatch.setattr(door.urllib.request, 'urlopen', _Refusing())
+    with pytest.raises(urllib.error.HTTPError):
+        door.urllib.request.urlopen(urllib.request.Request('https://x'), timeout=1)
