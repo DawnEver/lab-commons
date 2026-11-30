@@ -81,7 +81,7 @@ def _counted(supply: list[str] | None) -> int | None:
         done = _door.run(
             supply, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=SUPPLY_S, check=False
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
     text = done.stdout.strip()
     return int(text) if done.returncode == 0 and text.isdecimal() else None

@@ -180,7 +180,7 @@ def _system_memory_windows() -> SystemMemory | None:
     status.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
     try:
         ok = kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
-    except (AttributeError, OSError):
+    except AttributeError, OSError:
         return None
     if not ok or status.ullTotalPhys <= 0:
         return None

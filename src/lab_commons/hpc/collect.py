@@ -93,7 +93,7 @@ def main(argv: list[str]) -> int:
     store = cache / f'{key}.json'
     try:
         known: dict[str, list[str]] = json.loads(store.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         known = {}
     tests = [p for p in files if _is_test(p) and _under(p, roots)]
     found = {path: known[files[path]] for path in tests if files[path] in known}

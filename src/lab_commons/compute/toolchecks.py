@@ -331,7 +331,7 @@ def simba_find(
     """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it."""
     try:
         spec = find('aesim.simba')
-    except (ImportError, ValueError):
+    except ImportError, ValueError:
         return None
     if spec is None:
         return None
