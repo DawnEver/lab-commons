@@ -168,6 +168,8 @@ def _gather(record: dict[str, Any], machine: Machine, reach: Reach, output: Path
         _out(f'{line}: written by an earlier worker, one file per shard; read through the upgrade')
     for line in got.over:
         _out(f'OVER FILE BUDGET {line}')
+    for line in got.failed:
+        _out(line)
     if output is not None:
         output.write_text(json.dumps(got.results), encoding='utf-8')
         _out(f'written {output}')

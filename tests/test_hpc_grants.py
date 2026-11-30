@@ -590,3 +590,50 @@ def test_the_account_with_group_memory_room_takes_the_job() -> None:
     # Planted control: with room on both, the file order holds.
     grant, _ = allocate(1, Cost(mem_gb=4, seconds=60), pool, session=None, policy=Policy())
     assert grant is GRANT
+
+
+def _ran(tmp_path: Path, setup: tuple[str, ...], python: str) -> tuple[int, Path]:
+    """Run one array task's script under bash as shard 3, its run dir *tmp_path*/run; ``(exit, run dir)``."""
+    import os  # noqa: PLC0415 -- only the script runs need the environment
+    import shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    bash = shutil.which('bash')
+    if bash is None:
+        pytest.skip('no bash on this host to run an array task script')
+    run_dir, scratch = tmp_path / 'run', tmp_path / 'node'
+    run_dir.mkdir(exist_ok=True)
+    scratch.mkdir(exist_ok=True)
+    _, plan = allocate(10, Cost(seconds=60), [(GRANT, _snap())], session=WIDE, policy=Policy())
+    job = JobSpec(name='j', workdir=tmp_path.as_posix(), setup=setup, python=python)
+    script = tmp_path / 'task.sh'
+    script.write_bytes(render_script(plan, Config(job=job, source=tmp_path / 'h.toml'), run_dir.as_posix()).encode())
+    env = {**os.environ, 'SLURM_ARRAY_JOB_ID': '77', 'SLURM_ARRAY_TASK_ID': '3', 'TMPDIR': scratch.as_posix()}
+    done = subprocess.run([bash, script.as_posix()], env=env, capture_output=True, check=False, timeout=60)
+    assert not list(scratch.iterdir()), 'the node-local log is removed whatever the exit'
+    return done.returncode, run_dir
+
+
+def test_a_task_failing_before_its_worker_keeps_its_last_lines_beside_the_shard(tmp_path: Path) -> None:
+    """v1 #1 (61556): a setup, cd or import failure left no trace -- its output went to a deleted node-local log."""
+    code, run_dir = _ran(tmp_path, ('echo loading the toolchain', 'false'), python='true')
+    assert code != 0
+    kept = run_dir / cluster_module.failed_tail_name(3)
+    assert 'loading the toolchain' in kept.read_text(encoding='utf-8')
+
+
+def test_a_task_failing_in_its_worker_keeps_a_bounded_tail(tmp_path: Path) -> None:
+    lines = '; '.join(f'echo line{n}' for n in range(200))
+    code, run_dir = _ran(tmp_path, (), python=f'{lines}; false;')
+    assert code != 0
+    kept = (run_dir / cluster_module.failed_tail_name(3)).read_text(encoding='utf-8').splitlines()
+    assert len(kept) <= cluster_module.FAILED_TAIL_LINES
+
+
+def test_planted_control_a_task_that_succeeds_keeps_no_tail_and_clears_an_old_one(tmp_path: Path) -> None:
+    (tmp_path / 'run').mkdir()
+    stale = tmp_path / 'run' / cluster_module.failed_tail_name(3)
+    stale.write_text('an earlier round failed\n', encoding='utf-8')
+    code, _ = _ran(tmp_path, ('echo fine',), python='true')
+    assert code == 0
+    assert not stale.exists()

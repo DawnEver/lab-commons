@@ -10,7 +10,9 @@ cluster as ``cat > path`` on stdin, so a run needs no ``scp`` and no shared file
 
 THE RUN DIRECTORY IS THE RECORD, AND IT IS THREE FILES (:func:`run_home`): the manifest (items and shard
 ranges), the array script and the ONE results file every task appends to (:mod:`lab_commons.hpc.worker`). A
-task's output goes to node-local ``$TMPDIR`` and only its tail reaches the results file. Re-running a failed
+task's output goes to node-local ``$TMPDIR`` and only its tail reaches the results file; a task that exits
+non-zero -- in set-up, ``cd`` or import, before any close line -- also keeps that tail beside the shard
+(:func:`failed_tail_name`), which ``gather`` names. Re-running a failed
 shard re-reads the same manifest; nothing about a run lives only in the caller's memory. A run written by an
 earlier worker (a results file per shard) still gathers: :func:`gather` upgrades it on read.
 """
@@ -35,13 +37,14 @@ from lab_commons.hpc.plan import Plan
 from lab_commons.hpc.reach import require, unreachable
 from lab_commons.hpc.slurm import Snapshot, parse_snapshot, probe_command
 from lab_commons.hpc.sshgate import Gate
-from lab_commons.hpc.worker import ITEM, RESULTS, SHARD
+from lab_commons.hpc.worker import ITEM, RESULTS, SHARD, TAIL_LINES
 from lab_commons.log import log
 from lab_commons.outcomes import Status
 from lab_commons.outcomes.record import OUTCOME, Event
 
 __all__ = [
     'BUILD_TIMEOUT',
+    'FAILED_TAIL_LINES',
     'RUN_DIR',
     'SUBMIT_LIMIT',
     'NotOnCluster',
@@ -50,6 +53,7 @@ __all__ = [
     'SubmitLimit',
     'Unreachable',
     'bind',
+    'failed_tail_name',
     'failover_runner',
     'files_of',
     'gather',
@@ -255,6 +259,22 @@ def lanes_of(plan: Plan) -> list[dict[str, str]]:
     return [{'cpus': c, 'mems': m} for c, m in zip(plan.lane_cpus, plan.lane_mems, strict=True)]
 
 
+#: The most lines a failed task keeps in its run directory: the worker's own close tail, one bound.
+FAILED_TAIL_LINES: Final = TAIL_LINES
+
+
+#: The task script's EXIT trap: a non-zero exit keeps the log's tail in ``$TAIL``, a zero one clears it; no log stays.
+_KEEP_FAILED_TAIL: Final = (
+    f"""trap 'code=$?; if [ $code -ne 0 ]; then tail -n {FAILED_TAIL_LINES} "$LOG" > "$TAIL"; """
+    """else rm -f "$TAIL"; fi; rm -f "$LOG"' EXIT"""
+)
+
+
+def failed_tail_name(shard: int | str) -> str:
+    """The run-directory file holding a failed task's last :data:`FAILED_TAIL_LINES` lines of output."""
+    return f'failed-{shard}.log'
+
+
 def render_script(plan: Plan, config: Config, run_dir: str) -> str:
     """The array task script. The array range itself is an ``sbatch`` argument, so a resubmit reuses this."""
     directives = [
@@ -277,18 +297,25 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
     worker = f'{config.job.python} -m lab_commons.hpc.worker'
     lane = plan.cpus // plan.lanes
     lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -eo pipefail']
+    lines += [
+        f'M={_sh_path(run_dir)}/manifest.json',
+        f'TAIL={_sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',
+        'LOG="${TMPDIR:-/tmp}/lab-hpc-${SLURM_ARRAY_JOB_ID}-${SLURM_ARRAY_TASK_ID}.log"',
+        # EVERYTHING the task prints -- set-up, cd, import and the worker -- goes to the node-local log, and on any
+        # non-zero exit its last lines are kept beside the shard (v1 #1: a failure before the worker's own close
+        # line left no trace). A task that succeeds clears an earlier round's tail; the node-local log never stays.
+        'exec > "$LOG" 2>&1',
+        _KEEP_FAILED_TAIL,
+    ]
     lines += [*plan.setup, f'cd {_sh_path(config.job.workdir)}', *config.job.setup]
     lines += [
         # Each of the task's lanes runs one item on its own lane's CPUs.
         f'export OMP_NUM_THREADS={lane} OPENBLAS_NUM_THREADS={lane} MKL_NUM_THREADS={lane}',
-        f'M={_sh_path(run_dir)}/manifest.json',
-        'LOG="${TMPDIR:-/tmp}/lab-hpc-${SLURM_ARRAY_JOB_ID}-${SLURM_ARRAY_TASK_ID}.log"',
         'code=0',
-        f'{worker} "$M" "$SLURM_ARRAY_TASK_ID" > "$LOG" 2>&1 || code=$?',
+        f'{worker} "$M" "$SLURM_ARRAY_TASK_ID" || code=$?',
         # The worker is the env's own lab_commons: one without --close leaves no close line, so its shard is
         # simply not returned. The task's exit stays the worker's either way.
         f'{worker} --close "$M" "$SLURM_ARRAY_TASK_ID" "$code" "$LOG" || true',
-        'rm -f "$LOG"',
         'exit "$code"',
     ]
     return '\n'.join(lines) + '\n'
@@ -516,8 +543,14 @@ def _upgraded(text: str) -> dict[int, list[dict[str, Any]]]:
     return results
 
 
-def files_of(run: Runner, run_dir: str) -> tuple[int, bool]:
-    """How many files *run_dir* holds, and whether an earlier worker wrote it (a ``results/`` directory)."""
+def files_of(run: Runner, run_dir: str) -> tuple[int, bool, tuple[int, ...]]:
+    """How many files *run_dir* holds, whether an earlier worker wrote it, and the shards that kept a failed tail."""
     quoted = _sh_path(run_dir)
-    out = run(f'find {quoted} -type f | wc -l; [ -d {quoted}/results ] && echo earlier; true', None).split()
-    return (int(out[0]) if out else 0), 'earlier' in out[1:]
+    out = run(
+        f'find {quoted} -type f | wc -l; [ -d {quoted}/results ] && echo earlier; '
+        f'for f in {quoted}/{failed_tail_name("*")}; do '
+        '[ -e "$f" ] && f=${f##*-} && echo "failed:${f%.log}"; done; true',
+        None,
+    ).split()
+    failed = tuple(sorted(int(word[7:]) for word in out[1:] if word.startswith('failed:') and word[7:].isdigit()))
+    return (int(out[0]) if out else 0), 'earlier' in out[1:], failed
