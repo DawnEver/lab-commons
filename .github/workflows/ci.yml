@@ -90,8 +90,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "Install the normal measurement hooks",
@@ -135,8 +140,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "id": "pending",
@@ -184,13 +194,18 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "Sync the part's extras",
           "shell": "bash",
-          "run": "uv sync --frozen $(uv run --no-sync python -m dev_lab.dev.depneeds flags --part \"${{ matrix.part }}\")"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} $(uv run --no-sync python -m dev_lab.dev.depneeds flags --part \"${{ matrix.part }}\")"
         },
         {
           "name": "Produce and post the part",
@@ -243,8 +258,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "Post every part no job settled",
@@ -279,8 +299,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "tests/security",
@@ -315,8 +340,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "head gates",
@@ -360,8 +390,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "id": "ready",
@@ -410,8 +445,13 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "Promote main",
@@ -455,17 +495,22 @@
           }
         },
         {
+          "name": "Install the macOS interpreter and its Tk",
+          "if": "${{ runner.os == 'macOS' }}",
+          "run": "HOMEBREW_NO_AUTO_UPDATE=1 brew install python@3.14 python-tk@3.14"
+        },
+        {
           "name": "Sync the environment",
-          "run": "uv sync --frozen --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
         },
         {
           "name": "Sync the part's extras",
           "shell": "bash",
-          "run": "uv sync --frozen $(uv run --no-sync python -m dev_lab.dev.depneeds flags --part \"linux\")"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} $(uv run --no-sync python -m dev_lab.dev.depneeds flags --part \"linux\")"
         },
         {
           "name": "Set up tests/linux",
-          "run": "sudo apt-get update -q && sudo apt-get install -y -q at-spi2-core dbus libglib2.0-bin openbox x11-apps x11-utils xvfb zenity"
+          "run": "uv run --no-sync python -m dev_lab.dev.hostedsetup linux"
         },
         {
           "name": "Produce and post the part",
