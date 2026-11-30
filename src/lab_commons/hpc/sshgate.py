@@ -7,7 +7,11 @@ dozens of ssh connections in poll loops until the login nodes refused ssh. So th
 - SHARING, per platform. POSIX: an OpenSSH ControlMaster (``ControlMaster=auto``, a ``ControlPath`` under the
   machine home's ``state/hpc-ssh`` keyed by a hash of ``user@host``, ``ControlPersist`` :data:`PERSIST`), so
   every agent and session on the machine rides ONE connection per host. Windows: OpenSSH for Windows has no
-  multiplexing, so a machine-wide per-host file lock serializes the calls -- at most one live ssh per host.
+  multiplexing, so a machine-wide per-host file lock serializes the calls -- at most one live ssh per host. The
+  wait for it is BOUNDED (``lock_wait``): a login node that authenticates and then stalls (measured on Ada
+  2026-11-30: over 60 s before ``hostname`` printed) must not queue every agent on the machine behind it, so past
+  the bound the call is refused (:class:`HostBusy`) naming how long the holder has held it and its own bound. The
+  holder never outlives its command: the runner's command timeout kills the ssh, which releases the lock.
 - RATE, machine-wide, per host (a state file under the same lock): a door invocation (one runner, however many
   commands it sends) takes one slot; slots are at least ``min_interval`` apart and at most ``max_per_window``
   per ``window`` (each a duration, ``"5 s"``, :mod:`lab_commons.quantity`). Over the limit it REFUSES
@@ -27,13 +31,13 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 from lab_commons.config import machine
 from lab_commons.home import part
 from lab_commons.quantity import Renamed, parse, refuse_renamed
 
-__all__ = ['LIMITS', 'PERSIST', 'Gate', 'Limits', 'RateLimited', 'limits_of']
+__all__ = ['LIMITS', 'PERSIST', 'Gate', 'HostBusy', 'Limits', 'RateLimited', 'limits_of']
 
 #: How long an idle shared master stays up after its last command.
 PERSIST: Final = '10m'
@@ -41,22 +45,26 @@ PERSIST: Final = '10m'
 
 @dataclass(frozen=True)
 class Limits:
-    """New ssh sessions per host: at least *min_interval_s* apart, at most *max_per_window* per *window_s*."""
+    """New ssh sessions per host: at least *min_interval_s* apart, at most *max_per_window* per *window_s*.
+
+    *lock_wait_s* bounds the wait for the per-host lock where ssh cannot share a connection (Windows).
+    """
 
     min_interval_s: float = 5.0
     max_per_window: int = 30
     window_s: float = 600.0
+    lock_wait_s: float = 60.0
 
     def __post_init__(self) -> None:
         """A limit that admits nothing, or everything, is refused."""
-        if self.min_interval_s < 0 or self.max_per_window < 1 or self.window_s <= 0:
+        if self.min_interval_s < 0 or self.max_per_window < 1 or self.window_s <= 0 or self.lock_wait_s < 0:
             msg = f'an unusable [hpc.ssh] limit: {self}'
             raise ValueError(msg)
 
 
 LIMITS: Final = Limits()
 #: ``[hpc.ssh]``'s duration keys and the :class:`Limits` field (seconds) each fills.
-_DURATIONS: Final = {'min_interval': 'min_interval_s', 'window': 'window_s'}
+_DURATIONS: Final = {'min_interval': 'min_interval_s', 'window': 'window_s', 'lock_wait': 'lock_wait_s'}
 _KEYS: Final = frozenset({*_DURATIONS, 'max_per_window'})
 #: The unit-suffixed spellings the 2026-11-25 ruling retired, refused with their new line; never read.
 _RENAMED: Final = {'min_interval_s': Renamed('min_interval', 's'), 'window_s': Renamed('window', 's')}
@@ -69,8 +77,8 @@ def limits_of(table: dict[str, Any] | None = None) -> Limits:
     if unknown := set(raw) - _KEYS:
         msg = f'[hpc.ssh] has unknown keys {sorted(unknown)}; known: {sorted(_KEYS)}'
         raise ValueError(msg)
-    values = {
-        _DURATIONS.get(key, key): parse(f'[hpc.ssh] {key}', value, 'duration') if key in _DURATIONS else value
+    values: dict[str, Any] = {
+        str(_DURATIONS.get(key, key)): parse(f'[hpc.ssh] {key}', value, 'duration') if key in _DURATIONS else value
         for key, value in raw.items()
     }
     return Limits(**values)
@@ -80,35 +88,67 @@ class RateLimited(RuntimeError):
     """A new ssh session to a host would exceed its machine-wide rate; nothing ran."""
 
 
+class HostBusy(RuntimeError):
+    """The per-host lock stayed held past ``lock_wait``: another call on this machine holds the host; nothing ran."""
+
+
+class _Waited(TimeoutError):
+    """The lock was not free within the bound."""
+
+
 _FAR: Final = 2**31 - 2
+#: How often a waiter retries the lock.
+_RETRY_S: Final = 0.05
 
 
-@contextlib.contextmanager
-def _locked(path: Path) -> Iterator[None]:
-    """An exclusive machine-wide lock on *path*, blocking until it is free."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a+b') as handle:
+def _try_lock(handle: BinaryIO) -> bool:
+    """Take the lock without waiting; ``False`` while another holder has it."""
+    try:
         if os.name == 'nt':
             import msvcrt  # noqa: PLC0415 -- the platform's own lock
 
             handle.seek(_FAR)
-            while True:  # LK_LOCK gives up after ~10 s; a held ssh call may take an hour
-                with contextlib.suppress(OSError):
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-                    break
-            try:
-                yield
-            finally:
-                handle.seek(_FAR)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         else:
             import fcntl  # noqa: PLC0415 -- the platform's own lock
 
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _unlock(handle: BinaryIO) -> None:
+    if os.name == 'nt':
+        import msvcrt  # noqa: PLC0415 -- the platform's own lock
+
+        handle.seek(_FAR)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl  # noqa: PLC0415 -- the platform's own lock
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _locked(path: Path, wait: float | None = None) -> Iterator[None]:
+    """An exclusive machine-wide lock on *path*, waited for at most *wait* seconds (``None``: until free).
+
+    Raises:
+        _Waited: *wait* passed with the lock still held elsewhere.
+
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as handle:
+        deadline = None if wait is None else time.monotonic() + wait
+        while not _try_lock(handle):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _Waited
+            time.sleep(_RETRY_S)
+        try:
+            yield
+        finally:
+            _unlock(handle)
 
 
 @dataclass
@@ -167,12 +207,33 @@ class Gate:
         self._admitted = True
 
     @contextlib.contextmanager
-    def call(self) -> Iterator[None]:
-        """Hold for one ssh command: the session's slot on its first use, the host lock where it cannot share."""
+    def call(self, bound: float) -> Iterator[None]:
+        """Hold for one ssh command of at most *bound* s: the session's slot, the host lock where it cannot share.
+
+        Raises:
+            HostBusy: the host lock stayed held past ``lock_wait``; the message names the holder's age and bound.
+
+        """
         if not self._admitted:
             self._admit()
         if self.multiplexed:
             yield
             return
-        with _locked(self.root / f'{self.key}.lock'):
-            yield
+        limits = self.limits or limits_of()
+        holder = self.root / f'{self.key}.held.json'
+        try:
+            with _locked(self.root / f'{self.key}.lock', limits.lock_wait_s):
+                holder.write_text(json.dumps({'since': self.clock(), 'bound': bound}), encoding='utf-8')
+                yield
+        except _Waited:
+            raise HostBusy(self._busy(holder, limits.lock_wait_s)) from None
+
+    def _busy(self, holder: Path, waited: float) -> str:
+        held = json.loads(holder.read_text(encoding='utf-8')) if holder.is_file() else {}
+        age = f'{self.clock() - held["since"]:.0f} s' if 'since' in held else 'an unknown time'
+        bound = f'bound {held["bound"]:.0f} s' if 'bound' in held else 'bound unknown'
+        return (
+            f'hpc ssh: {self.host} is busy behind another ssh call held for {age} ({bound}); waited {waited:g} s '
+            '([hpc.ssh] lock_wait in the machine file). A login node that stalls after authenticating holds every '
+            'call to it on this machine: retry later; do not loop.'
+        )

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from lab_commons.hpc import cluster
+from lab_commons.hpc import cluster, reach
 from lab_commons.hpc.config import POLL_FLOOR_S, Policy
-from lab_commons.hpc.sshgate import LIMITS, Gate, Limits, RateLimited, limits_of
+from lab_commons.hpc.sshgate import LIMITS, Gate, HostBusy, Limits, RateLimited, limits_of
 
 HOST = 'alice@hpclogin01.example.org'
 
@@ -36,7 +37,7 @@ def _gate(root: Path, clock: Clock, platform: str = 'linux', limits: Limits = LI
 
 
 def _enter(gate: Gate) -> None:
-    with gate.call():
+    with gate.call(60.0):
         pass
 
 
@@ -100,13 +101,13 @@ def test_windows_serializes_one_live_ssh_per_host(tmp_path: Path) -> None:
     inside = threading.Event()
 
     def hold() -> None:
-        with first.call():
+        with first.call(60.0):
             inside.set()
             time.sleep(0.5)
             order.append('first out')
 
     def follow() -> None:
-        with second.call():
+        with second.call(60.0):
             order.append('second in')
 
     a = threading.Thread(target=hold)
@@ -135,6 +136,7 @@ def test_the_ssh_runner_carries_the_gate(tmp_path: Path, monkeypatch: pytest.Mon
 def test_the_machine_file_overrides_the_limits_and_refuses_unknown_keys() -> None:
     assert limits_of({'ssh': {'min_interval': '9 s', 'window': '5 min'}}) == Limits(min_interval_s=9, window_s=300)
     assert limits_of({}) == LIMITS
+    assert limits_of({'ssh': {'lock_wait': '2 min'}}).lock_wait_s == 120
     with pytest.raises(ValueError, match='unknown keys'):
         limits_of({'ssh': {'burst': 3}})
     with pytest.raises(ValueError, match=r'\[hpc.ssh\] min_interval_s = 9 is retired.*write min_interval = "9 s"'):
@@ -147,3 +149,51 @@ def test_a_poll_below_the_floor_is_refused() -> None:
     Policy(poll_seconds=POLL_FLOOR_S)
     with pytest.raises(ValueError, match='unusable policy'):
         Policy(poll_seconds=POLL_FLOOR_S - 1)
+
+
+def test_a_hung_holder_bounds_the_wait_with_a_named_refusal(tmp_path: Path) -> None:
+    """The host lock is waited at most ``lock_wait``; past it the refusal names the holder and the door."""
+    limits = Limits(min_interval_s=0, lock_wait_s=0.3)
+    first, second = (_gate(tmp_path, Clock(), 'win32', limits) for _ in range(2))
+    inside, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with first.call(bound=300.0):
+            inside.set()
+            release.wait()
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    inside.wait()
+    began = time.monotonic()
+    try:
+        with pytest.raises(HostBusy) as caught, second.call(bound=300.0):
+            pass
+    finally:
+        release.set()
+        holder.join()
+    assert time.monotonic() - began < 5
+    said = str(caught.value)
+    assert HOST in said
+    assert 'busy behind another ssh call held for 0 s' in said
+    assert 'bound 300 s' in said
+    assert 'waited 0.3 s' in said
+    assert 'retry later; do not loop' in said
+
+
+def test_a_timed_out_call_releases_the_host_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A held call ends with its command timeout: the next call enters at once."""
+    monkeypatch.setattr(reach, 'section', lambda _name: {})
+    bounds: list[float] = []
+
+    def hangs(argv: list[str], _stdin: str | None, timeout: float) -> str:
+        bounds.append(timeout)
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(cluster, '_completed', hangs)
+    limits = Limits(min_interval_s=0, lock_wait_s=0.3)
+    gate = _gate(tmp_path, Clock(), 'win32', limits)
+    with pytest.raises(cluster.Unreachable):
+        cluster.ssh_runner(HOST, 7.0, gate=gate)('hostname', None)
+    assert bounds == [7.0]
+    _enter(_gate(tmp_path, Clock(), 'win32', limits))

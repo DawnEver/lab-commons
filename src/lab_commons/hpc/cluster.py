@@ -89,7 +89,25 @@ _SSH_UNREACHABLE: Final = 255
 
 
 class Unreachable(RuntimeError):
-    """``ssh`` could not reach a login host; the command did not run."""
+    """``ssh`` could not reach a login host, or it did not answer within the bound; nothing is known to have run."""
+
+
+#: The door of a login host that does not answer: an outage of the host, not of the work.
+_OUTAGE_DOOR: Final = (
+    'a login-host outage: retry later, or name another declared login '
+    '(`--at <user@host>`, or a grant listing it in its hosts)'
+)
+
+
+#: The widest probe a refusal quotes.
+_PROBE_WIDTH: Final = 60
+
+
+def _probe_name(command: str) -> str:
+    """The probe a command is, for a refusal: its first line, cut to :data:`_PROBE_WIDTH` characters."""
+    lines = command.strip().splitlines()
+    head = lines[0] if lines else command
+    return head if len(head) <= _PROBE_WIDTH else head[: _PROBE_WIDTH - 3] + '...'
 
 
 def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT) -> str:
@@ -167,14 +185,15 @@ def ssh_runner(host: str, timeout: float = _TIMEOUT, *, gate: Gate | None = None
             f'bash -lc {shlex.quote(command)}',
         ]
         try:
-            with held.call():
+            with held.call(timeout):
                 return _completed(argv, stdin, timeout)
         except Unreachable as silent:
             raise Unreachable(unreachable(reach, str(silent))) from silent
         except subprocess.TimeoutExpired as silent:
+            said = f'{host} did not answer `{_probe_name(command)}` within {timeout:.0f} s'
             if reach is None or reach.reach != 'vpn':
-                raise
-            raise Unreachable(unreachable(reach, f'{host} did not answer within {timeout:.0f} s')) from silent
+                said += f'; {_OUTAGE_DOOR}'
+            raise Unreachable(unreachable(reach, said)) from silent
 
     return run
 

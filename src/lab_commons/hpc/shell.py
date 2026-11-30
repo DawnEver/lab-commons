@@ -49,6 +49,7 @@ __all__ = [
     'RunSpec',
     'build_script',
     'cache_dir',
+    'cache_lock',
     'collect_command',
     'facts',
     'fetch_script',
@@ -174,12 +175,26 @@ class RunSpec:
         return run_tree(self.sha)
 
 
+def cache_lock(cache: str, *, fd: int = 7) -> str:
+    """The shell line holding *cache*'s writer lock (*fd*) until the script, or a ``exec <fd>>&-``, releases it.
+
+    Every shared cache of the account takes it: a repository's git cache (fd 7) and each keyed build (fd 9,
+    :func:`keyed_build`) -- the env every run of its key shares among them.
+    """
+    return f'exec {fd}> {cache}.lock; flock {fd}'
+
+
 def fetch_script(spec: RunSpec) -> str:
     """Make the repository's cache hold the commit -- origin's heads (pruned), else a shipped pack named HERE.
 
     The cache is the repository's own (:func:`cache_dir`): ``origin`` is set to the spec's URL on every
     fetch, its heads land in ``refs/remotes/origin/*`` with ``--prune``, and it has no ``refs/heads`` of
-    its own. Prints have/missing.
+    its own. Prints what git said, then have/missing.
+
+    ONE WRITER PER CACHE (:func:`cache_lock`): every part of every sha fetches into the same cache, and two
+    concurrent ``git fetch --prune`` collide on git's ref and config locks. v1 #442 measured half the prep jobs
+    exiting 1 in 1-13 s: the heads fetch failed on a lock and, under ``set -e``, ended the step before the sha
+    fetch, the pack or the verdict. A failed fetch now falls through; only the closing have/missing judges.
     """
     sha, url, cache = spec.sha, shlex.quote(spec.repo_url), cache_dir(spec.repo_url)
     return '\n'.join(
@@ -187,10 +202,11 @@ def fetch_script(spec: RunSpec) -> str:
             'set -eu',
             REQUIRE_ROOT,
             f'mkdir -p {RUNS}/{sha} {PACKS} {BIN} {CACHES}',
+            cache_lock(cache),
             f'[ -d {cache} ] || git init -q --bare {cache}',
             f'git -C {cache} remote add origin {url} 2>/dev/null || git -C {cache} remote set-url origin {url}',
             f'have() {{ git -C {cache} cat-file -e {sha}^{{commit}} 2>/dev/null; }}',
-            f'have || git -C {cache} fetch -q --prune origin "+refs/heads/*:refs/remotes/origin/*"',
+            f'have || git -C {cache} fetch -q --prune origin "+refs/heads/*:refs/remotes/origin/*" || true',
             f'have || git -C {cache} fetch -q origin {sha} 2>/dev/null || true',
             f'P={PACKS}/{sha}.pack',
             (
@@ -299,7 +315,7 @@ def keyed_build(directory: str, log: str, build: str) -> list[str]:
         f'D={directory}; L={log}',
         'if [ ! -f "$D/.lab-ci-installed" ]; then',
         '  mkdir -p "$D" "$(dirname "$L")"',
-        '  exec 9> "$D.lock"; flock 9',
+        '  ' + cache_lock('"$D"', fd=9),
         '  if [ ! -f "$D/.lab-ci-installed" ]; then',
         f'    if ! bash -eo pipefail -c {shlex.quote(build)} > "$L" 2>&1; then',
         f'      echo "{BUILD_FAILED} log=$L"; tail -n {_LOG_TAIL} "$L"; exit 0',
@@ -362,7 +378,8 @@ def build_script(spec: RunSpec) -> str:
     activate = 'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" UV_PROJECT_ENVIRONMENT="$E"'
     lines = [
         'set -eo pipefail',
-        f'[ -d {tree} ] || git -C {cache} worktree add -q --detach {tree} {spec.sha}',
+        # parts of one sha share its tree: the second waits for the first's add instead of failing on it
+        f'{cache_lock(cache)}; [ -d {tree} ] || git -C {cache} worktree add -q --detach {tree} {spec.sha}; exec 7>&-',
         f'cd {tree}',
         *submodules_script(spec.repo_url),
         'mkdir -p .lab-ci && touch .lab-ci',  # a REUSED tree reads as being built: retention keeps an active tree

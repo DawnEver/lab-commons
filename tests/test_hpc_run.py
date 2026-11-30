@@ -585,6 +585,7 @@ class FakeRunCluster:
         self,
         *,
         have: bool = True,
+        fetch_error: str = '',
         dies: frozenset[str] = frozenset(),
         kills: int = 1,
         oom: bool = False,
@@ -604,6 +605,7 @@ class FakeRunCluster:
         memory; *closed* (set later): every grant refuses the next round; *peak_mb*: what a finished item peaks at.
         """
         self.have, self.dies, self.kills, self.oom = have, dies, kills, oom
+        self.fetch_error = fetch_error  # what git printed before the fetch step's verdict
         self.hog, self.mem_ceiling, self.closed = hog, mem_ceiling, False
         self.peak_mb = peak_mb
         self.held = held  # the account's OTHER running jobs, ``squeue`` lines of the probe's ``running`` section
@@ -670,7 +672,7 @@ class FakeRunCluster:
             probed = IDLE.replace('|free|cpu=96,', f'|free|{quota},').replace('mem=360G', f'mem={self.mem_ceiling}')
             return probed + self.held + '@@@ shared\n8|1G|1|lc:session=other\n'
         if 'cat-file' in command:
-            return 'have\n' if self.have else 'missing\n'
+            return self.fetch_error + ('have\n' if self.have else 'missing\n')
         if '@@@ facts' in command and self.build_fails:
             return '@@@ build-failed exit 101\nerror: could not find `cargo`\n'
         if '@@@ facts' in command:
@@ -1795,20 +1797,24 @@ def test_a_gathered_record_plans_the_next_submit_of_its_repo_and_no_other(
     assert _submit(FakeRunCluster())['rounds'][0]['unmeasured'] == ['tests/a.py', 'tests/b.py']
 
 
-def test_a_runs_file_cost_is_one_count_of_its_tree_run_and_env_and_unread_is_unmeasured() -> None:
-    """The home's FILE quota is a supply (user ruling 2026-10-14): a run's file cost is learned like its memory."""
+def test_a_runs_file_cost_counts_its_tree_and_run_apart_from_its_shared_env() -> None:
+    """The home's FILE quota is a supply (user ruling 2026-10-14): a run's file cost is learned like its memory.
+
+    Its env is shared by every run of its key (v1 #1 61252), so it is counted apart: a part asks it only when missing.
+    """
     asked: list[str] = []
 
     def home(command: str, _stdin: object) -> str:
         asked.append(command)
-        return '12345\n'
+        return '1436\n' if '/runs/' in command else '42827\n'
 
     state = {'sha': SHA, 'builds': {'env': 'e1', 'native': 'n1'}}
-    assert files_made(home, state) == 12345.0
+    assert files_made(home, state) == (1436.0, 42827.0)
     assert asked == [
-        f'find "$LAB_ROOT"/runs/{SHA}/tree "$LAB_ROOT"/runs/{SHA} "$LAB_ROOT"/envs/e1 -xdev 2>/dev/null | wc -l'
+        f'find "$LAB_ROOT"/runs/{SHA} -xdev 2>/dev/null | wc -l',
+        'find "$LAB_ROOT"/envs/e1 -xdev 2>/dev/null | wc -l',
     ]
-    assert files_made(lambda *_a: '', state) == 0.0, 'PLANTED CONTROL: unread is 0, the prior prices it'
+    assert files_made(lambda *_a: '', state) == (0.0, 0.0), 'PLANTED CONTROL: unread is 0, the prior prices it'
 
 
 def test_history_is_no_flag_and_its_spelling_is_refused_with_the_remedy(capsys: pytest.CaptureFixture[str]) -> None:
@@ -2036,6 +2042,38 @@ def test_each_repository_fetches_into_its_own_cache_whose_origin_is_that_reposit
     assert f'git -C {cache} fetch -q --prune origin "+refs/heads/*:refs/remotes/origin/*"' in script
     assert f'update-ref refs/lab-ci/{SHA} {SHA}' in script, "a shipped pack is named inside its repo's cache"
     assert f'git -C {cache} worktree add' in build_script(spec), "a tree is a worktree of its repository's cache"
+
+
+def test_concurrent_preps_on_one_cache_wait_for_each_other_instead_of_failing() -> None:
+    """v1 #442: half the prep jobs exited 1 in 1-13 s, on every node, for every part.
+
+    Every part of every sha fetches into ONE cache per repository; two concurrent ``git fetch --prune`` (or
+    ``remote set-url``, or ``worktree add`` of a sha's shared tree) collide on git's ref and config locks, and the
+    unguarded heads fetch under ``set -e`` ended the fetch step before its have/missing verdict.
+    """
+    spec = RunSpec(sha=SHA, repo_url='https://g/r.git', builds=Builds(install='true', env_key='k1'))
+    cache = cache_dir(spec.repo_url)
+    lock = f'exec 7> {cache}.lock; flock 7'
+    fetch = fetch_script(spec).splitlines()
+    assert lock in fetch, 'one cache, one writer at a time'
+    first_git = min(i for i, line in enumerate(fetch) if f'git -C {cache}' in line or 'git init' in line)
+    assert fetch.index(lock) < first_git, 'the lock is taken before the cache is touched'
+    heads = next(line for line in fetch if 'refs/remotes/origin/*' in line)
+    assert heads.endswith('|| true'), 'a failed heads fetch falls through to the sha fetch, the pack and the verdict'
+    add = next(line for line in build_script(spec).splitlines() if 'worktree add' in line)
+    assert lock in add, 'two parts of one sha add their shared tree once, never both'
+
+
+def test_a_failed_fetch_names_what_git_said() -> None:
+    fake = FakeRunCluster(have=False, fetch_error="error: cannot lock ref 'refs/remotes/origin/main'\n")
+    with pytest.raises(RuntimeError, match=r"(?s)not on https://g/r\.git.*cannot lock ref 'refs/remotes/origin/main'"):
+        _launch(
+            RunSpec(sha=SHA, repo_url='https://g/r.git', builds=Builds(install='true', env_key='k1')),
+            Machine(session=None, grants=(GRANT,)),
+            lambda _g: fake,
+            cost=Cost(),
+            policy=Policy(),
+        )
 
 
 def test_two_repositories_never_share_a_cache() -> None:

@@ -74,3 +74,34 @@ def test_an_undeclared_reach_runs_no_ssh(monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(ReachRefused):
         cluster.ssh_runner(HOST)
     assert ran == []
+
+
+def test_a_direct_timeout_is_a_named_outage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reach, 'section', lambda _name: _hpc('direct'))
+
+    def hangs(argv: list[str], _stdin: str | None, timeout: float) -> str:
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(cluster, '_completed', hangs)
+    with pytest.raises(cluster.Unreachable) as caught:
+        cluster.ssh_runner(HOST, 300.0, gate=Gate(HOST, root=tmp_path))('mmlsquota --block-size auto', None)
+    said = str(caught.value)
+    assert HOST in said
+    assert 'mmlsquota' in said  # the probe
+    assert '300 s' in said  # the bound
+    assert 'retry later' in said
+    assert 'another declared login' in said
+    assert 'VPN' not in said
+
+
+def test_every_login_timing_out_is_one_named_outage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reach, 'section', lambda _name: _hpc('direct'))
+
+    def hangs(argv: list[str], _stdin: str | None, timeout: float) -> str:
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(cluster, '_completed', hangs)
+    hosts = ['alice@login1.ada.example', 'alice@login2.ada.example']
+    run = cluster.failover_runner([(h, cluster.ssh_runner(h, gate=Gate(h, root=tmp_path))) for h in hosts])
+    with pytest.raises(cluster.Unreachable, match=r'no login host answered.*login1.*login2.*retry later'):
+        run('squeue', None)
