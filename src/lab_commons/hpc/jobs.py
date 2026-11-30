@@ -33,13 +33,13 @@ import json
 import re
 import shlex
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from lab_commons.hpc.affinity import place
 from lab_commons.hpc.artifact import enter_lines, require
 from lab_commons.hpc.budget import ask_of, charge
-from lab_commons.hpc.cluster import Runner, Unreachable, files_of, gather, probe, submit
+from lab_commons.hpc.cluster import Runner, Unreachable, failed_tail_name, files_of, gather, probe, submit
 from lab_commons.hpc.config import Config, Cost
 from lab_commons.hpc.grants import Grant, Machine
 from lab_commons.hpc.plan import Plan, Unplaceable, plan_on
@@ -531,6 +531,8 @@ class Gathered:
     over: list[str]
     #: Run directories an earlier worker wrote, read through the upgrade and not judged by the budget.
     earlier: list[str]
+    #: One line per shard that exited non-zero and kept its output's tail: the file and the door that reads it.
+    failed: list[str] = field(default_factory=list[str])
 
 
 def gather_job(record: dict[str, Any], machine: Machine, reach: Reach, *, budget: int) -> Gathered:
@@ -538,12 +540,13 @@ def gather_job(record: dict[str, Any], machine: Machine, reach: Reach, *, budget
 
     A run directory holding more files than *budget* is named in :attr:`Gathered.over`.
     """
-    merged, returned, silent, over, earlier = [], 0, [], [], []
+    merged, returned, silent, over, earlier, failed = [], 0, [], [], [], []
     for placement in record['placements']:
-        run, where = reach(grant_of(placement, machine)), placement['run_dir']
+        grant = grant_of(placement, machine)
+        run, where = reach(grant), placement['run_dir']
         try:
             results = gather(run, where)
-            files, upgraded = files_of(run, where)
+            files, upgraded, tails = files_of(run, where)
         except Unreachable:
             silent.append(placement['grant'])
             continue
@@ -552,13 +555,19 @@ def gather_job(record: dict[str, Any], machine: Machine, reach: Reach, *, budget
         elif files > budget:
             over.append(f'{placement["grant"]}: {where} holds {files} files, over file_budget = {budget}')
         returned += len(results)
+        failed += [
+            f'{placement["grant"]}: shard {shard} exited non-zero; its last lines: {where}/{failed_tail_name(shard)} '
+            f'(read: python -m lab_commons.hpc log --at {grant.targets[0]} {where}/{failed_tail_name(shard)})'
+            for shard in tails
+            if shard not in results
+        ]
         offset, selected = placement['items'][0], record.get('selected')
         merged += [
             {**r, 'index': offset + r['index'] if selected is None else selected[offset + r['index']]}
             for shard in results.values()
             for r in shard
         ]
-    return Gathered(sorted(merged, key=lambda r: r['index']), returned, silent, over, earlier)
+    return Gathered(sorted(merged, key=lambda r: r['index']), returned, silent, over, earlier, failed)
 
 
 def retry_job(

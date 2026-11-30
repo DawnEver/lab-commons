@@ -656,3 +656,17 @@ def test_a_recorded_cancellation_settles_status_while_sacct_still_lists_the_shar
     # Planted control: without the record the same answer is still active.
     plain = {'placements': [_placement(NEAR, '7', 2)]}
     assert not jobs.settled(jobs.shard_counts(plain, machine, lambda _g: None))
+
+
+def test_gather_names_a_failed_shards_kept_tail_and_the_door_that_reads_it(tmp_path: Path) -> None:
+    """A shard that never returned but left its last lines: gather names the file and ``hpc log`` to read it."""
+    machine, logins = _cluster()
+    reach = _reach(logins)
+    record = submit_job(_config(tmp_path), list(range(2000)), machine, reach, stamp='t0')
+    logins['near'].files = '4\nfailed:2\n'
+    got = gather_job(record, machine, reach, budget=10)
+    where = record['placements'][0]['run_dir']
+    (line,) = got.failed
+    assert f'{where}/failed-2.log' in line
+    assert f'python -m lab_commons.hpc log --at {NEAR.targets[0]}' in line
+    assert got.failed == [line], 'PLANTED CONTROL: the far grant kept no tail and is not named'
