@@ -35,7 +35,7 @@ import shlex
 from typing import Final
 
 from lab_commons.hpc.builds import cargo_target
-from lab_commons.hpc.cluster import Runner
+from lab_commons.hpc.cluster import EXIT_CLEANUP, Runner
 from lab_commons.hpc.layout import ARTIFACTS, NATIVE, REQUIRE_ROOT, ROOT, UV_CACHE
 from lab_commons.hpc.shell import BUILD_FAILED, RunSpec, cache_dir, export_submodules_script, facts, keyed_build
 from lab_commons.hpc.tree import NotSubmitted, fetch
@@ -166,10 +166,14 @@ def build_artifact(spec: RunSpec, run: Runner, where: str, fmt: str = TARBALL) -
 
 
 def enter_lines(sha: str, fmt: str = TARBALL) -> tuple[str, ...]:
-    """The task-script lines that unpack *sha*'s artifact into node-local scratch and enter it."""
+    """The task-script lines that unpack *sha*'s artifact into node-local scratch and enter it.
+
+    The scratch's removal JOINS the task script's exit cleanup (:data:`~lab_commons.hpc.cluster.EXIT_CLEANUP`)
+    instead of setting a trap: a trap here would replace the one that keeps a failed task's tail.
+    """
     return (
         'ART="${TMPDIR:-/tmp}/lab-artifact-${SLURM_JOB_ID}"',
-        'trap \'rm -rf "$ART"\' EXIT',
+        f'{EXIT_CLEANUP}="${{{EXIT_CLEANUP}:-:}}; rm -rf \\"\\$ART\\""',
         f'mkdir -p "$ART" && tar -xzf {artifact_path(sha, fmt)} -C "$ART"',
         '. "$ART/activate.sh"',
         'cd "$ART/tree"',

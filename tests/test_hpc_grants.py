@@ -6,6 +6,7 @@ these tests feed the probe's ``@@@ shared`` section the way ``squeue -r -o "%C|%
 
 from __future__ import annotations
 
+import tarfile
 import tomllib
 from dataclasses import replace
 from pathlib import Path
@@ -19,7 +20,7 @@ from lab_commons.hpc.builds import Builds
 from lab_commons.hpc.cluster import Unreachable, failover_runner, render_script
 from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
 from lab_commons.hpc.grants import Grant, Machine, Session, load_grants
-from lab_commons.hpc.jobs import plan_job
+from lab_commons.hpc.jobs import built_config, plan_job
 from lab_commons.hpc.needsets import Vocabulary
 from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan
 from lab_commons.hpc.shell import (
@@ -292,7 +293,7 @@ def test_the_script_carries_the_session_comment(tmp_path: Path) -> None:
     _, plan = allocate(10, Cost(seconds=60), [(GRANT, _snap())], session=WIDE, policy=Policy())
     script = render_script(plan, Config(job=JobSpec(name='j'), source=tmp_path / 'h.toml'), '~/r')
     assert '#SBATCH --comment=lc:session=ws-a\n' in script
-    assert '#SBATCH --output=/dev/null\n' in script, 'a task writes no per-task file on the shared home'
+    assert '#SBATCH --output=slurm-%a.log\n' in script, "Slurm's own notes land in the run dir, not /dev/null"
 
 
 def test_a_grants_setup_runs_first_in_every_task(tmp_path: Path) -> None:
@@ -592,7 +593,12 @@ def test_the_account_with_group_memory_room_takes_the_job() -> None:
     assert grant is GRANT
 
 
-def _ran(tmp_path: Path, setup: tuple[str, ...], python: str) -> tuple[int, Path]:
+def _msys(path: str) -> str:
+    """*path* as Git Bash names it on Windows (``C:/x`` -> ``/c/x``): GNU tar reads ``C:`` as a remote host."""
+    return f'/{path[0].lower()}{path[2:]}' if path[1:3] == ':/' else path
+
+
+def _ran(tmp_path: Path, setup: tuple[str, ...], python: str, *, sha: str = '') -> tuple[int, Path]:
     """Run one array task's script under bash as shard 3, its run dir *tmp_path*/run; ``(exit, run dir)``."""
     import os  # noqa: PLC0415 -- only the script runs need the environment
     import shutil  # noqa: PLC0415
@@ -605,10 +611,19 @@ def _ran(tmp_path: Path, setup: tuple[str, ...], python: str) -> tuple[int, Path
     run_dir.mkdir(exist_ok=True)
     scratch.mkdir(exist_ok=True)
     _, plan = allocate(10, Cost(seconds=60), [(GRANT, _snap())], session=WIDE, policy=Policy())
-    job = JobSpec(name='j', workdir=tmp_path.as_posix(), setup=setup, python=python)
+    job = JobSpec(
+        name='j',
+        workdir='~' if sha else tmp_path.as_posix(),  # a commit's job runs in its artifact
+        setup=setup,
+        python=python,
+        sha=sha,
+        repo_url='https://g/r.git' if sha else '',
+    )
+    config = Config(job=job, source=tmp_path / 'h.toml')
     script = tmp_path / 'task.sh'
-    script.write_bytes(render_script(plan, Config(job=job, source=tmp_path / 'h.toml'), run_dir.as_posix()).encode())
-    env = {**os.environ, 'SLURM_ARRAY_JOB_ID': '77', 'SLURM_ARRAY_TASK_ID': '3', 'TMPDIR': scratch.as_posix()}
+    script.write_bytes(render_script(plan, built_config(config) if sha else config, run_dir.as_posix()).encode())
+    env = {**os.environ, 'SLURM_ARRAY_JOB_ID': '77', 'SLURM_ARRAY_TASK_ID': '3', 'SLURM_JOB_ID': '78',
+           'TMPDIR': scratch.as_posix(), 'LAB_ROOT': _msys((tmp_path / 'root').as_posix())}  # fmt: skip
     done = subprocess.run([bash, script.as_posix()], env=env, capture_output=True, check=False, timeout=60)
     assert not list(scratch.iterdir()), 'the node-local log is removed whatever the exit'
     return done.returncode, run_dir
@@ -637,3 +652,37 @@ def test_planted_control_a_task_that_succeeds_keeps_no_tail_and_clears_an_old_on
     code, _ = _ran(tmp_path, ('echo fine',), python='true')
     assert code == 0
     assert not stale.exists()
+
+
+def test_an_artifact_task_failing_in_its_set_up_keeps_its_tail_and_removes_its_scratch(tmp_path: Path) -> None:
+    """v1 #1 (64989): the artifact's own EXIT trap replaced the tail keeper -- a failed unpack left no trace.
+
+    PLANTED: the job runs at a commit whose artifact was never built, so ``tar`` fails in set-up.
+    """
+    code, run_dir = _ran(tmp_path, (), python='true', sha='a' * 40)
+    assert code != 0, 'the set-up failure keeps its non-zero exit'
+    kept = (run_dir / cluster_module.failed_tail_name(3)).read_text(encoding='utf-8')
+    assert 'tar' in kept, f'the tail names the failed unpack: {kept!r}'
+    # _ran asserts the node-local scratch is empty: the artifact's removal still ran, chained after the tail.
+
+
+def test_planted_control_a_task_that_succeeds_keeps_no_empty_slurm_log(tmp_path: Path) -> None:
+    (tmp_path / 'run').mkdir()
+    empty = tmp_path / 'run' / cluster_module.slurm_log_name(3)
+    empty.write_text('', encoding='utf-8')
+    assert _ran(tmp_path, (), python='true')[0] == 0
+    assert not empty.exists(), 'an empty Slurm log of a passed task is removed'
+
+
+def test_a_sha_task_keeps_a_failed_artifact_activation_tail(tmp_path: Path) -> None:
+    """PLANTED: a built artifact whose ``activate.sh`` fails; the tail keeps its message, the exit stays its code."""
+    activation = tmp_path / 'activate.sh'
+    failure = 'artifact activation failed before worker'
+    activation.write_bytes(f'echo {failure} >&2\nexit 37\n'.encode())
+    artifacts = tmp_path / 'root' / 'artifacts'
+    artifacts.mkdir(parents=True)
+    with tarfile.open(artifacts / f'{SHA}.tar.gz', 'w:gz') as packed:
+        packed.add(activation, arcname='activate.sh')
+    code, run_dir = _ran(tmp_path, (), python='false', sha=SHA)
+    assert code == 37, "the planted activation's own exit code"
+    assert failure in (run_dir / cluster_module.failed_tail_name(3)).read_text(encoding='utf-8')

@@ -12,7 +12,10 @@ THE RUN DIRECTORY IS THE RECORD, AND IT IS THREE FILES (:func:`run_home`): the m
 ranges), the array script and the ONE results file every task appends to (:mod:`lab_commons.hpc.worker`). A
 task's output goes to node-local ``$TMPDIR`` and only its tail reaches the results file; a task that exits
 non-zero -- in set-up, ``cd`` or import, before any close line -- also keeps that tail beside the shard
-(:func:`failed_tail_name`), which ``gather`` names. Re-running a failed
+(:func:`failed_tail_name`), which ``gather`` names. What Slurm itself says about a task (a kill, a script that
+never reached its redirect) lands in the bounded :func:`slurm_log_name` beside it, kept only when non-empty or
+the task failed. Set-up that owns scratch adds its cleanup to :data:`EXIT_CLEANUP`, which the ONE EXIT trap
+runs after keeping the tail -- a second ``trap`` would replace it. Re-running a failed
 shard re-reads the same manifest; nothing about a run lives only in the caller's memory. A run written by an
 earlier worker (a results file per shard) still gathers: :func:`gather` upgrades it on read.
 """
@@ -44,6 +47,7 @@ from lab_commons.outcomes.record import OUTCOME, Event
 
 __all__ = [
     'BUILD_TIMEOUT',
+    'EXIT_CLEANUP',
     'FAILED_TAIL_LINES',
     'RUN_DIR',
     'SUBMIT_LIMIT',
@@ -62,6 +66,7 @@ __all__ = [
     'render_script',
     'run_home',
     'runner_for',
+    'slurm_log_name',
     'ssh_runner',
     'submit',
     'submit_bands',
@@ -263,16 +268,25 @@ def lanes_of(plan: Plan) -> list[dict[str, str]]:
 FAILED_TAIL_LINES: Final = TAIL_LINES
 
 
-#: The task script's EXIT trap: a non-zero exit keeps the log's tail in ``$TAIL``, a zero one clears it; no log stays.
+#: The shell variable set-up appends its own exit cleanup to (``VAR="$VAR; cmd"``); the EXIT trap evals it last.
+EXIT_CLEANUP: Final = 'LAB_EXIT_CLEANUP'
+
+#: The task script's ONE EXIT trap: a non-zero exit keeps the log's tail in ``$TAIL``, a zero one clears it and
+#: Slurm's own empty log; no node-local log stays; then the set-up's :data:`EXIT_CLEANUP` runs, the exit unchanged.
 _KEEP_FAILED_TAIL: Final = (
     f"""trap 'code=$?; if [ $code -ne 0 ]; then tail -n {FAILED_TAIL_LINES} "$LOG" > "$TAIL"; """
-    """else rm -f "$TAIL"; fi; rm -f "$LOG"' EXIT"""
+    f"""else rm -f "$TAIL"; [ -s "$SLURM_LOG" ] || rm -f "$SLURM_LOG"; fi; rm -f "$LOG"; eval "${EXIT_CLEANUP}"' EXIT"""
 )
 
 
 def failed_tail_name(shard: int | str) -> str:
     """The run-directory file holding a failed task's last :data:`FAILED_TAIL_LINES` lines of output."""
     return f'failed-{shard}.log'
+
+
+def slurm_log_name(shard: int | str) -> str:
+    """The run-directory file Slurm writes a task's own stdout/stderr to before its redirect -- and its kill notes."""
+    return f'slurm-{shard}.log'
 
 
 def render_script(plan: Plan, config: Config, run_dir: str) -> str:
@@ -291,8 +305,10 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         f'--gres={GPU.name}:{plan.gpus}' if plan.gpus else '',  # Slurm's GRES name is the dimension's
         f'--time={plan.minutes}',
         f'--comment={plan.comment}' if plan.comment else '',
-        # A task's output is node-local (below); Slurm writes no file of its own on the shared home.
-        '--output=/dev/null',
+        # A task's output is node-local (below); Slurm's file catches only what precedes the redirect and its own
+        # notes (a time or memory kill), so it stays small -- and the trap removes it when the task passed empty.
+        # Relative: ``sbatch`` runs in the run directory, and a directive expands no ``$LAB_ROOT``.
+        f'--output={slurm_log_name("%a")}',
     ]
     worker = f'{config.job.python} -m lab_commons.hpc.worker'
     lane = plan.cpus // plan.lanes
@@ -300,6 +316,8 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
     lines += [
         f'M={_sh_path(run_dir)}/manifest.json',
         f'TAIL={_sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',
+        f'SLURM_LOG={_sh_path(run_dir)}/{slurm_log_name("${SLURM_ARRAY_TASK_ID}")}',
+        f'{EXIT_CLEANUP}=:',
         'LOG="${TMPDIR:-/tmp}/lab-hpc-${SLURM_ARRAY_JOB_ID}-${SLURM_ARRAY_TASK_ID}.log"',
         # EVERYTHING the task prints -- set-up, cd, import and the worker -- goes to the node-local log, and on any
         # non-zero exit its last lines are kept beside the shard (v1 #1: a failure before the worker's own close
@@ -548,9 +566,9 @@ def files_of(run: Runner, run_dir: str) -> tuple[int, bool, tuple[int, ...]]:
     quoted = _sh_path(run_dir)
     out = run(
         f'find {quoted} -type f | wc -l; [ -d {quoted}/results ] && echo earlier; '
-        f'for f in {quoted}/{failed_tail_name("*")}; do '
-        '[ -e "$f" ] && f=${f##*-} && echo "failed:${f%.log}"; done; true',
+        f'for f in {quoted}/{failed_tail_name("*")} {quoted}/{slurm_log_name("*")}; do '
+        '[ -s "$f" ] && f=${f##*-} && echo "failed:${f%.log}"; done; true',
         None,
     ).split()
-    failed = tuple(sorted(int(word[7:]) for word in out[1:] if word.startswith('failed:') and word[7:].isdigit()))
+    failed = tuple(sorted({int(word[7:]) for word in out[1:] if word.startswith('failed:') and word[7:].isdigit()}))
     return (int(out[0]) if out else 0), 'earlier' in out[1:], failed
