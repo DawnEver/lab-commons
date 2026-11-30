@@ -18,7 +18,7 @@ from lab_commons.hpc import cluster as cluster_module
 from lab_commons.hpc.builds import Builds
 from lab_commons.hpc.cluster import Unreachable, failover_runner, render_script
 from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
-from lab_commons.hpc.grants import AccessRefused, Grant, Machine, Session, load_grants
+from lab_commons.hpc.grants import Grant, Machine, Session, load_grants
 from lab_commons.hpc.jobs import plan_job
 from lab_commons.hpc.needsets import Vocabulary
 from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan
@@ -590,36 +590,3 @@ def test_the_account_with_group_memory_room_takes_the_job() -> None:
     # Planted control: with room on both, the file order holds.
     grant, _ = allocate(1, Cost(mem_gb=4, seconds=60), pool, session=None, policy=Policy())
     assert grant is GRANT
-
-
-def test_a_cirrus_grant_is_never_reached_and_its_selection_cites_d355(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _table(
-        tmp_path,
-        monkeypatch,
-        """
-[hpc]
-reach = ["research"]
-[hpc.clusters.ada]
-hosts = ["hpclogin01"]
-slurm_accounts = { a = { billed = false } }
-[hpc.clusters.cirrus]
-hosts = ["login.cirrus.ac.uk"]
-slurm_accounts = { c = { billed = true } }
-[[hpc.grant]]
-user = "me"
-cluster = "ada"
-slurm_account = "a"
-role = "research"
-[[hpc.grant]]
-user = "mc"
-cluster = "cirrus"
-slurm_account = "c"
-role = "research"
-""",
-    )
-    machine = load_grants()
-    assert [g.cluster_name for g in machine.grants] == ['ada']
-    with pytest.raises(AccessRefused, match=r'Cirrus is forbidden.*D355'):
-        machine.grant('mc')

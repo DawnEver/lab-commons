@@ -12,10 +12,6 @@ the machine file as ``[hpc.cluster_reach.<cluster>]``::
 a cluster this machine declares no reach for is REFUSED naming the declaration (:class:`ReachRefused`); a ``vpn``
 machine's silent host is reported by :func:`unreachable` naming the VPN and the direct hosts. A host no declared
 cluster lists is not a cluster's and is never checked.
-
-A FORBIDDEN cluster (:data:`FORBIDDEN`, each row citing the user ruling that forbids it) is refused before
-anything else, by its name or by any host under its domains, whether a cluster table lists it or not
-(:class:`ClusterForbidden`); its grants are never reached (:func:`lab_commons.hpc.grants.load_grants`).
 """
 
 from __future__ import annotations
@@ -26,19 +22,7 @@ from typing import Any, Final
 
 from lab_commons.config import config_path, section
 
-__all__ = [
-    'DECLARATION',
-    'FORBIDDEN',
-    'REACH',
-    'TABLE',
-    'ClusterForbidden',
-    'Forbidden',
-    'Reach',
-    'ReachRefused',
-    'forbidden',
-    'require',
-    'unreachable',
-]
+__all__ = ['DECLARATION', 'REACH', 'TABLE', 'Reach', 'ReachRefused', 'require', 'unreachable']
 
 #: How a machine reaches a cluster: ``direct`` -- its login hosts take ssh from this machine's own network;
 #: ``vpn`` -- only once the cluster site's VPN is connected.
@@ -51,43 +35,6 @@ DECLARATION: Final = "[dev] hpc_reach in this machine's host file of the config 
 
 class ReachRefused(PermissionError):
     """An ssh to a cluster this machine declares no reach for; the message names the declaration."""
-
-
-class ClusterForbidden(PermissionError):
-    """A selection of a cluster a user ruling forbids; nothing connected."""
-
-
-@dataclass(frozen=True)
-class Forbidden:
-    """A cluster no work may touch: the ruling that forbids it, and the login domains that are its."""
-
-    title: str
-    ruling: str
-    domains: tuple[str, ...]
-
-
-#: The clusters user rulings forbid, by lowercase name: no jobs, no ssh, no budget use.
-FORBIDDEN: Final = {
-    'cirrus': Forbidden(
-        'Cirrus',
-        'user ruling D355 (v1 #10 comment 61093): production HPC is Ada only',
-        ('cirrus.ac.uk',),
-    ),
-}
-
-
-def forbidden(cluster: str = '', host: str = '') -> str | None:
-    """Why *cluster* (a name) or *host* (``[user@]host``) is forbidden, as a refusal; ``None``: it is not."""
-    bare = host.rpartition('@')[2].lower()
-    for name, row in FORBIDDEN.items():
-        if cluster.lower() == name or any(bare == d or bare.endswith(f'.{d}') for d in row.domains):
-            named = (cluster and f'cluster {cluster!r}', host and f'host {host!r}')
-            selected = ' '.join(part for part in named if part)
-            return (
-                f'{row.title} is forbidden ({selected}): {row.ruling} -- no jobs, no ssh, no budget use. '
-                'Run on an Ada grant instead; nothing connected'
-            )
-    return None
 
 
 @dataclass(frozen=True)
@@ -111,15 +58,12 @@ def require(dest: str, table: Mapping[str, Any] | None = None) -> Reach | None:
     *table* is the machine file's ``[hpc]`` (default: this machine's).
 
     Raises:
-        ClusterForbidden: *dest* is a forbidden cluster's (:data:`FORBIDDEN`); checked first.
         ReachRefused: *dest* is a declared cluster's login host and this machine declares no reach for it.
         ValueError: the declared reach is not one of :data:`REACH`.
 
     """
     hpc = section('hpc') if table is None else table
     cluster = _cluster_of(dest.rpartition('@')[2], hpc)
-    if refusal := forbidden(cluster or '', dest):
-        raise ClusterForbidden(refusal)
     if cluster is None:
         return None
     row = hpc.get(TABLE, {}).get(cluster)

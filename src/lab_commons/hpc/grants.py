@@ -102,7 +102,6 @@ from typing import Any, Final
 
 from lab_commons.config import config_path, section
 from lab_commons.hpc.config import Cluster, Cost
-from lab_commons.hpc.reach import forbidden
 from lab_commons.hpc.retired import RETIRED
 from lab_commons.quantity import Renamed, parse, refuse_renamed
 
@@ -322,11 +321,6 @@ class AccessRefused(PermissionError):
     """An account this machine's ``[hpc] reach`` does not reach was asked for; the message names rule and remedy."""
 
 
-def _forbidden(grant: Grant) -> str | None:
-    """Why *grant* is a forbidden cluster's (:data:`~lab_commons.hpc.reach.FORBIDDEN`); ``None``: it is not."""
-    return next(filter(None, (forbidden(grant.cluster_name, host) for host in grant.hosts)), None)
-
-
 def _refusal(grant: Grant, reach: frozenset[str]) -> str:
     return (
         f'{grant.user} ({grant.cluster_name} {grant.slurm_account}) is a {grant.role!r} account and this machine '
@@ -347,8 +341,7 @@ class Machine:
     affinity: Affinity | None = None
     #: ``[hpc.roles.<name>]`` as written, carried UNINTERPRETED: the roles' meaning is the reader's (dev-lab).
     roles: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-    #: The declared grants this machine does NOT reach (another role's, or a forbidden cluster's): named by
-    #: :meth:`grant`'s refusal, never used.
+    #: The declared grants this machine's reach does NOT hold: named by :meth:`grant`'s refusal, never used.
     refused: tuple[Grant, ...] = ()
     #: The roles this machine reaches (``[hpc] reach``, plus what a verified session role adds).
     reach: frozenset[str] = frozenset()
@@ -372,8 +365,6 @@ class Machine:
             if grant.user == user:
                 return grant
         for grant in self.refused:
-            if grant.user == user and (why := _forbidden(grant)):
-                raise AccessRefused(why)
             if grant.user == user:
                 raise AccessRefused(_refusal(grant, self.reach) + self.hints.get(grant.role, ''))
         msg = f'no [[hpc.grant]] declares user {user!r}; reached: {sorted({g.user for g in self.grants})}'
@@ -585,7 +576,7 @@ def load_grants(table: dict[str, Any] | None = None) -> Machine:
     """
     source, raw = _table(table)
     grants, reach = declared_grants(raw)
-    reached = tuple(grant for grant in grants if grant.role in reach and not _forbidden(grant))
+    reached = tuple(grant for grant in grants if grant.role in reach)
     if not reached:
         msg = f'{source}: [hpc] reach {sorted(reach)} holds none of the declared accounts -- {ACCESS_RULE}'
         raise AccessRefused(msg)
@@ -594,7 +585,7 @@ def load_grants(table: dict[str, Any] | None = None) -> Machine:
         grants=reached,
         paging=_paging(raw.get('paging'), source),
         roles=raw.get('roles', {}),
-        refused=tuple(grant for grant in grants if grant not in reached),
+        refused=tuple(grant for grant in grants if grant.role not in reach),
         reach=reach,
         hints={grant.role: _hint(raw, grant.role) for grant in grants if grant.role not in reach},
     )
