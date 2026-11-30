@@ -454,6 +454,13 @@ def parse_entry_items(text: str) -> dict[str, dict[str, Any]]:
     """``{node: item}`` from an entry collection's ``@@@ item <json>`` lines, in collection order."""
     head = '@@@ item '
     items = [json.loads(line[len(head) :]) for line in text.splitlines() if line.startswith(head)]
+    for item in items:
+        if not isinstance(item, dict) or 'node' not in item:
+            msg = (
+                f"an entry part's collected item names no 'node': {item!r} -- the part's `items` callable must give"
+                ' each item its node id (lab_commons.hpc.entry_item); fix it there and push'
+            )
+            raise ValueError(msg)
     return {str(item['node']): item for item in items}
 
 

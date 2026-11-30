@@ -39,7 +39,16 @@ from typing import Any
 from lab_commons.hpc.affinity import place
 from lab_commons.hpc.artifact import enter_lines, require
 from lab_commons.hpc.budget import ask_of, charge
-from lab_commons.hpc.cluster import Runner, Unreachable, failed_tail_name, files_of, gather, probe, submit
+from lab_commons.hpc.cluster import (
+    Runner,
+    Unreachable,
+    failed_tail_name,
+    files_of,
+    gather,
+    probe,
+    slurm_log_name,
+    submit,
+)
 from lab_commons.hpc.config import Config, Cost
 from lab_commons.hpc.grants import Grant, Machine
 from lab_commons.hpc.plan import Plan, Unplaceable, plan_on
@@ -557,7 +566,8 @@ def gather_job(record: dict[str, Any], machine: Machine, reach: Reach, *, budget
         returned += len(results)
         failed += [
             f'{placement["grant"]}: shard {shard} exited non-zero; its last lines: {where}/{failed_tail_name(shard)} '
-            f'(read: python -m lab_commons.hpc log --at {grant.targets[0]} {where}/{failed_tail_name(shard)})'
+            f'(read: python -m lab_commons.hpc log --at {grant.targets[0]} {where}/{failed_tail_name(shard)}); '
+            f"Slurm's own notes (a kill): {where}/{slurm_log_name(shard)}"
             for shard in tails
             if shard not in results
         ]

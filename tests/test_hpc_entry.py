@@ -84,6 +84,17 @@ def test_the_entry_collector_prints_one_line_per_item(capsys: pytest.CaptureFixt
     assert said['cargo fmt a/Cargo.toml'] == {'node': 'cargo fmt a/Cargo.toml', 'manifest': 'a/Cargo.toml'}
 
 
+def test_an_item_naming_no_node_is_a_named_refusal_showing_the_item() -> None:
+    """v1 #1 (62854): dev-lab's cargo items were ``{manifest, command}`` -- the gather died on ``KeyError: 'node'``.
+
+    PLANTED: the item shape dev-lab's ``cargostep.items`` printed at its 11-29 pin.
+    """
+    line = '@@@ item ' + json.dumps({'manifest': 'rust/Cargo.toml', 'command': 'fmt'})
+    with pytest.raises(ValueError, match="names no 'node'") as refused:
+        parse_entry_items(line)
+    assert "'manifest': 'rust/Cargo.toml'" in str(refused.value), 'the refusal shows the item'
+
+
 def test_each_item_is_a_cell_its_exit_decides_and_a_raise_is_an_environment_error(tmp_path: Path) -> None:
     """PLANTED: exit 0 -> ok, exit 101 -> rejected naming the code, a raise -> error naming its cause."""
     payloads = {node: {'node': node} for node in _OUTCOME}
