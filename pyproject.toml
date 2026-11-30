@@ -5,7 +5,7 @@ description = "Project-agnostic shared infrastructure (logging, paths) for the c
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Mingyang Bao" }]
-requires-python = ">=3.14,<3.15"
+requires-python = ">=3.14,<3.15"  # the family runs one interpreter series; 3.15 is admitted only by a family-wide relock
 # The base install is the standard library; every capability that needs a package is an extra.
 dependencies = []
 
