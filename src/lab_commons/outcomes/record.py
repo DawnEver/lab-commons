@@ -14,8 +14,9 @@ nothing, whatever its attempt; one that differs -- another decision or a RETRYAB
 with :class:`FinalityError`. A RETRYABLE outcome is superseded by whatever comes next. Re-appending a
 recorded attempt with a DIFFERENT cell, or skipping an attempt number, is refused with ``ValueError``.
 
-ONE WRITER PER FILE. The views are built from the file at open and from this object's own appends; a
-second writer's appends are not seen until the record is reopened.
+Appends from several processes are safe (:func:`~lab_commons.outcomes.jsonl.append_line` locks each
+one), but the views are built from the file at open and from this object's own appends; a second
+writer's appends are not seen until the record is reopened.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from typing import Any, Final
 from lab_commons.outcomes.cell import Cell
 from lab_commons.outcomes.expectation import Expectation
 from lab_commons.outcomes.identity import Identity
-from lab_commons.outcomes.jsonl import read_jsonl
+from lab_commons.outcomes.jsonl import append_line, read_jsonl
 from lab_commons.outcomes.status import Status
 
 __all__ = [
@@ -167,12 +168,10 @@ class Record:
     """The record at *path*: append events, read views, replay in order. See the module docstring."""
 
     def __init__(self, path: Path) -> None:
-        """Open *path* (absent is empty); a torn last line is cut off before the first append."""
+        """Open *path* (absent is empty); a torn last line is cut off by the next append."""
         self.path = path
         read = read_jsonl(path)
         self._events = [Event.from_plain(row) for row in read.rows]
-        self._good_bytes = read.good_bytes
-        self._torn = read.torn
         self._submitted: dict[str, None] = {}
         self._latest: dict[str, Cell] = {}
         self._attempts: dict[str, list[Cell]] = {}
@@ -225,15 +224,7 @@ class Record:
         if not self._admit(event):
             return False
         line = (json.dumps(event.to_plain(), sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open('ab') as handle:
-            if self._torn:
-                handle.truncate(self._good_bytes)
-                self._torn = False
-            handle.write(line)
-            handle.flush()
-            os.fsync(handle.fileno())
-        self._good_bytes += len(line)
+        append_line(self.path, line)
         self._events.append(event)
         self._apply(event)
         return True
