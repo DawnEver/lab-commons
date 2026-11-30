@@ -72,7 +72,7 @@ import os
 import sqlite3
 import subprocess
 import time
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -103,6 +103,7 @@ from lab_commons.box.devices import KINDS, NAMES, assign, oversized
 from lab_commons.box.disk import verdict as disk_verdict
 from lab_commons.box.machine import withheld
 from lab_commons.box.order import blocks
+from lab_commons.box.outside import memory_account
 from lab_commons.box.providers import Read, measured, size
 from lab_commons.box.supply import Reading
 from lab_commons.compute.model import Demand, Resources
@@ -281,8 +282,20 @@ def _when(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).isoformat(timespec='seconds')
 
 
-def _decide(capacity: Capacity, held: Sequence[Holding], reading: Reading, demand: Demand, what: str) -> str | None:
-    """``None`` when THE RULE admits *demand* on the box's measure less every claim, else why not, naming holders."""
+def _decide(
+    capacity: Capacity,
+    held: Sequence[Holding],
+    reading: Reading,
+    demand: Demand,
+    what: str,
+    *,
+    account: Callable[[Capacity, Sequence[Holding], Reading], str] = memory_account,
+) -> str | None:
+    """``None`` when THE RULE admits *demand* on the box's measure less every claim, else why not, naming holders.
+
+    Lacking memory, the refusal also carries the *account* (:func:`~lab_commons.box.outside.memory_account`): the
+    room is measured, so memory used outside the ledger starves it, and naming only the holders blames them.
+    """
     counted = _counted(demand)
     supply = measured(capacity, held, reading, seats=seats(counted), asker=os.getpid())
     verdict = admits(
@@ -298,7 +311,8 @@ def _decide(capacity: Capacity, held: Sequence[Holding], reading: Reading, deman
     ]
     blind = _unmeasured(capacity, verdict.lacking, reading.unread)
     outside = 'held by nobody on the ledger -- the rest is in use outside it'
-    return f'{verdict.why}; ' + ', '.join([*holders, *blind] or [outside])
+    said = f'{verdict.why}; ' + ', '.join([*holders, *blind] or [outside])
+    return f'{said}; {account(capacity, held, reading)}' if 'mem_gb' in verdict.lacking else said
 
 
 def _unmeasured(capacity: Capacity, lacking: Collection[str], unread: Mapping[str, str] | None = None) -> list[str]:
