@@ -95,6 +95,10 @@ class ToolReport:
     message: str
 
 
+#: The client a download names: a server may refuse urllib's default one (the FEMM site answered 406, 2026-11-29).
+USER_AGENT: Final = 'lab-commons-tools'
+
+
 def download(url: str, dest: Path) -> None:
     """Stream *url* (https only) to *dest*.
 
@@ -106,7 +110,8 @@ def download(url: str, dest: Path) -> None:
     if not url.startswith('https://'):
         msg = f'refusing a non-https URL: {url}'
         raise ValueError(msg)
-    with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT) as response, dest.open('wb') as out:  # noqa: S310
+    request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, 'Accept': '*/*'})  # noqa: S310
+    with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response, dest.open('wb') as out:  # noqa: S310
         shutil.copyfileobj(response, out)
 
 

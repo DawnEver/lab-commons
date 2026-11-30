@@ -5,16 +5,25 @@ UNTERMINATED tail is the one signature a kill leaves: it is dropped and reported
 :attr:`JsonlRead.good_bytes` says where the next append must start. A terminated line that does not
 parse has lines after it or was committed damaged -- that is not a crash signature, and reading past
 it would present a record with a hole as whole, so it is refused with :class:`TornRecord`.
+
+Several processes may append to one file: :func:`append_line` writes each line in ONE write under an
+exclusive OS lock, so two appends never interleave into a split line.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Final
 
-__all__ = ['JsonlRead', 'TornRecord', 'read_jsonl']
+__all__ = ['JsonlRead', 'TornRecord', 'append_line', 'read_jsonl']
+
+#: The locked byte: far past any record's end, so the lock never covers data being read or written.
+_FAR: Final = 2**31 - 2
 
 
 class TornRecord(ValueError):
@@ -48,3 +57,52 @@ def read_jsonl(path: Path) -> JsonlRead:
             raise TornRecord(msg)
         rows.append(row)
     return JsonlRead(tuple(rows), end, torn=end < len(data))
+
+
+@contextlib.contextmanager
+def _exclusive(path: Path) -> Iterator[BinaryIO]:
+    """*path* opened for appending under an exclusive machine-wide lock, blocking until it is free."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as handle:
+        if os.name == 'nt':
+            import msvcrt  # noqa: PLC0415 -- the platform's own lock
+
+            handle.seek(_FAR)
+            while True:  # LK_LOCK gives up after ~10 s; keep waiting for the holder
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+            try:
+                yield handle
+            finally:
+                handle.seek(_FAR)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl  # noqa: PLC0415 -- the platform's own lock
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield handle
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def append_line(path: Path, line: bytes) -> None:
+    """Append the newline-terminated *line* durably, atomically with respect to every other appender.
+
+    Under the lock, a killed writer's unterminated tail is cut first; the line is then ONE write, flushed
+    and fsynced before the lock is released.
+    """
+    if not line.endswith(b'\n') or b'\n' in line[:-1]:
+        msg = f'append_line takes exactly one newline-terminated line, got {line[:80]!r}'
+        raise ValueError(msg)
+    with _exclusive(path) as handle:
+        end = handle.seek(0, os.SEEK_END)
+        if end:
+            handle.seek(end - 1)
+            if handle.read(1) != b'\n':
+                handle.truncate(read_jsonl(path).good_bytes)
+        handle.seek(0, os.SEEK_END)
+        handle.write(line)
+        handle.flush()
+        os.fsync(handle.fileno())
