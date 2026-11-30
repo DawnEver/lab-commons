@@ -105,3 +105,23 @@ def test_every_login_timing_out_is_one_named_outage(tmp_path: Path, monkeypatch:
     run = cluster.failover_runner([(h, cluster.ssh_runner(h, gate=Gate(h, root=tmp_path))) for h in hosts])
     with pytest.raises(cluster.Unreachable, match=r'no login host answered.*login1.*login2.*retry later'):
         run('squeue', None)
+
+
+@pytest.mark.parametrize(
+    ('dest', 'table'),
+    [
+        ('me@login.cirrus.ac.uk', {}),  # a Cirrus login host no cluster table lists
+        ('me@login1', {'clusters': {'cirrus': {'hosts': ['login1']}}}),  # a host of a cluster named cirrus
+    ],
+)
+def test_cirrus_is_refused_before_any_ssh(dest: str, table: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(reach, 'section', lambda _name: table)
+    ran: list[list[str]] = []
+    monkeypatch.setattr(cluster, '_completed', lambda argv, _s, _t: ran.append(argv) or '')
+    with pytest.raises(reach.ClusterForbidden, match=r'Cirrus is forbidden.*D355.*Ada'):
+        cluster.ssh_runner(dest)
+    assert ran == []
+
+
+def test_ada_is_not_forbidden() -> None:
+    assert reach.forbidden('ada', 'login1.ada.example') is None
