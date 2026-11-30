@@ -185,7 +185,7 @@ def ssh_runner(host: str, timeout: float = _TIMEOUT, *, gate: Gate | None = None
             f'bash -lc {shlex.quote(command)}',
         ]
         try:
-            with held.call():
+            with held.call(timeout):
                 return _completed(argv, stdin, timeout)
         except Unreachable as silent:
             raise Unreachable(unreachable(reach, str(silent))) from silent
