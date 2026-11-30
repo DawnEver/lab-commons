@@ -78,7 +78,7 @@ def limits_of(table: dict[str, Any] | None = None) -> Limits:
         msg = f'[hpc.ssh] has unknown keys {sorted(unknown)}; known: {sorted(_KEYS)}'
         raise ValueError(msg)
     values: dict[str, Any] = {
-        _DURATIONS.get(key, key): parse(f'[hpc.ssh] {key}', value, 'duration') if key in _DURATIONS else value
+        str(_DURATIONS.get(key, key)): parse(f'[hpc.ssh] {key}', value, 'duration') if key in _DURATIONS else value
         for key, value in raw.items()
     }
     return Limits(**values)
