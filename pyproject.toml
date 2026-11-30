@@ -5,7 +5,7 @@ description = "Project-agnostic shared infrastructure (logging, paths) for the c
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Mingyang Bao" }]
-requires-python = ">=3.12"
+requires-python = ">=3.14,<3.15"
 # The base install is the standard library; every capability that needs a package is an extra.
 dependencies = []
 
@@ -200,7 +200,7 @@ line-length = 120
 # at import rather than at lint. Two of the three consumers ALSO declare `>=3.12` while targeting
 # py313, so their scalar is the one that disagrees with its own metadata; only consumer-a
 # (`>=3.13,<3.14`) has earned it. This repo's venv is CPython 3.12.14.
-target-version = "py312"
+target-version = "py314"
 
 [tool.ruff.format]
 quote-style = "single"
