@@ -26,7 +26,7 @@ from lab_commons.hpc.prep import (
     submit_env_prep,
 )
 from lab_commons.hpc.run import submit_run
-from lab_commons.hpc.shell import RunSpec, build_script, collect_command
+from lab_commons.hpc.shell import RunSpec, build_script, cache_lock, collect_command
 
 #: What only a build or a collection runs; the login node must never be sent one.
 _BUILDING = (
@@ -70,6 +70,17 @@ def test_planted_control_the_old_login_flow_is_what_the_detector_refuses() -> No
     spec = _spec()
     for script in (build_script(spec), collect_command(spec)):
         assert any(word in script for word in _BUILDING), 'the detector can say no'
+
+
+def test_the_env_is_one_per_key_on_the_account_built_under_its_cache_lock() -> None:
+    """v1 #1 61252: every run of one key REUSES ``envs/<key>``; its one build is held under :func:`cache_lock`."""
+    spec = _spec()
+    script = build_script(spec)
+    key = spec.builds.env_key
+    assert f'export E="$LAB_ROOT"/envs/{key} ' in script, 'the env lives under the account, keyed -- never in a tree'
+    assert cache_lock('"$D"', fd=9) in script, 'one writer per env key'
+    assert script.count('.lab-ci-installed') >= 2, 'a stamped env is reused: checked before and under the lock'
+    assert cache_lock('C', fd=9) == 'exec 9> C.lock; flock 9', 'PLANTED CONTROL: the lock line the build must carry'
 
 
 def test_the_prep_script_fetches_builds_and_collects_per_resource_on_the_compute_node() -> None:

@@ -529,7 +529,7 @@ def job_measured(
     measured: Measured,
     *,
     cpus: int,
-    files: float = 0.0,
+    files: tuple[float, float] = (0.0, 0.0),
     heavy: Iterable[str] = (),
     heavy_bar_gb: float | None = None,
 ) -> Run:
@@ -541,28 +541,33 @@ def job_measured(
     :data:`HEAVY_SHARE` of the grant) DURING it is heavy too -- one such file priced every later base at the
     grant's ceiling, where no account could admit it;
     its cpu-seconds are every shard's elapsed times the *cpus* each held; its wall is the rounds' makespans;
-    its *files* what :func:`files_made` counted.
+    its *files* what :func:`files_made` counted, ``(own, env)``.
     """
     walls = [r.get('walls_s') or [0.0] for r in rounds]
     return Run(
         peak_mem_gb=measured.peak_gb(nodes, without=frozenset(heavy) | measured.past_gb(heavy_bar_gb)),
         cpu_s=sum(sum(w) for w in walls) * cpus,
         wall_s=max(1.0, sum(max(w) for w in walls)),
-        files=files,
+        tree_files=files[0],
+        env_files=files[1],
     )
 
 
-def files_made(home: Runner, state: dict[str, Any]) -> float:
-    """The files a run leaves in the home -- its tree, run directory and env, one ``find | wc -l``; 0 unread.
+def files_made(home: Runner, state: dict[str, Any]) -> tuple[float, float]:
+    """``(own, env)``: the files of a run's directory (its tree within) and of its env, each ``find | wc -l``.
 
     The account's FILE quota is a supply admission compares (user ruling 2026-10-14), so a run's file cost
-    is learned like its memory. 0 is "not measured": the demand then falls back to the prior, never to free.
+    is learned like its memory. The env is counted APART: every run of its key shares it (v1 #1 61252), so a part
+    asks it only while it is missing (:func:`lab_commons.compute.learned.cluster_demand`). 0 is "not measured":
+    the demand then falls back to the prior, never to free.
     """
-    paths = [run_tree(state['sha']), f'{RUNS}/{state["sha"]}']
-    if env := (state.get('builds') or {}).get('env'):
-        paths.append(f'{ENVS}/{env}')
-    text = home(f'find {" ".join(paths)} -xdev 2>/dev/null | wc -l', None).strip()
-    return float(text) if text.isdigit() else 0.0
+
+    def count(path: str) -> float:
+        text = home(f'find {path} -xdev 2>/dev/null | wc -l', None).strip()
+        return float(text) if text.isdigit() else 0.0
+
+    env = (state.get('builds') or {}).get('env')
+    return count(f'{RUNS}/{state["sha"]}'), count(f'{ENVS}/{env}') if env else 0.0
 
 
 def run_shas(machine: Machine, runners: dict[str, Runner], part: str) -> list[str]:
