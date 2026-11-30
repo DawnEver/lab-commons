@@ -37,7 +37,6 @@ Slurm (time, memory) leaves its finished items and no such line, and is re-run w
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import pkgutil
@@ -45,7 +44,7 @@ import queue
 import sys
 import threading
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Final
@@ -53,7 +52,7 @@ from typing import Any, Final
 from lab_commons.hpc.topology import cpu_ids
 from lab_commons.log import emit
 from lab_commons.outcomes import Cell, Reason, Status
-from lab_commons.outcomes.jsonl import read_jsonl
+from lab_commons.outcomes.jsonl import append_line
 from lab_commons.outcomes.record import OUTCOME, Event
 
 __all__ = [
@@ -81,9 +80,6 @@ SHARD: Final = 'shard'
 
 #: Lines of a task's output kept in its ``shard`` line.
 TAIL_LINES: Final = 40
-
-#: Windows locks a byte RANGE and blocks reads of it, so lock one far past any content (tests run there).
-_FAR: Final = 1 << 40
 
 #: ``--close`` and its four arguments; a run is the manifest and the shard.
 _CLOSE_ARGS: Final = 5
@@ -118,36 +114,10 @@ def load_entry(spec: str) -> Callable[[Any], Any]:
     return pkgutil.resolve_name(spec)
 
 
-@contextlib.contextmanager
-def _exclusive(path: Path) -> Iterator[Any]:
-    """*path* opened for appending under an exclusive lock held across the cluster's tasks."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open('a+b') as handle:
-        if os.name == 'nt':
-            import msvcrt  # noqa: PLC0415 -- the platform's own lock
-
-            handle.seek(_FAR)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl  # noqa: PLC0415 -- the platform's own lock
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        yield handle
-
-
 def append_event(path: Path, event: Event) -> None:
     """Append *event* to *path* as one durable line, cutting a killed writer's unterminated tail first."""
     line = (json.dumps(event.to_plain(), sort_keys=True, separators=(',', ':')) + '\n').encode()
-    with _exclusive(path) as handle:
-        end = handle.seek(0, os.SEEK_END)
-        if end:
-            handle.seek(end - 1)
-            if handle.read(1) != b'\n':
-                handle.truncate(read_jsonl(path).good_bytes)
-        handle.seek(0, os.SEEK_END)
-        handle.write(line)
-        handle.flush()
-        os.fsync(handle.fileno())
+    append_line(path, line)
 
 
 _LANE = threading.local()

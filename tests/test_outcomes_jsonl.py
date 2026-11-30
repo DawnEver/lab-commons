@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from lab_commons.outcomes import TornRecord, read_jsonl
+from lab_commons.outcomes.jsonl import append_line
 
 
 def test_a_missing_file_is_empty(tmp_path: Path) -> None:
@@ -55,3 +58,39 @@ def test_a_line_that_is_not_an_object_is_refused(tmp_path: Path) -> None:
     path.write_bytes(b'[1, 2]\n')
     with pytest.raises(TornRecord, match='line 1'):
         read_jsonl(path)
+
+
+_WRITER = r"""
+import sys
+from pathlib import Path
+from lab_commons.outcomes.jsonl import append_line
+path, tag, count = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+for n in range(count):
+    append_line(path, ('{"tag":"%s","n":%d,"pad":"%s"}\n' % (tag, n, 'x' * 4000)).encode())
+"""
+
+
+def test_concurrent_appenders_never_split_a_line(tmp_path: Path) -> None:
+    """Two processes appending many large lines to one file: every line parses, none is lost."""
+    path = tmp_path / 'shared.jsonl'
+    count = 300
+    writers = [subprocess.Popen([sys.executable, '-c', _WRITER, str(path), tag, str(count)]) for tag in ('a', 'b')]
+    assert [writer.wait(timeout=300) for writer in writers] == [0, 0]
+    read = read_jsonl(path)
+    assert not read.torn
+    assert sorted((row['tag'], row['n']) for row in read.rows) == sorted(
+        (tag, n) for tag in ('a', 'b') for n in range(count)
+    )
+
+
+def test_append_line_cuts_a_killed_writers_tail(tmp_path: Path) -> None:
+    path = tmp_path / 'r.jsonl'
+    path.write_bytes(b'{"a":1}\n{"a":')
+    append_line(path, b'{"a":2}\n')
+    assert path.read_bytes() == b'{"a":1}\n{"a":2}\n'
+
+
+def test_append_line_refuses_anything_but_one_terminated_line(tmp_path: Path) -> None:
+    for bad in (b'{"a":1}', b'{"a":1}\n{"a":2}\n'):
+        with pytest.raises(ValueError, match='exactly one newline-terminated line'):
+            append_line(tmp_path / 'r.jsonl', bad)
