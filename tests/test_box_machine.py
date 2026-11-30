@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from lab_commons.box.machine import (
     DEFAULT_MEM_MARGIN,
     RULED_SEATS,
     UNLIMITED,
+    declared,
     own_reserve,
     provided,
     reserve_table,
@@ -121,6 +123,31 @@ def test_a_supply_probe_that_cannot_say_lends_nothing_and_says_why(
     assert Capacity.read().blind == blind
     _capabilities(tmp_path, monkeypatch, f'[capabilities.jmag]\nseats = 5\nsupply = {_argv("print(chr(120))")}\n')
     assert 'jmag' in seat_sizes()[1], 'PLANTED CONTROL: output that is no count is no measurement'
+
+
+def test_the_declared_capabilities_are_named_without_running_a_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A table names its capability; its supply probe is never run (a probe that ran would leave the marker)."""
+    marker = tmp_path / 'probed'
+    probe = _argv(f'open({str(marker)!r}, "w").close(); print(2)')
+    _capabilities(tmp_path, monkeypatch, f'[capabilities.jmag]\nseats = 5\nsupply = {probe}\n[capabilities.femm]\n')
+    assert declared() == frozenset({'jmag', 'femm'})
+    assert not marker.exists(), 'declared() runs no supply probe'
+    _capabilities(tmp_path, monkeypatch, '[capabilities]\n')
+    assert declared() == frozenset(), 'PLANTED CONTROL: an empty [capabilities] names nothing'
+
+
+@pytest.mark.parametrize('body', ['[capabilities]\njmag = 4\n', '[capabilities.jmag]\nseats = 0\n'])
+def test_a_malformed_declared_capability_is_refused_as_provided_refuses_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    _capabilities(tmp_path, monkeypatch, body)
+    with pytest.raises(ValueError, match=r'\[capabilities') as by_provided:
+        provided(tomllib.loads(body)['capabilities'])
+    with pytest.raises(ValueError, match=r'\[capabilities') as by_declared:
+        declared()
+    assert str(by_declared.value) == str(by_provided.value)
 
 
 def test_a_malformed_supply_is_refused_by_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

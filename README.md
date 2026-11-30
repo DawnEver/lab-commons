@@ -106,7 +106,8 @@ The base installation is the standard library alone. Select capabilities explici
   tool seats, is admitted by the one rule (`compute.admission.admit`) on the MEASURED room
   (`box.supply.room`: free now, less what held claims have not taken yet, less the `[reserve]` margin),
   and runs inside a kernel limit sized to its claim. Seats (an environment, a license) are claims too. GPUs and
-  NPUs are lent by device on a measured reading and named to the child once: `docs-src/devices.md`.
+  NPUs are lent by device on a measured reading and named to the child once: `docs-src/devices.md`. The tools
+  the machine file declares (its `[capabilities]` names, validated, no probe) are `box.machine.declared()`.
 - `lab_commons.outcomes` (**tier 1**, standard library only, imports no other subpackage) -- the ONE
   task-outcome vocabulary: `Status` in two families (DECIDED / RETRYABLE), `Evidence`, `Cell`, `Identity`,
   `Expectation`, an append-only fsynced `Record` with DECIDED finality, and `Conclusion`.
