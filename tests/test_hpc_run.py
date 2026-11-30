@@ -1797,20 +1797,24 @@ def test_a_gathered_record_plans_the_next_submit_of_its_repo_and_no_other(
     assert _submit(FakeRunCluster())['rounds'][0]['unmeasured'] == ['tests/a.py', 'tests/b.py']
 
 
-def test_a_runs_file_cost_is_one_count_of_its_tree_run_and_env_and_unread_is_unmeasured() -> None:
-    """The home's FILE quota is a supply (user ruling 2026-10-14): a run's file cost is learned like its memory."""
+def test_a_runs_file_cost_counts_its_tree_and_run_apart_from_its_shared_env() -> None:
+    """The home's FILE quota is a supply (user ruling 2026-10-14): a run's file cost is learned like its memory.
+
+    Its env is shared by every run of its key (v1 #1 61252), so it is counted apart: a part asks it only when missing.
+    """
     asked: list[str] = []
 
     def home(command: str, _stdin: object) -> str:
         asked.append(command)
-        return '12345\n'
+        return '1436\n' if '/runs/' in command else '42827\n'
 
     state = {'sha': SHA, 'builds': {'env': 'e1', 'native': 'n1'}}
-    assert files_made(home, state) == 12345.0
+    assert files_made(home, state) == (1436.0, 42827.0)
     assert asked == [
-        f'find "$LAB_ROOT"/runs/{SHA}/tree "$LAB_ROOT"/runs/{SHA} "$LAB_ROOT"/envs/e1 -xdev 2>/dev/null | wc -l'
+        f'find "$LAB_ROOT"/runs/{SHA} -xdev 2>/dev/null | wc -l',
+        'find "$LAB_ROOT"/envs/e1 -xdev 2>/dev/null | wc -l',
     ]
-    assert files_made(lambda *_a: '', state) == 0.0, 'PLANTED CONTROL: unread is 0, the prior prices it'
+    assert files_made(lambda *_a: '', state) == (0.0, 0.0), 'PLANTED CONTROL: unread is 0, the prior prices it'
 
 
 def test_history_is_no_flag_and_its_spelling_is_refused_with_the_remedy(capsys: pytest.CaptureFixture[str]) -> None:

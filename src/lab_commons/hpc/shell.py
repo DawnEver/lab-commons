@@ -175,9 +175,13 @@ class RunSpec:
         return run_tree(self.sha)
 
 
-def cache_lock(cache: str) -> str:
-    """The shell line holding *cache*'s writer lock (fd 7) until the script, or a ``exec 7>&-``, releases it."""
-    return f'exec 7> {cache}.lock; flock 7'
+def cache_lock(cache: str, *, fd: int = 7) -> str:
+    """The shell line holding *cache*'s writer lock (*fd*) until the script, or a ``exec <fd>>&-``, releases it.
+
+    Every shared cache of the account takes it: a repository's git cache (fd 7) and each keyed build (fd 9,
+    :func:`keyed_build`) -- the env every run of its key shares among them.
+    """
+    return f'exec {fd}> {cache}.lock; flock {fd}'
 
 
 def fetch_script(spec: RunSpec) -> str:
@@ -311,7 +315,7 @@ def keyed_build(directory: str, log: str, build: str) -> list[str]:
         f'D={directory}; L={log}',
         'if [ ! -f "$D/.lab-ci-installed" ]; then',
         '  mkdir -p "$D" "$(dirname "$L")"',
-        '  exec 9> "$D.lock"; flock 9',
+        '  ' + cache_lock('"$D"', fd=9),
         '  if [ ! -f "$D/.lab-ci-installed" ]; then',
         f'    if ! bash -eo pipefail -c {shlex.quote(build)} > "$L" 2>&1; then',
         f'      echo "{BUILD_FAILED} log=$L"; tail -n {_LOG_TAIL} "$L"; exit 0',

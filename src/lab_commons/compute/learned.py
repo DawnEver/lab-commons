@@ -30,10 +30,10 @@ import math
 import os
 import sys
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 from lab_commons import home
 from lab_commons.compute.durable import durable_text, read_table
@@ -63,6 +63,7 @@ __all__ = [
     'PART_WIDTH',
     'PRICED_ENDINGS',
     'SLURM',
+    'ClusterAsk',
     'Run',
     'box_demand',
     'cluster_demand',
@@ -120,11 +121,12 @@ class Run:
     peak_mem_gb: float
     cpu_s: float
     wall_s: float
-    files: float = 0.0  # what a cluster run left in the home (tree, run, env); 0 is unmeasured
+    tree_files: float = 0.0  # what a cluster run left in the home of its own (its tree and run); 0 is unmeasured
+    env_files: float = 0.0  # its env's, shared by every run of the env's key (lab_commons.hpc.builds); 0 unmeasured
 
     def __post_init__(self) -> None:
         """Refuse a measurement no run could have produced."""
-        if self.peak_mem_gb < 0 or self.cpu_s < 0 or self.wall_s <= 0 or self.files < 0:
+        if self.peak_mem_gb < 0 or self.cpu_s < 0 or self.wall_s <= 0 or min(self.tree_files, self.env_files) < 0:
             msg = f'a run measures a non-negative peak and cpu and a positive wall, got {self}'
             raise ValueError(msg)
 
@@ -281,7 +283,8 @@ def _priced(row: Mapping[str, Any] | None) -> Run | None:
     """The :class:`Run` a stored row prices, or ``None`` for a row whose ending is not in :data:`PRICED_ENDINGS`."""
     if row is None or row.get('ended') not in PRICED_ENDINGS:
         return None
-    return Run(**{name: value for name, value in row.items() if name != 'ended'})
+    known = {field.name for field in fields(Run)}  # a row's summed ``files`` (tree and env as one) cannot be split
+    return Run(**{name: value for name, value in row.items() if name in known})
 
 
 def _row(run: Run, ended: str) -> dict[str, Any]:
@@ -318,7 +321,7 @@ def record_run(
         if known is not None and runs[key]['ended'] == ASKED and known.peak_mem_gb >= run.peak_mem_gb * OOM_GROWTH:
             return path
         floor = 0.0 if known is None or runs[key]['ended'] == ASKED else known.peak_mem_gb
-        run = Run(max(floor, run.peak_mem_gb * OOM_GROWTH), run.cpu_s, run.wall_s, run.files)
+        run = Run(max(floor, run.peak_mem_gb * OOM_GROWTH), run.cpu_s, run.wall_s, run.tree_files, run.env_files)
     runs[key] = _row(run, ended)
     return _write(repo, {**table, 'runs': runs})
 
@@ -343,7 +346,7 @@ def record_ask(
     key = _key(producer, needs)
     known = _priced(runs.get(key)) or CLUSTER_PRIOR
     asked = known.peak_mem_gb if runs.get(key, {}).get('ended') == ASKED else known.peak_mem_gb * safety
-    runs[key] = _row(Run(max(asked, ask_gb), known.cpu_s, known.wall_s, known.files), ASKED)
+    runs[key] = _row(Run(max(asked, ask_gb), known.cpu_s, known.wall_s, known.tree_files, known.env_files), ASKED)
     return _write(repo, {**table, 'runs': runs})
 
 
@@ -396,8 +399,9 @@ def worker_gb(repo: str, files: Iterable[str], *, prior_gb: float, safety: float
 
 #: What an unmeasured cluster run is taken to hold: one core (the run sizes its array to what is free), and
 #: the files it leaves in the home -- CONSERVATIVE: Ada 2026-10-14 held ~0.3 M files of forge trees, ~0.16 M
-#: of 48 envs and ~0.18 M of collect, so one run's tree, run and env are priced high until measured.
-CLUSTER_PRIOR: Final = Run(peak_mem_gb=0.0, cpu_s=1.0, wall_s=1.0, files=50_000.0)
+#: of 48 envs and ~0.18 M of collect, so one run's tree, run and env are priced high until measured. Split as v1
+#: measured 2026-11-29 (v1 #1 61252: 44,263 files a base, ~1.4 k of them its tree): the env holds nearly all.
+CLUSTER_PRIOR: Final = Run(peak_mem_gb=0.0, cpu_s=1.0, wall_s=1.0, tree_files=2_000.0, env_files=48_000.0)
 
 #: The producer a box part runs: the repository's declared ``produce`` in a tree at the sha.
 LOCAL: Final = 'local'
@@ -418,9 +422,17 @@ PART_WIDTH: Final = 4
 BOX_WALL_S: Final = 24 * 3600
 
 
+class ClusterAsk(Protocol):
+    """What a cluster part asks for its need-set; *env_ready*: the env of its key already stands on the account."""
+
+    def __call__(self, needs: frozenset[str], /, *, env_ready: bool = False) -> Demand:
+        """The part's demand."""
+        ...
+
+
 def cluster_demand(
     repo_url: str, *, cost: Cost | None = None, policy: Policy | None = None, ceiling_gb: float | None = None
-) -> Callable[[frozenset[str]], Demand]:
+) -> ClusterAsk:
     """``needs -> Demand`` a cluster part asks: what the last ``(slurm, need-set)`` run measured, else the prior.
 
     Its ``mem_gb`` is ONE TASK's ask -- :func:`task_gb` of the run's peak under *cost* and *policy* (the forge's
@@ -432,11 +444,12 @@ def cluster_demand(
 
     A part IS its need-set (:mod:`lab_commons.hpc.needsets`), so the need-set is the key. It also asks the
     ``files`` it leaves in the home (measured, else :data:`CLUSTER_PRIOR`'s), against the account's file headroom,
-    and the one ``submits`` its run takes of the account's QOS.
+    and the one ``submits`` its run takes of the account's QOS. Its files are its tree's and run's, plus its env's
+    only when *env_ready* is false: an env is built once per key and shared by every run of it (v1 #1 61252).
     """
     item, cut = cost or Cost(), policy or Policy()
 
-    def ask(needs: frozenset[str]) -> Demand:
+    def ask(needs: frozenset[str], *, env_ready: bool = False) -> Demand:
         run = run_of(repo_url, SLURM, needs) or CLUSTER_PRIOR
         if learned(repo_url).get('runs', {}).get(_key(SLURM, needs), {}).get('ended') == ASKED:
             memory = run.peak_mem_gb if ceiling_gb is None else min(run.peak_mem_gb, ceiling_gb)
@@ -444,7 +457,10 @@ def cluster_demand(
             memory = task_gb(run.peak_mem_gb, prior_gb=item.mem_gb, safety=cut.safety)
             if ceiling_gb is not None:
                 memory = max(min(memory, ceiling_gb), run.peak_mem_gb)
-        return Demand({**run.demand(needs), 'mem_gb': memory, 'files': run.files or CLUSTER_PRIOR.files, 'submits': 1})
+        files = run.tree_files or CLUSTER_PRIOR.tree_files
+        if not env_ready:
+            files += run.env_files or CLUSTER_PRIOR.env_files
+        return Demand({**run.demand(needs), 'mem_gb': memory, 'files': files, 'submits': 1})
 
     return ask
 
