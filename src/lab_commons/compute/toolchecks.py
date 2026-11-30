@@ -21,7 +21,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -331,7 +331,7 @@ def simba_find(
     """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it."""
     try:
         spec = find('aesim.simba')
-    except (ImportError, ValueError):
+    except ImportError, ValueError:
         return None
     if spec is None:
         return None
@@ -418,12 +418,13 @@ class AnsysEngine:
 
     *on_path*: globs matched in each ``PATH`` directory; *in_release*: globs under one release root (``.../v251``);
     *elsewhere*: ``(directory, glob)`` installs outside a release root, searched
-    last.
+    last. *env*: variables an installer sets to the engine's executable itself, read right after ``PATH``.
     """
 
     on_path: Mapping[str, tuple[str, ...]]
     in_release: Mapping[str, tuple[str, ...]]
     elsewhere: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    env: tuple[str, ...] = ()
 
 
 #: The roots release directories ``v<NNN>`` sit under when no ``AWP_ROOT<NNN>`` names one: the full install, then the
@@ -432,6 +433,9 @@ ANSYS_INSTALLS: Final = {
     'windows': ('C:/Program Files/ANSYS Inc', 'C:/Program Files/ANSYS Inc/ANSYS Student'),
     'linux': ('/usr/ansys_inc', '/ansys_inc'),
 }
+
+#: The solver of a standalone LS-DYNA Suite under its parent directory: the full Suite's, then the Student's.
+LSDYNA_SUITE_GLOBS: Final = ('LS-DYNA Suite*/lsdyna/lsdyna_[sd]p.e', 'LS-DYNA Suite*/lsdyna/ls-dyna_*.exe')
 
 #: The four engines, named as the serving repo's resources. MAPDL on Windows is ``ANSYS<NNN>.exe`` (Student:
 #: ``MAPDL.exe``); a Student AEDT is ``ansysedtsv`` and its working Fluent is the one inside ``AnsysEM`` (MEASURED on
@@ -455,8 +459,11 @@ ANSYS_ENGINES: Final[Mapping[str, AnsysEngine]] = {
     'lsdyna': AnsysEngine(
         on_path={'linux': ('lsdyna',), 'windows': ('lsdyna*.exe',)},
         in_release={'linux': ('ansys/bin/lsdyna',), 'windows': ('ansys/bin/winx64/lsdyna*.exe',)},
-        # The standalone LS-DYNA Suite, as motronics ``core/ansys/install.py`` finds it on G.
-        elsewhere={'windows': (('C:/Program Files', 'LS-DYNA Suite*/lsdyna/lsdyna_[sd]p.e'),)},
+        # The standalone LS-DYNA Suite, as motronics ``core/ansys/install.py`` finds it on G; its Student edition
+        # (``LS-DYNA Suite R16.1 Student``, MEASURED 2026-11-30) ships the solver as ``ls-dyna_smp_*.exe``
+        # and its installer names it in ``ANSYS_LSW_LSDYNA``.
+        elsewhere={'windows': tuple(('C:/Program Files', glob) for glob in LSDYNA_SUITE_GLOBS)},
+        env=('ANSYS_LSW_LSDYNA',),
     ),
     'aedt': AnsysEngine(
         on_path={'linux': ('ansysedt',), 'windows': ('ansysedt.exe', 'ansysedtsv.exe')},
@@ -478,28 +485,38 @@ def _release_roots(system: str, environ: Mapping[str, str]) -> list[tuple[str, P
     return roots
 
 
+def _newest(base: Path, patterns: Iterable[str]) -> Path | None:
+    """The last-sorted file under *base* matching the first of *patterns* that matches any."""
+    for pattern in patterns:
+        if hits := sorted(p for p in base.glob(pattern) if p.is_file()):
+            return hits[-1]
+    return None
+
+
 def ansys_find(
     engine: str, *, platform: str = sys.platform, environ: Mapping[str, str] = os.environ
 ) -> Callable[[], tuple[str, Path] | None]:
-    """One Ansys engine: on ``PATH`` (a cluster module), else an ``AWP_ROOT<NNN>``, else the newest standard release.
+    """One Ansys engine: on ``PATH``, else its installer's variable, else an ``AWP_ROOT<NNN>``, else a standard release.
 
-    A file under a directory not spelled ``v<NNN>`` is never a release.
+    ``PATH`` is a cluster module's; the variable names the executable itself (``ANSYS_LSW_LSDYNA``). A file under a
+    directory not spelled ``v<NNN>`` is never a release.
     """
     spec = ANSYS_ENGINES[engine]
 
     def find() -> tuple[str, Path] | None:
         system = _SYSTEMS.get(platform, '')
         for place in filter(None, environ.get('PATH', '').split(os.pathsep)):
-            for pattern in spec.on_path.get(system, ()):
-                if hits := sorted(p for p in Path(place).glob(pattern) if p.is_file()):
-                    return 'PATH', hits[-1]
+            if hit := _newest(Path(place), spec.on_path.get(system, ())):
+                return 'PATH', hit
+        for name in spec.env:
+            if (named := environ.get(name)) and Path(named).is_file():
+                return name, Path(named)
         for source, root in _release_roots(system, environ):
-            for pattern in spec.in_release.get(system, ()):
-                if hits := sorted(p for p in root.glob(pattern) if p.is_file()):
-                    return source, hits[-1]
+            if hit := _newest(root, spec.in_release.get(system, ())):
+                return source, hit
         for base, pattern in spec.elsewhere.get(system, ()):
-            if hits := sorted(p for p in Path(base).glob(pattern) if p.is_file()):
-                return 'install dir', hits[-1]
+            if hit := _newest(Path(base), (pattern,)):
+                return 'install dir', hit
         return None
 
     return find
@@ -546,6 +563,8 @@ def lsdyna_smoke(path: Path) -> tuple[bool, str]:
     ``lsdyna_sp.e``, which checks out a seat (MEASURED 2026-11-07). So this smoke proves the
     install is whole, never that a seat is free.
     """
+    if path.name.startswith('ls-dyna_') and path.is_file() and os.access(path, os.X_OK):
+        return True, f'{path} is the solver binary itself (an LS-DYNA Suite Student) and is executable'
     places = (path.parent, path.parent / 'linx64', path.parent / 'winx64')
     for exe in (place / name for place in places for name in LSDYNA_SOLVERS):
         if exe.is_file() and os.access(exe, os.X_OK):

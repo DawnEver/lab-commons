@@ -40,6 +40,10 @@ def _plant(root: Path, rel: str) -> Path:
 @pytest.fixture(autouse=True)
 def _no_standard_installs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(toolchecks, 'ANSYS_INSTALLS', {'linux': (str(tmp_path / 'none'),), 'windows': ()})
+    engine = toolchecks.ANSYS_ENGINES['lsdyna']  # this host's own LS-DYNA Suite is not a planted install
+    monkeypatch.setitem(
+        toolchecks.ANSYS_ENGINES, 'lsdyna', toolchecks.AnsysEngine(engine.on_path, engine.in_release, {}, engine.env)
+    )
 
 
 def test_each_engine_is_checked_under_the_serving_repos_resource_name() -> None:
@@ -157,3 +161,36 @@ def test_windows_finds_the_ls_dyna_suite_and_reads_its_release(monkeypatch: pyte
     assert ansys_find('lsdyna', platform='win32', environ={'PATH': ''})() == ('install dir', exe)
     assert ansys_release(exe) == ('install path', 'R16.1')
     assert CHECKS['lsdyna'].smoke(exe)[0]
+
+
+#: The Student LS-DYNA Suite as MEASURED 2026-11-30: no AWP_ROOT, no ``lsdyna_[sd]p.e``; its installer sets
+#: ``ANSYS_LSW_LSDYNA`` to the solver itself, an ``ls-dyna_smp_*`` executable named for its release.
+STUDENT_SUITE = (
+    'LS-DYNA Suite R16.1 Student/lsdyna/ls-dyna_smp_d_R16.1_180-gd50332dbe5_winx64_ifort190_sse2_studentversion.exe'
+)
+
+
+def test_the_student_suite_is_found_by_its_installers_variable(tmp_path: Path) -> None:
+    exe = _plant(tmp_path, STUDENT_SUITE)
+    environ = {'PATH': '', 'ANSYS_LSW_LSDYNA': str(exe), 'LSTC_LICENSE': 'Ansys'}
+    assert ansys_find('lsdyna', platform='win32', environ=environ)() == ('ANSYS_LSW_LSDYNA', exe)
+    assert ansys_release(exe) == ('install path', 'R16.1')
+    passed, detail = CHECKS['lsdyna'].smoke(exe)
+    assert passed, detail
+
+
+def test_a_variable_naming_no_file_is_not_a_find(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    engine = toolchecks.ANSYS_ENGINES['lsdyna']
+    monkeypatch.setitem(toolchecks.ANSYS_ENGINES, 'lsdyna', toolchecks.AnsysEngine({}, {}, {}, engine.env))
+    environ = {'PATH': '', 'ANSYS_LSW_LSDYNA': str(tmp_path / 'gone.exe')}
+    assert ansys_find('lsdyna', platform='win32', environ=environ)() is None
+
+
+def test_the_student_suite_dir_is_found_without_the_variable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    engine = toolchecks.ANSYS_ENGINES['lsdyna']
+    suites = {'windows': tuple((str(tmp_path), glob) for glob in toolchecks.LSDYNA_SUITE_GLOBS)}
+    student = toolchecks.AnsysEngine(engine.on_path, engine.in_release, suites, engine.env)
+    monkeypatch.setitem(toolchecks.ANSYS_ENGINES, 'lsdyna', student)
+    _plant(tmp_path, 'LS-DYNA Suite R16.1 Student/lsdyna/ls-dyna_smp_d_R14.1.1s_1-gef50e1efb1_winx64_ifort190.exe')
+    exe = _plant(tmp_path, STUDENT_SUITE)
+    assert ansys_find('lsdyna', platform='win32', environ={'PATH': ''})() == ('install dir', exe)
