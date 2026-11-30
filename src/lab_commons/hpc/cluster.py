@@ -99,11 +99,15 @@ _OUTAGE_DOOR: Final = (
 )
 
 
+#: The widest probe a refusal quotes.
+_PROBE_WIDTH: Final = 60
+
+
 def _probe_name(command: str) -> str:
-    """The probe a command is, for a refusal: its first line, cut to 60 characters."""
+    """The probe a command is, for a refusal: its first line, cut to :data:`_PROBE_WIDTH` characters."""
     lines = command.strip().splitlines()
     head = lines[0] if lines else command
-    return head if len(head) <= 60 else head[:57] + '...'
+    return head if len(head) <= _PROBE_WIDTH else head[: _PROBE_WIDTH - 3] + '...'
 
 
 def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT) -> str:
