@@ -131,6 +131,34 @@ def test_what_serve_admits_against_is_keyed_by_the_need_set_it_ran() -> None:
     )
 
 
+def test_a_cluster_part_asks_its_shared_env_files_only_when_that_env_is_missing() -> None:
+    """v1 #1 61252: a base part asked 44,263 files -- its tree (~1.4 k) AND the env every run of its key shares.
+
+    The env is built once per key and reused, so a part whose env stands asks only its tree's and run's files.
+    """
+    measured = Run(peak_mem_gb=1.0, cpu_s=1.0, wall_s=1.0, tree_files=1_436.0, env_files=42_827.0)
+    learned.record_run(REPO, learned.SLURM, (), measured, ended='exit')
+    ask = learned.cluster_demand(REPO)
+    assert ask(frozenset())['files'] == 44_263, 'a missing env is built by this run: its files are asked'
+    assert ask(frozenset(), env_ready=True)['files'] == 1_436, 'a standing env is shared: only the tree is asked'
+    prior = learned.CLUSTER_PRIOR
+    assert learned.cluster_demand('https://g/unmeasured.git')(frozenset(), env_ready=True)['files'] == (
+        prior.tree_files
+    ), 'PLANTED CONTROL: an unmeasured part asks the prior tree, never the prior env, beside a standing env'
+
+
+def test_a_row_counting_tree_and_env_as_one_number_prices_its_files_at_the_prior() -> None:
+    """A row written while ``files`` summed tree, run and env cannot be split: its files read as unmeasured."""
+    learned.record_run(REPO, 'kept', (), Run(peak_mem_gb=2.0, cpu_s=1.0, wall_s=1.0), ended='exit')
+    table = learned.learned(REPO)
+    summed = {'peak_mem_gb': 3.0, 'cpu_s': 1.0, 'wall_s': 1.0, 'files': 44_263.0, 'ended': 'exit'}
+    learned._write(REPO, {**table, 'runs': {**table['runs'], learned._key(learned.SLURM, ()): summed}})
+    run = learned.run_of(REPO, learned.SLURM, ())
+    assert run is not None
+    assert run.peak_mem_gb == 3.0, 'its memory still prices'
+    assert learned.cluster_demand(REPO)(frozenset(), env_ready=True)['files'] == learned.CLUSTER_PRIOR.tree_files
+
+
 def test_a_cluster_part_demands_the_memory_one_task_of_its_plan_asks() -> None:
     """Measured 2026-10-16: admitted at a 13 GB run peak, the part was SUBMITTED at 352 GB a task.
 

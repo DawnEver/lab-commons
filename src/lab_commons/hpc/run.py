@@ -418,6 +418,10 @@ def prep_active(run: Runner, state: Mapping[str, Any]) -> bool:
     return any(word in ACTIVE for word in said)
 
 
+#: The lines of a failed fetch step's output its refusal quotes (git's own error, above the verdict).
+_FETCH_TAIL: Final = 3
+
+
 def _prep_refusal(state: Mapping[str, Any], said: Mapping[str, str], where: str) -> str:
     """Why the prep stopped before collecting, from the first step that says so; :class:`NotSubmitted`'s text."""
     sha, job = state['sha'], state['prep_job']['job_id']
@@ -425,8 +429,12 @@ def _prep_refusal(state: Mapping[str, Any], said: Mapping[str, str], where: str)
     lacking = [line.removeprefix('@@@ missing ') for line in needs if line.startswith('@@@ missing ')]
     if lacking:
         return f'{where} lacks {", ".join(lacking)} on its compute node (prep job {job}); nothing was fetched or built'
-    if 'fetch' in said and said['fetch'].strip().splitlines()[-1:] != ['have']:
-        return f'commit {sha} is not on {state["repo"]} and no pack of it was shipped (prep job {job})'
+    fetched = said.get('fetch', '').strip().splitlines()
+    if 'fetch' in said and fetched[-1:] != ['have']:
+        git = ' / '.join(line.strip() for line in fetched[-_FETCH_TAIL - 1 : -1] if line.strip())
+        return f'commit {sha} is not on {state["repo"]} and no pack of it was shipped (prep job {job})' + (
+            f'; git said: {git}' if git else ''
+        )
     if BUILD_FAILED in said.get('built', ''):
         tail = said['built'].split(BUILD_FAILED, 1)[1].strip()
         return f'the build for {sha[:12]} failed on {where} (prep job {job}), nothing was submitted; {tail}'
