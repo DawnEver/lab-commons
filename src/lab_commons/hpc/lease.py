@@ -181,7 +181,7 @@ def _state(run: Runner) -> tuple[list[Lease], list[str], list[str]]:
             try:
                 raw: dict[str, Any] = json.loads(line.removeprefix(_RECORD))
                 leases.append(Lease(**{k: raw[k] for k in Lease.__dataclass_fields__}))
-            except (ValueError, KeyError, TypeError):
+            except ValueError, KeyError, TypeError:
                 continue  # an unreadable record holds nothing; its tree is judged by the job guard alone
         elif line.startswith(_TREE):
             trees.append(line.removeprefix(_TREE).rstrip('/'))

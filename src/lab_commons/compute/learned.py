@@ -211,7 +211,7 @@ def learned(repo: str) -> dict[str, Any]:
     while True:
         try:
             return _parsed(path)
-        except (ValueError, OSError):
+        except ValueError, OSError:
             if time.monotonic() >= deadline:
                 return read_table(path)
             time.sleep(0.05)

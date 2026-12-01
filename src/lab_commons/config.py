@@ -163,7 +163,7 @@ def _seconds(text: object) -> float:
     number, _, unit = str(text).strip().partition(' ')
     try:
         return float(number) * _SECONDS[unit.strip()]
-    except (KeyError, ValueError):
+    except KeyError, ValueError:
         units = sorted(_SECONDS)
         msg = f'{config_path()}: [{FAMILY_TABLE}] max_age must be "<number> <unit>", unit in {units}; got {text!r}'
         raise ValueError(msg) from None

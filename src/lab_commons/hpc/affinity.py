@@ -56,7 +56,7 @@ def resolve(
     """
     try:
         held = (read or declared)()
-    except (OSError, ValueError):
+    except OSError, ValueError:
         held = None
     if held is None:
         return replace(machine, affinity=None)
@@ -65,7 +65,7 @@ def resolve(
         borrow = allocation.RESEARCH_BORROWS_VERIFY in allocation.borrowing(
             None if raw is None else raw.decode('utf-8'), now=datetime.now(UTC)
         )
-    except (OSError, ValueError):
+    except OSError, ValueError:
         borrow = False
     return replace(machine, affinity=replace(held, borrow=borrow))
 
