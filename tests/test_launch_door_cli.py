@@ -1,0 +1,118 @@
+"""``python -m lab_commons.launch -- <command>``: the door a bounded shell line runs through (dev-lab #1222).
+
+``timeout`` kills only its child. A line run through this door is a tree the door owns: when the door is killed at
+its bound, or its command ends, every descendant goes with it -- forked grandchildren included. Real processes.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from lab_commons.proc import pid_alive
+
+_SLEEPER = 'import os, time; print(os.getpid(), flush=True); time.sleep(120)'
+_TWO = (
+    'import subprocess, sys, time\n'
+    f'kids = [subprocess.Popen([sys.executable, "-c", {_SLEEPER!r}]) for _ in range(2)]\n'
+    'time.sleep(120)\n'
+)
+
+
+def _door(*command: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, '-m', 'lab_commons.launch', '--', *command], stdout=subprocess.PIPE, text=True
+    )
+
+
+def _gone(pids: list[int], seconds: float = 30) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and any(pid_alive(pid) for pid in pids):
+        time.sleep(0.1)
+    return not any(pid_alive(pid) for pid in pids)
+
+
+def _cleanup(pids: list[int]) -> None:
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+
+
+def test_the_door_killed_at_its_bound_takes_the_forked_grandchildren() -> None:
+    door = _door(sys.executable, '-c', _TWO)
+    assert door.stdout is not None
+    kids = [int(door.stdout.readline()) for _ in range(2)]
+    try:
+        assert all(pid_alive(kid) for kid in kids)
+        if sys.platform == 'win32':
+            door.kill()  # TerminateProcess: what msys timeout does to a native process
+        else:
+            door.send_signal(signal.SIGTERM)  # what timeout sends
+        door.wait(timeout=30)
+        assert _gone(kids), 'a grandchild outlived the door'
+    finally:
+        _cleanup(kids)
+
+
+def test_a_grandchild_left_behind_when_the_command_ends_goes_with_the_door() -> None:
+    leave = (
+        f'import subprocess, sys, time\nkid = subprocess.Popen([sys.executable, "-c", {_SLEEPER!r}])\ntime.sleep(2)\n'
+    )
+    door = _door(sys.executable, '-c', leave)
+    out, _ = door.communicate(timeout=60)
+    kids = [int(out.split()[0])]
+    try:
+        assert door.returncode == 0
+        assert _gone(kids), 'the left-behind grandchild outlived its line'
+    finally:
+        _cleanup(kids)
+
+
+def test_the_door_answers_its_command_s_exit_code_and_a_missing_command_is_named() -> None:
+    code = [sys.executable, '-m', 'lab_commons.launch', '--', sys.executable, '-c', 'raise SystemExit(7)']
+    assert subprocess.run(code, check=False, timeout=60).returncode == 7
+    bare = subprocess.run(
+        [sys.executable, '-m', 'lab_commons.launch'], capture_output=True, text=True, check=False, timeout=60
+    )
+    assert bare.returncode == 2
+    assert 'python -m lab_commons.launch -- <command>' in bare.stderr
+
+
+_BASH = shutil.which('bash')
+_TIMEOUT = shutil.which('timeout')
+
+
+@pytest.mark.skipif(not (_BASH and _TIMEOUT), reason='the repro needs bash and timeout on PATH')
+def test_the_repro_plain_timeout_leaves_orphans_and_the_door_does_not() -> None:
+    """``timeout 3 bash -c 'x & x & wait'``: both forked runs outlive the bound; through the door neither does."""
+    exe = sys.executable.replace('\\', '/')
+    line = f"'{exe}' -c '{_SLEEPER}' & '{exe}' -c '{_SLEEPER}' & wait"
+    assert _BASH is not None
+    assert _TIMEOUT is not None
+    plain = subprocess.Popen([_TIMEOUT, '3', _BASH, '-c', line], stdout=subprocess.PIPE, text=True)
+    assert plain.stdout is not None
+    left = [int(plain.stdout.readline()) for _ in range(2)]
+    try:
+        plain.wait(timeout=60)
+        assert all(pid_alive(kid) for kid in left), 'the defect the door exists for no longer reproduces'
+    finally:
+        _cleanup(left)
+    door = subprocess.Popen(
+        [_TIMEOUT, '3', sys.executable, '-m', 'lab_commons.launch', '--', _BASH, '-c', line],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    assert door.stdout is not None
+    kids = [int(door.stdout.readline()) for _ in range(2)]
+    try:
+        door.wait(timeout=60)
+        assert _gone(kids), 'a forked run outlived the bounded line'
+    finally:
+        _cleanup(kids)

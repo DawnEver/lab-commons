@@ -21,6 +21,11 @@ process's group, so it keeps the terminal a typed second factor needs.
 A CHILD THAT MUST OUTLIVE ITS PARENT SAYS SO: ``outlive=True`` breaks it away from the job (Windows) or gives it a
 session of its own (POSIX). An outer job that forbids breakaway refuses that start (``OSError``); the caller decides.
 
+A SHELL LINE RUNS AS AN OWNED TREE THROUGH ``python -m lab_commons.launch -- <command>`` (:func:`main`; dev-lab
+#1222). ``timeout`` signals only its child, so ``timeout 50m bash -c 'a & b & wait'`` left ``a`` and ``b`` running
+for hours past the bound. Started through this door, the command is the door's child: when ``timeout`` ends the
+door at the bound, or the command ends leaving a forked child behind, the whole tree goes with it.
+
 A PROCESS ENDS ITSELF AT ITS DEADLINE: :func:`deadline` arms a watchdog that, at the declared time, prints one line
 naming why, stops this process's descendants and exits -- so a hook never waits unbounded on stdin, a lock or a
 network call. Stdlib only; ``subprocess`` is resolved at call time, so a test patching ``subprocess.run`` sees it.
@@ -38,7 +43,7 @@ import threading
 import time
 from typing import Any, Final
 
-__all__ = ['Deadline', 'console_attached', 'deadline', 'popen', 'run']
+__all__ = ['USAGE', 'Deadline', 'console_attached', 'deadline', 'main', 'popen', 'run']
 
 #: ``subprocess.CREATE_NO_WINDOW``, spelled so the module imports where that name does not exist.
 CREATE_NO_WINDOW: Final = 0x08000000
@@ -58,7 +63,7 @@ def console_attached() -> bool:
     return sys.platform != 'win32' or bool(ctypes.windll.kernel32.GetConsoleCP())
 
 
-def _own_windows() -> None:
+def _own_windows(*, breakaway: bool = True) -> None:
     """Make this process the owner of its tree, once; a refusal is said once on stderr, and spawns still happen."""
     with _LOCK:
         if _OWNER:
@@ -66,7 +71,7 @@ def _own_windows() -> None:
         from lab_commons import _winjob  # noqa: PLC0415 -- ctypes.WinDLL exists only on Windows
 
         try:
-            _OWNER.append(_winjob.own_tree())
+            _OWNER.append(_winjob.own_tree(breakaway=breakaway))
         except OSError as refused:
             _OWNER.append(0)
             os.write(2, f'[launch] this process cannot own its children ({refused}); they may outlive it\n'.encode())
@@ -207,3 +212,34 @@ class Deadline:
 def deadline(seconds: float, why: str, *, code: int = 0) -> Deadline:
     """Arm a :class:`Deadline`: this process ends itself *seconds* from now, saying *why*, exiting with *code*."""
     return Deadline(seconds, why, code=code)
+
+
+#: How the tree door is spelled, in its own refusal and in every remedy that names it.
+USAGE: Final = 'python -m lab_commons.launch -- <command> [args...]'
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m lab_commons.launch -- <command>``: run *command* as a tree this process owns; its exit code.
+
+    Every descendant -- a ``&``-forked grandchild included -- ends with this process: at its exit, at ``SIGTERM``
+    (POSIX) and at a hard kill (Windows, the owner job). 2 with the usage when no command is named.
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args[:1] == ['--']:
+        args = args[1:]
+    if not args:
+        os.write(2, f'usage: {USAGE} -- runs the command as a tree that ends with this process\n'.encode())
+        return 2
+    if sys.platform == 'win32':
+        _own_windows(breakaway=False)  # an MSYS shell asks breakaway for every child: none may leave this line's tree
+    try:
+        return popen(args).wait()
+    except OSError as cannot:
+        os.write(2, f'[launch] cannot start {args[0]!r}: {cannot}\n'.encode())
+        return 127
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == '__main__':
+    sys.exit(main())

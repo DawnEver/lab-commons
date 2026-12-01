@@ -77,20 +77,23 @@ def set_info(k32: ctypes.WinDLL, job: int, info_class: int, info: ctypes.Structu
     check(k32.SetInformationJobObject(wintypes.HANDLE(job), info_class, ctypes.byref(info), ctypes.sizeof(info)), what)
 
 
-def own_tree() -> int:
+def own_tree(*, breakaway: bool = True) -> int:
     """Put THIS process into a fresh ``KILL_ON_JOB_CLOSE`` job whose only handle it holds; the job's handle.
 
     Every child started afterwards -- by the door or by any other spawner, a grandchild too -- is born inside the job
     (membership is inherited atomically at creation, no window for an escape), and dies when this process does.
     ``BREAKAWAY_OK`` lets a child started with ``CREATE_BREAKAWAY_FROM_JOB`` (the door's ``outlive=True``) leave it.
-    The handle is not inheritable, so no child keeps the job alive. Nesting inside an outer job (a box claim, a test
-    runner's job) is allowed by Windows 8 and later.
+    *breakaway* ``False`` withholds it: the tree door (``python -m lab_commons.launch``) owns a shell line whose MSYS
+    or Cygwin shell starts EVERY child with that flag (MEASURED 2026-12-01, dev-lab #1222: both ``&``-forked runs of a
+    ``bash -c`` line left a job that allowed it and outlived the door). The handle is not inheritable, so no child
+    keeps the job alive. Nesting inside an outer job (a box claim, a test runner's job) is allowed by Windows 8
+    and later.
     """
     k32 = kernel32()
     job = k32.CreateJobObjectW(None, None)
     check(job, 'launch: CreateJobObjectW')
     limits = Extended()
-    limits.BasicLimitInformation.LimitFlags = LIMIT_KILL_ON_JOB_CLOSE | LIMIT_BREAKAWAY_OK
+    limits.BasicLimitInformation.LimitFlags = LIMIT_KILL_ON_JOB_CLOSE | (LIMIT_BREAKAWAY_OK if breakaway else 0)
     set_info(k32, job, EXTENDED_LIMIT, limits, 'launch: owner job limits')
     check(
         k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(k32.GetCurrentProcess())),

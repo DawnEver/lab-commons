@@ -32,11 +32,20 @@ a seat.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
-from lab_commons.proc import _creation_time, pid_alive
+from lab_commons.proc import _creation_time, _process_rows, pid_alive
 
-__all__ = ['CreationClock', 'creation_stamp', 'still_the_same_process']
+__all__ = ['CreationClock', 'Lineage', 'creation_stamp', 'gone_from', 'lineage', 'orphaned', 'still_the_same_process']
+
+#: A process's ancestors, nearest first, each as ``(pid, creation stamp)``: plain data a later look refutes.
+Lineage = tuple[tuple[int, int | None], ...]
+
+#: ``{pid: (image, parent pid)}``, one snapshot of the process table (:func:`lab_commons.proc._process_rows`).
+Rows = Mapping[int, tuple[str, int]]
+
+#: The ancestors :func:`lineage` records at most: a chain deeper than this is a cycle a recycled pid forged.
+_DEEPEST = 64
 
 #: Reads a pid's creation stamp, or ``None`` when it cannot. Injected wherever the comparison is
 #: driven, so pid REUSE can be planted and the REAL guard called on a box that will not recycle a
@@ -89,3 +98,54 @@ def still_the_same_process(
         return True
     now = clock(pid)
     return now is None or now == created
+
+
+def _younger(parent: int | None, child: int | None) -> bool:
+    """Whether a parent stamp READ later than its child's: the recorded parent's number names another process now."""
+    return parent is not None and child is not None and parent > child
+
+
+def orphaned(pid: int, *, rows: Rows | None = None, clock: CreationClock = creation_stamp) -> str | None:
+    """Why *pid*'s parent no longer exists -- dead, init, or a recycled number -- or ``None`` while it lives.
+
+    A child cannot predate its parent, so a parent stamp later than the child's is a different process wearing the
+    number (the dev-lab #1222 incident: ``stoprun`` was handed such a pid). An unreadable table or stamp proves
+    nothing and answers ``None``.
+    """
+    rows = _process_rows() if rows is None else rows
+    if rows is None or pid not in rows:
+        return None
+    ppid = rows[pid][1]
+    if ppid <= 1 or ppid not in rows:
+        return f'its parent {ppid} is dead'
+    if _younger(clock(ppid), clock(pid)):
+        return f'its parent {ppid} is a recycled pid'
+    return None
+
+
+def lineage(pid: int, *, rows: Rows | None = None, clock: CreationClock = creation_stamp) -> Lineage:
+    """*pid*'s ancestors now, nearest first, up to the first whose parent is already gone or recycled.
+
+    Recorded when a process starts to wait, so :func:`gone_from` can later tell that a process which started it
+    has ended: its tree lost its root, and nobody awaits what it was waiting to run.
+    """
+    rows = _process_rows() if rows is None else rows
+    chain: list[tuple[int, int | None]] = []
+    child, stamp = pid, clock(pid)
+    while rows is not None and child in rows and len(chain) < _DEEPEST:
+        parent = rows[child][1]
+        if parent <= 1 or parent not in rows or any(parent == seen for seen, _ in chain):
+            break
+        born = clock(parent)
+        if _younger(born, stamp):
+            break
+        chain.append((parent, born))
+        child, stamp = parent, born
+    return tuple(chain)
+
+
+def gone_from(
+    line: Lineage, *, alive: Callable[[int], bool] = pid_alive, clock: CreationClock = creation_stamp
+) -> int | None:
+    """The nearest ancestor of *line* that is no longer the process recorded, or ``None`` while all are."""
+    return next((pid for pid, born in line if not still_the_same_process(pid, born, alive=alive, clock=clock)), None)
