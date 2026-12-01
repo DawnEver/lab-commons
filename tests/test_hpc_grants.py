@@ -6,6 +6,7 @@ these tests feed the probe's ``@@@ shared`` section the way ``squeue -r -o "%C|%
 
 from __future__ import annotations
 
+import hashlib
 import tarfile
 import tomllib
 from dataclasses import replace
@@ -681,8 +682,14 @@ def test_a_sha_task_keeps_a_failed_artifact_activation_tail(tmp_path: Path) -> N
     activation.write_bytes(f'echo {failure} >&2\nexit 37\n'.encode())
     artifacts = tmp_path / 'root' / 'artifacts'
     artifacts.mkdir(parents=True)
+    tree = tmp_path / 'tree'
+    tree.mkdir()
+    (tree / 'case.toml').write_bytes(b'poles = 8\n')
+    manifest = tmp_path / 'MANIFEST'  # as WRITE_MANIFEST writes it: the activation, not the manifest, must fail
+    manifest.write_bytes(f'{hashlib.sha256(b"poles = 8\n").hexdigest()}  ./case.toml\n'.encode())
     with tarfile.open(artifacts / f'{SHA}.tar.gz', 'w:gz') as packed:
-        packed.add(activation, arcname='activate.sh')
+        for one in (activation, tree, manifest):
+            packed.add(one, arcname=one.name)
     code, run_dir = _ran(tmp_path, (), python='false', sha=SHA)
     assert code == 37, "the planted activation's own exit code"
     assert failure in (run_dir / cluster_module.failed_tail_name(3)).read_text(encoding='utf-8')
