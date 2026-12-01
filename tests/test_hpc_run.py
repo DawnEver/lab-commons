@@ -1066,6 +1066,33 @@ def test_submit_returns_with_the_state_on_the_cluster_and_gather_reports_pending
     assert _gather(fake) == record, 'a finished run answers its record again'
 
 
+class _FreshAccounting(FakeRunCluster):
+    """sacct lists no row for a fresh submission, then PENDING, then RUNNING, then the finished rows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ahead = [[], [f'{i}|PENDING' for i in range(9)], [f'{i}|RUNNING' for i in range(9)]]
+
+    def _sacct_rows(self) -> list[str]:
+        return self.ahead.pop(0) if self.ahead else super()._sacct_rows()
+
+
+def test_a_round_with_no_accounting_row_yet_is_pending_never_a_record() -> None:
+    """Slurm job 8606032 (v1 forum #1 68194): a gather before the first accounting row must not record a result.
+
+    PINNED SAFE: the round is pending while sacct lists fewer shards than it submitted (``gather.py``
+    ``len(states) < current['shards']``), and while any listed shard is ACTIVE.
+    """
+    fake = _FreshAccounting()
+    _submit(fake)
+    assert _gather(fake) is None, 'UNKNOWN (no row): pending'
+    assert _gather(fake) is None, 'PENDING: pending'
+    assert _gather(fake) is None, 'RUNNING: pending'
+    record = _gather(fake)
+    assert record is not None, 'COMPLETED: the record'
+    assert set(_words(record['cells']).values()) == {'ok'}
+
+
 def test_a_retry_round_is_submitted_by_a_gather_and_returns_pending() -> None:
     fake = FakeRunCluster(dies=frozenset({'tests/b.py'}))
     _submit(fake)
