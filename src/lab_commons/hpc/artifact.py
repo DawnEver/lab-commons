@@ -27,6 +27,11 @@ Inside the artifact: ``env/`` (the venv), ``tree/<path>`` for every source root 
 ``native/`` when declared, and ``activate.sh``, which exports the env relative to ``$ART`` -- the one
 place the artifact says how it is entered. A job's task unpacks it, sources that file and runs in
 ``$ART/tree`` (:func:`enter_lines`), so a relative ``cases/...`` resolves as in a checkout.
+
+THE TREE IS ATTESTED. ``MANIFEST`` lists the sha256 of every file under ``tree/`` (:data:`WRITE_MANIFEST`), its own
+digest a fact of the build (``manifest=``). A task refuses an artifact whose tree does not match it, naming the
+files, before it runs anything (:func:`enter_lines`); a build reuses an existing artifact only if it matches
+(:func:`reuse_lines`), else remakes it -- so the data a job reads is the committed subtree at its sha.
 """
 
 from __future__ import annotations
@@ -114,6 +119,7 @@ def artifact_script(spec: RunSpec, fmt: str = TARBALL) -> str:
         'set -eo pipefail',
         REQUIRE_ROOT,
         f'A={target}',
+        *reuse_lines(),
         'if [ ! -s "$A" ]; then',
         f'  mkdir -p {ARTIFACTS}',
         '  S=$(mktemp -d "${TMPDIR:-/tmp}/lab-ci-artifact.XXXXXX"); trap \'rm -rf "$S"\' EXIT',
@@ -141,10 +147,12 @@ def artifact_script(spec: RunSpec, fmt: str = TARBALL) -> str:
             '  printf \'%s\\n\' \'export VIRTUAL_ENV="$ART/env" PATH="$ART/env/bin:$PATH" '
             f'PYTHONPATH="{path}${{PYTHONPATH:+:$PYTHONPATH}}"\' > "$S/pack/activate.sh"'
         ),
+        f'  (cd "$S/pack" && {WRITE_MANIFEST})',
         '  tar -czf "$A.part" -C "$S/pack" . && mv "$A.part" "$A"',
         'fi',
         'echo "@@@ facts"',
         'echo "artifact=$A"',
+        'echo "manifest=$(tar -xzOf "$A" ./MANIFEST | sha256sum | cut -d" " -f1)"',
     ]
     return '\n'.join(lines)
 
@@ -165,6 +173,29 @@ def build_artifact(spec: RunSpec, run: Runner, where: str, fmt: str = TARBALL) -
     return facts(built)['artifact']
 
 
+#: Run in a pack directory: ``MANIFEST`` lists the sha256 of every file under ``tree/`` (sorted, ``./``-relative).
+WRITE_MANIFEST: Final = '(cd tree && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) > MANIFEST'
+_ART: Final = '"$ART"'
+_V: Final = '"$V"'
+
+
+def check_manifest(where: str) -> str:
+    """Shell true when the unpacked pack at *where* matches its ``MANIFEST``; what differs is left in ``$bad``."""
+    return f'bad=$(cd {where}/tree 2>&1 && sha256sum -c --quiet ../MANIFEST 2>&1) && [ -s {where}/MANIFEST ]'
+
+
+def reuse_lines() -> tuple[str, ...]:
+    """Keep an existing ``$A`` only if its tree matches its MANIFEST; else remove it, so the build remakes it."""
+    return (
+        'if [ -s "$A" ]; then',
+        '  V=$(mktemp -d "${TMPDIR:-/tmp}/lab-ci-verify.XXXXXX")',
+        f'  if ! {{ tar -xzf "$A" -C "$V" ./MANIFEST ./tree 2>/dev/null && {check_manifest(_V)}; }}',
+        '  then echo "artifact $A does not match its MANIFEST, rebuilding: $bad" >&2; rm -f "$A"; fi',
+        '  rm -rf "$V"',
+        'fi',
+    )
+
+
 def enter_lines(sha: str, fmt: str = TARBALL) -> tuple[str, ...]:
     """The task-script lines that unpack *sha*'s artifact into node-local scratch and enter it.
 
@@ -175,6 +206,7 @@ def enter_lines(sha: str, fmt: str = TARBALL) -> tuple[str, ...]:
         'ART="${TMPDIR:-/tmp}/lab-artifact-${SLURM_JOB_ID}"',
         f'{EXIT_CLEANUP}="${{{EXIT_CLEANUP}:-:}}; rm -rf \\"\\$ART\\""',
         f'mkdir -p "$ART" && tar -xzf {artifact_path(sha, fmt)} -C "$ART"',
+        f'{check_manifest(_ART)} || {{ echo "artifact {sha} does not match its MANIFEST: $bad" >&2; exit 3; }}',
         '. "$ART/activate.sh"',
         'cd "$ART/tree"',
     )
