@@ -1066,6 +1066,77 @@ def test_submit_returns_with_the_state_on_the_cluster_and_gather_reports_pending
     assert _gather(fake) == record, 'a finished run answers its record again'
 
 
+class _FreshAccounting(FakeRunCluster):
+    """sacct lists no row for a fresh submission, then PENDING, then RUNNING, then the finished rows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ahead = [[], [f'{i}|PENDING' for i in range(9)], [f'{i}|RUNNING' for i in range(9)]]
+
+    def _sacct_rows(self) -> list[str]:
+        return self.ahead.pop(0) if self.ahead else super()._sacct_rows()
+
+
+def test_a_round_with_no_accounting_row_yet_is_pending_never_a_record() -> None:
+    """Slurm job 8606032 (v1 forum #1 68194): a gather before the first accounting row must not record a result.
+
+    PINNED SAFE: the round is pending while sacct lists fewer shards than it submitted (``gather.py``
+    ``len(states) < current['shards']``), and while any listed shard is ACTIVE.
+    """
+    fake = _FreshAccounting()
+    _submit(fake)
+    assert _gather(fake) is None, 'UNKNOWN (no row): pending'
+    assert _gather(fake) is None, 'PENDING: pending'
+    assert _gather(fake) is None, 'RUNNING: pending'
+    record = _gather(fake)
+    assert record is not None, 'COMPLETED: the record'
+    assert set(_words(record['cells']).values()) == {'ok'}
+
+
+class _EmptyState(FakeRunCluster):
+    """sacct lists every shard with an EMPTY State column (read ``UNKNOWN``) for *blank* polls, then finished rows."""
+
+    def __init__(self, blank: int) -> None:
+        super().__init__()
+        self.blank = blank
+
+    def _sacct_rows(self) -> list[str]:
+        if self.blank:
+            self.blank -= 1
+            return [f'{i}|' for i in range(9)]
+        return super()._sacct_rows()
+
+
+def _gather_at(fake: FakeRunCluster, minute: float) -> dict | None:
+    return gather_run(SHA, BASE, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, now=lambda: minute * 60)
+
+
+def test_an_empty_state_row_is_waited_on_never_folded_as_finished() -> None:
+    """``sacct.py`` reads an empty State as UNKNOWN: not ACTIVE, yet not terminal -- the round stays pending."""
+    fake = _EmptyState(blank=2)
+    _submit(fake)
+    assert _gather_at(fake, 0) is None, 'UNKNOWN: pending'
+    assert _gather_at(fake, 1) is None, 'UNKNOWN still, inside stall_minutes: pending'
+    record = _gather_at(fake, 2)
+    assert record is not None
+    assert set(_words(record['cells']).values()) == {'ok'}
+
+
+def test_a_shard_slurm_forgot_ends_at_the_stall_bound_named_never_a_wait_without_end() -> None:
+    fake = _EmptyState(blank=10_000)
+    _submit(fake)
+    assert _gather_at(fake, 0) is None
+    assert _gather_at(fake, POLICY.stall_minutes - 1) is None, 'inside the bound: still waiting'
+    record = None
+    for minute in range(10):  # past the bound the round folds what its streams hold; the rest retries, then is lost
+        record = _gather_at(fake, (minute + 1) * 10 * POLICY.stall_minutes)
+        if record is not None:
+            break
+    assert record is not None, 'a forgotten job ends in a record, not an endless wait'
+    first = json.loads(fake.state)['rounds'][0]
+    assert first['forgotten'] == list(range(len(first['shards']))), 'the round names every shard Slurm forgot'
+
+
 def test_a_retry_round_is_submitted_by_a_gather_and_returns_pending() -> None:
     fake = FakeRunCluster(dies=frozenset({'tests/b.py'}))
     _submit(fake)
