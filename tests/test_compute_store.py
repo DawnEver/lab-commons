@@ -277,3 +277,13 @@ def test_a_tombstone_on_one_host_is_seen_on_another(tmp_path: Path) -> None:
     fresh = ResultStore(tmp_path / 'c', tier).get(UNIT)
     assert isinstance(fresh, Result)
     assert fresh.files['solved.ans'].read_bytes() == b'new'
+
+
+def test_a_large_object_store_is_refused_by_name_run_output_stays_local(tmp_path: Path) -> None:
+    """User ruling 2026-11-30: the path that moved an oversize result's files to a remote is retired with the run store.
+
+    PLANTED CONTROL: the same store without it is built (and an oversize result is TooLarge, the test above).
+    """
+    with pytest.raises(TypeError, match=r'objects is retired .* stays on the box that made it'):
+        ResultStore(tmp_path / 'store', objects=object())
+    assert ResultStore(tmp_path / 'store').root == tmp_path / 'store'

@@ -376,7 +376,7 @@ CLASSIFIED: Final[dict[str, tuple[str, str, str]]] = {
         'whole.', {
         'dev_lab.dev.largeobjects': (
             'lab_commons.objects (RcloneObjects, declared_objects); '
-            'the reach-proving door is dev_lab.dev.storage.run_objects'
+            'the reach-proving door is dev_lab.dev.storage.lock_objects'
         ),
     }),
     **classified(

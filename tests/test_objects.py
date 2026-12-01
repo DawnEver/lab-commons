@@ -1,7 +1,8 @@
-"""``lab_commons.objects``: the content-addressed object store on an rclone remote, sha256-checked both ways."""
+"""``lab_commons.objects``: the ONE store of lock-named objects -- scope, capacity, sha256-checked both ways."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -12,33 +13,34 @@ from pathlib import Path
 import pytest
 
 from lab_commons import home, hostenv
-from lab_commons.compute.store import (
-    RECORD,
-    REF_SUFFIX,
-    ArrivalMismatch,
-    Nondeterministic,
-    Record,
-    Result,
-    ResultStore,
-    Tombstone,
-)
+from lab_commons.compute.store import ArrivalMismatch
 from lab_commons.objects import (
+    CAPACITY,
     OBJECTS_PREFIX,
+    RAW_INPUT,
     RCLONE_CONFIG,
+    REFERENCE,
+    REGENERABLE,
+    SCOPE,
+    STORE_ORDER,
     ConfigUnrendered,
     NotLocked,
     ObjectRefused,
+    OutOfScope,
+    OverCapacity,
     RcloneAbsent,
     RcloneObjects,
     UploadUnverified,
     declared_objects,
+    lock_named,
     rclone_exe,
 )
 from lab_commons.storage import Storage, declared
 
-UNIT = 'ab' + 'e' * 62
 BIG = b'\x02' * 6000
-SMALL = b'{"v":1}'
+SHA = hashlib.sha256(BIG).hexdigest()
+CAP = 10_000
+_GIT = shutil.which('git') or 'git'
 
 #: A stand-in rclone over a directory. FAKE_RCLONE_CORRUPT makes every upload land other bytes of the same size.
 _FAKE_RCLONE = """
@@ -46,7 +48,7 @@ import json, os, shutil, sys
 from pathlib import Path
 base = Path(os.environ['FAKE_RCLONE_ROOT'])
 argv = sys.argv[1:]
-at = next(i for i, a in enumerate(argv) if a in {'lsjson', 'copyto', 'deletefile'})
+at = next(i for i, a in enumerate(argv) if a in {'lsjson', 'copyto', 'deletefile', 'size'})
 args = [a for a in argv[at:] if not a.startswith('-')]
 flags = [a for a in argv if a.startswith('--')]
 with open(base / 'calls.jsonl', 'a') as log:
@@ -64,6 +66,12 @@ if verb == 'lsjson':
         sys.stderr.write('directory not found'); sys.exit(3)
     print(json.dumps([{'Path': p.relative_to(root).as_posix(), 'Size': p.stat().st_size}
                       for p in sorted(root.rglob('*')) if p.is_file()]))
+elif verb == 'size':
+    root = local(args[1])
+    if not root.is_dir():
+        sys.stderr.write('directory not found'); sys.exit(3)
+    held = [p.stat().st_size for p in root.rglob('*') if p.is_file()]
+    print(json.dumps({'count': len(held), 'bytes': sum(held)}))
 elif verb == 'copyto':
     src, dst = args[1], args[2]
     if ':' in src[2:]:
@@ -100,12 +108,21 @@ def _big(tmp_path: Path) -> Path:
     return big
 
 
+def _calls(root: Path) -> list[list[str]]:
+    log = root / 'calls.jsonl'
+    return [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+
+
 def _uploads(root: Path) -> int:
-    calls = [json.loads(line) for line in (root / 'calls.jsonl').read_text().splitlines()]
-    return sum(1 for call in calls if call[0] == 'copyto' and '--immutable' in call)
+    return sum(1 for call in _calls(root) if call[0] == 'copyto' and '--immutable' in call)
 
 
-@pytest.mark.parametrize(('spec', 'refused'), [('bucket:/results/d6/x', True), ('bucket:results/d6/x', False)])
+def _held(root: Path) -> list[str]:
+    bucket = root / 'bucket'
+    return sorted(p.relative_to(bucket).as_posix() for p in bucket.rglob('*') if p.is_file())
+
+
+@pytest.mark.parametrize(('spec', 'refused'), [('bucket:/sha256/x', True), ('bucket:sha256/x', False)])
 def test_the_fake_remote_never_writes_off_its_root(
     tmp_path: Path, cloud: tuple[tuple[str, ...], Path], spec: str, *, refused: bool
 ) -> None:
@@ -115,18 +132,94 @@ def test_the_fake_remote_never_writes_off_its_root(
     source.write_bytes(b'1')
     run = subprocess.run([*rclone, 'copyto', str(source), spec], capture_output=True, text=True, check=False)
     assert (run.returncode == 5) is refused, run.stderr
-    assert (root / 'bucket' / 'results' / 'd6' / 'x').is_file() is not refused
+    assert (root / 'bucket' / 'sha256' / 'x').is_file() is not refused
 
 
-def test_a_file_goes_up_once_and_comes_back_whole(tmp_path: Path, cloud: tuple[tuple[str, ...], Path]) -> None:
+def test_a_lock_named_file_goes_up_once_into_the_one_namespace(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
     rclone, root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    ref = objects.put(_big(tmp_path))
-    assert ref.bytes == len(BIG)
-    assert ref.ref == objects.key(ref.sha256) == f'results/{ref.sha256[:2]}/{ref.sha256}'
-    assert objects.put(_big(tmp_path)) == ref, 'the same bytes again is the object already there'
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    stored = objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    assert (stored.sha256, stored.bytes) == (SHA, len(BIG))
+    assert stored.key == objects.key(SHA) == f'{OBJECTS_PREFIX}/{SHA}' == f'sha256/{SHA}'
+    assert _held(root) == [f'sha256/{SHA}'], 'one flat namespace: no shard directory, no other prefix'
+    assert objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE) == stored, 'the same bytes again is already there'
     assert _uploads(root) == 1
-    assert objects.get(ref, tmp_path / 'back' / 'big.bin').read_bytes() == BIG
+    assert objects.fetch(SHA, tmp_path / 'back' / 'big.bin', lock={SHA}).read_bytes() == BIG
+
+
+def test_a_file_no_lock_names_is_refused_by_name_before_the_remote_is_asked(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    """ORACLE-SCOPE. PLANTED CONTROL: the same file with a lock naming it goes up (the test above)."""
+    rclone, root = cloud
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    with pytest.raises(OutOfScope, match=rf'{SCOPE}: big\.bin \({SHA[:16]}\) is named by no lock') as refused:
+        objects.put(_big(tmp_path), lock={'0' * 64}, kind=REFERENCE)
+    assert 'references.lock, tests/baselines.lock or migration/baselines.lock' in str(refused.value), 'the door'
+    assert _calls(root) == [], 'the remote is never asked'
+
+
+@pytest.mark.parametrize('kind', [REGENERABLE, 'run-output', ''])
+def test_a_class_that_is_not_stored_is_refused_by_name(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path], kind: str
+) -> None:
+    """D386 U1 (3): anything regenerable is never stored -- even when a lock names it."""
+    rclone, root = cloud
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    with pytest.raises(OutOfScope, match=rf"{SCOPE}: big\.bin is declared '{kind}'") as refused:
+        objects.put(_big(tmp_path), lock={SHA}, kind=kind)
+    assert "'reference'" in str(refused.value)
+    assert "then 'raw-input'" in str(refused.value)
+    assert ('never stored' in str(refused.value)) is (kind == REGENERABLE)
+    assert _calls(root) == []
+
+
+def test_an_upload_that_would_cross_the_cap_is_refused_stating_measured_asked_and_cap(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    """ORACLE-CAPACITY: the MEASURED total counts every key of the remote, whatever its prefix."""
+    rclone, root = cloud
+    old = root / 'bucket' / 'results' / 'run' / 'out.bin'
+    old.parent.mkdir(parents=True)
+    old.write_bytes(bytes(4001))
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    assert objects.measured() == 4001
+    with pytest.raises(OverCapacity, match=rf'{CAPACITY}: big\.bin asks 6000 bytes') as refused:
+        objects.put(_big(tmp_path), lock={SHA}, kind=RAW_INPUT)
+    said = str(refused.value)
+    assert 'bucket: measures 4001 bytes' in said
+    assert 'its cap is 10000 bytes' in said
+    assert 'it would hold 10001 bytes' in said
+    assert 'objects_cap' in said, 'where the cap is declared'
+    assert 'oraclegc report' in said, 'the door'
+    assert _uploads(root) == 0
+    assert _held(root) == ['results/run/out.bin']
+    old.write_bytes(bytes(4000))  # PLANTED CONTROL: exactly at the cap is admitted
+    assert objects.put(_big(tmp_path), lock={SHA}, kind=RAW_INPUT).sha256 == SHA
+    assert objects.measured() == CAP
+
+
+def test_an_empty_remote_measures_zero(cloud: tuple[tuple[str, ...], Path]) -> None:
+    rclone, _root = cloud
+    assert RcloneObjects('bucket:', rclone, CAP).measured() == 0
+
+
+def test_references_are_stored_before_raw_inputs_so_a_raw_input_takes_what_is_left(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    """D386 U1: (1) references, (2) then raw inputs while space remains -- whatever order the caller lists them in."""
+    rclone, root = cloud
+    assert STORE_ORDER == (REFERENCE, RAW_INPUT)
+    scan, deck = tmp_path / 'scan.png', tmp_path / 'deck.slim'
+    scan.write_bytes(b's' * 6000)
+    deck.write_bytes(b'd' * 6000)
+    lock = {hashlib.sha256(one.read_bytes()).hexdigest() for one in (scan, deck)}
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    with pytest.raises(OverCapacity, match=r'scan\.png asks 6000 bytes'):
+        objects.put_ordered([(scan, RAW_INPUT), (deck, REFERENCE)], lock=lock)
+    assert _held(root) == [f'sha256/{hashlib.sha256(b"d" * 6000).hexdigest()}'], 'the reference landed first'
 
 
 def test_an_upload_is_verified_after_it_lands(
@@ -134,14 +227,14 @@ def test_an_upload_is_verified_after_it_lands(
 ) -> None:
     """PLANTED CONTROL: the remote keeps other bytes of the same size; the upload is refused and the object removed."""
     rclone, root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
+    objects = RcloneObjects('bucket:', rclone, CAP)
     monkeypatch.setenv('FAKE_RCLONE_CORRUPT', '1')
     with pytest.raises(UploadUnverified, match='re-hashed'):
-        objects.put(_big(tmp_path))
-    assert not [p for p in (root / 'bucket').rglob('*') if p.is_file()], 'a bad object never stays to be found'
+        objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    assert _held(root) == [], 'a bad object never stays to be found'
     monkeypatch.delenv('FAKE_RCLONE_CORRUPT')
-    ref = objects.put(_big(tmp_path))
-    objects.verify(ref)
+    objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    objects.verify(SHA)
 
 
 def test_verify_refuses_a_stored_object_that_no_longer_hashes(
@@ -149,46 +242,25 @@ def test_verify_refuses_a_stored_object_that_no_longer_hashes(
 ) -> None:
     """PLANTED CONTROL: verify passes the landed object and refuses it once tampered."""
     rclone, root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    ref = objects.put(_big(tmp_path))
-    objects.verify(ref)
-    (root / 'bucket' / ref.ref).write_bytes(BIG + b'!')
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    stored = objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    objects.verify(SHA)
+    (root / 'bucket' / stored.key).write_bytes(BIG + b'!')
     with pytest.raises(ArrivalMismatch, match='arrived hashing'):
-        objects.verify(ref)
-
-
-def test_a_tampered_object_is_a_miss_never_a_value(tmp_path: Path, cloud: tuple[tuple[str, ...], Path]) -> None:
-    """PLANTED CONTROL: the remote hands back other bytes; nothing is left at the destination."""
-    rclone, root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    ref = objects.put(_big(tmp_path))
-    (root / 'bucket' / ref.ref).write_bytes(BIG + b'!')
-    dest = tmp_path / 'back' / 'big.bin'
-    with pytest.raises(ArrivalMismatch, match='arrived hashing'):
-        objects.get(ref, dest)
-    assert not dest.exists()
-    assert list(dest.parent.iterdir()) == [], 'no partial download is left beside it either'
-
-
-def test_fetch_by_a_locked_sha_arrives_whole(tmp_path: Path, cloud: tuple[tuple[str, ...], Path]) -> None:
-    rclone, _root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    ref = objects.put(_big(tmp_path))
-    got = objects.fetch(ref.sha256, tmp_path / 'cache' / 'big.bin', lock={ref.sha256})
-    assert got.read_bytes() == BIG
+        objects.verify(SHA)
 
 
 def test_fetch_of_a_sha_the_lock_does_not_name_is_refused(tmp_path: Path, cloud: tuple[tuple[str, ...], Path]) -> None:
     """PLANTED CONTROL: the object IS stored, but a lock not naming it is refused before anything is fetched."""
     rclone, root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    ref = objects.put(_big(tmp_path))
-    calls = len((root / 'calls.jsonl').read_text().splitlines())
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    calls = len(_calls(root))
     dest = tmp_path / 'cache' / 'big.bin'
-    with pytest.raises(NotLocked, match=ref.sha256[:16]):
-        objects.fetch(ref.sha256, dest, lock={'0' * 64})
+    with pytest.raises(NotLocked, match=SHA[:16]):
+        objects.fetch(SHA, dest, lock={'0' * 64})
     assert not dest.exists()
-    assert len((root / 'calls.jsonl').read_text().splitlines()) == calls, 'the remote is never asked'
+    assert len(_calls(root)) == calls, 'the remote is never asked'
 
 
 def test_fetch_whose_bytes_mismatch_the_locked_sha_leaves_no_file(
@@ -196,49 +268,71 @@ def test_fetch_whose_bytes_mismatch_the_locked_sha_leaves_no_file(
 ) -> None:
     """PLANTED CONTROL: the stored object no longer hashes to the locked sha: refused, no file at or beside *dest*."""
     rclone, root = cloud
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    ref = objects.put(_big(tmp_path))
-    (root / 'bucket' / ref.ref).write_bytes(b'tampered')
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    stored = objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    (root / 'bucket' / stored.key).write_bytes(b'tampered')
     dest = tmp_path / 'cache' / 'big.bin'
     with pytest.raises(ArrivalMismatch, match='arrived hashing'):
-        objects.fetch(ref.sha256, dest, lock={ref.sha256})
+        objects.fetch(SHA, dest, lock={SHA})
     assert not dest.parent.exists() or list(dest.parent.iterdir()) == []
 
 
 @pytest.mark.parametrize('sha', ['ABC', 'g' * 64, 'a' * 63])
 def test_a_malformed_sha_is_refused(sha: str) -> None:
     with pytest.raises(ObjectRefused, match='sha256'):
-        RcloneObjects('bucket:', 'results', ('rclone',)).key(sha)
-
-
-@pytest.mark.parametrize(
-    ('prefix', 'refused'),
-    [('scratch/results', 'scratch'), ('a//b', 'empty segment'), ('rés', 'ASCII'), ('a:b', 'character'),
-     ('vendor/scratch-free', '')],
-)  # fmt: skip
-def test_a_prefix_a_bucket_ages_out_or_cannot_hold_is_refused(prefix: str, refused: str) -> None:
-    """The bucket ages scratch/ out, so no durable object is keyed there; PLANTED: a durable prefix is admitted."""
-    if not refused:
-        assert RcloneObjects('bucket:', prefix, ('rclone',)).prefix == prefix
-        return
-    with pytest.raises(ObjectRefused, match=refused):
-        RcloneObjects('bucket:', prefix, ('rclone',))
+        RcloneObjects('bucket:', ('rclone',), CAP).key(sha)
 
 
 def test_no_rclone_named_is_refused_with_its_door() -> None:
     """The pinned rclone is the caller's to name: an empty argv is never a PATH guess."""
     with pytest.raises(ObjectRefused, match='rclone'):
-        RcloneObjects('bucket:', 'results', ())
+        RcloneObjects('bucket:', (), CAP)
+
+
+def test_a_store_without_a_positive_cap_is_refused() -> None:
+    """The cap is never absent or zero: an uncapped store is not a store this door writes."""
+    with pytest.raises(ObjectRefused, match='objects_cap'):
+        RcloneObjects('bucket:', ('rclone',), 0)
 
 
 def test_a_bare_remote_takes_the_key_relative_never_from_the_root() -> None:
-    assert RcloneObjects('bucket:', 'r', ('rclone',)).at('results/d6/x') == 'bucket:results/d6/x'
-    assert RcloneObjects('drive:base/', 'r', ('rclone',)).at('k') == 'drive:base/k'
+    assert RcloneObjects('bucket:', ('rclone',), CAP).at('sha256/x') == 'bucket:sha256/x'
+    assert RcloneObjects('drive:base/', ('rclone',), CAP).at('k') == 'drive:base/k'
 
 
-def _family(*, runs: str | None = 'bucket:vault') -> Storage:
+def _checkout(tmp_path: Path) -> Path:
+    tree = tmp_path / 'repo'
+    tree.mkdir()
+    subprocess.run([_GIT, 'init', '-q', str(tree)], check=True)
+    (tree / '.gitignore').write_text('output/\n', encoding='utf-8')
+    return tree
+
+
+def test_the_locks_of_a_checkout_name_the_objects(tmp_path: Path) -> None:
+    """The three lock files, tracked or new; a lock under an ignored tree or by another name names nothing."""
+    tree = _checkout(tmp_path)
+    named = {
+        'data/cases/ipm/references.lock': 'a',
+        'references.lock': 'b',
+        'tests/baselines.lock': 'c',
+        'migration/baselines.lock': 'd',
+    }
+    stray = {'output/references.lock': 'e', 'tests/other.lock': 'f', 'docs/baselines.lock': '9'}
+    for path, digit in {**named, **stray}.items():
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        (tree / path).write_text(json.dumps({'name': path, 'sha256': digit * 64}) + '\n', encoding='utf-8')
+    assert lock_named(tree) == {digit * 64 for digit in named.values()}
+
+
+def test_a_directory_that_is_no_checkout_has_no_locks_to_read(tmp_path: Path) -> None:
+    with pytest.raises(ObjectRefused, match='not a git checkout'):
+        lock_named(tmp_path / 'absent')
+
+
+def _family(*, objects: str | None = 'bucket:vault') -> Storage:
     remote = {'type': 's3', 'secret_keys': ['secret_access_key']}
-    return declared({}, {'storage': {'remotes': {'bucket': remote}, **({'runs': runs} if runs else {})}})
+    keys = {'objects': objects, 'objects_cap': '20 GiB'} if objects else {}
+    return declared({}, {'storage': {'remotes': {'bucket': remote}, **keys}})
 
 
 @pytest.fixture
@@ -268,12 +362,12 @@ def test_the_pinned_bin_is_user_space_per_os(windows: bool, environ: dict[str, s
     assert home.pinned_bin(windows=windows, host=hostenv.context(environ)) == expected
 
 
-def test_the_declared_run_store_resolves_the_pinned_rclone_and_the_rendered_config(machine: Path) -> None:
-    """No argument: the product reads both from the machine, never from dev-lab and never from PATH."""
+def test_the_declared_store_carries_the_family_cap_the_pinned_rclone_and_the_rendered_config(machine: Path) -> None:
+    """No argument: the product reads all three from the machine, never from dev-lab and never from PATH."""
     exe, conf = _placed()
     objects = declared_objects(_family())
     assert objects is not None
-    assert (objects.remote, objects.prefix) == ('bucket:vault', OBJECTS_PREFIX)
+    assert (objects.remote, objects.cap) == ('bucket:vault', 20 * 1024**3)
     assert objects.rclone == (str(exe), f'--config={conf}'), 'every call reads the rendered config, never a default'
     assert conf.is_relative_to(machine)
 
@@ -309,63 +403,7 @@ def test_explicit_rclone_and_config_are_the_caller_s(tmp_path: Path) -> None:
     assert objects.rclone == ('fake', f'--config={conf}')
 
 
-def test_an_undeclared_run_store_is_none_and_resolves_nothing(machine: Path) -> None:
-    """PLANTED CONTROL: no ``[storage] runs`` -- ``None`` with no rclone and no config placed (no refusal)."""
+def test_an_undeclared_store_is_none_and_resolves_nothing(machine: Path) -> None:
+    """PLANTED CONTROL: no ``[storage] objects`` -- ``None`` with no rclone and no config placed (no refusal)."""
     del machine
-    assert declared_objects(_family(runs=None)) is None
-
-
-class Shared:
-    """A shared tier in a directory: first post per generation wins."""
-
-    def __init__(self, root: Path) -> None:
-        """A tier under *root*."""
-        root.mkdir(parents=True, exist_ok=True)
-        self.root, self.max_bytes = root, 1000
-
-    def fetch(self, unit_hash: str, generation: int, dest: Path) -> Path | None:
-        """The posted result, copied to *dest*."""
-        held = self.root / f'{unit_hash}-g{generation}'
-        if not held.is_dir():
-            return None
-        shutil.copytree(held, dest, dirs_exist_ok=True)
-        return dest
-
-    def post(self, result: Result, generation: int) -> None:
-        """Keep *result*; a different one for the generation is nondeterminism."""
-        held = self.root / f'{result.record.unit_hash}-g{generation}'
-        if held.is_dir():
-            if Record.read(held / RECORD).result_hash != result.record.result_hash:
-                raise Nondeterministic(result.record.unit_hash)
-            return
-        shutil.copytree(result.path, held)
-
-    def bury(self, tombstone: Tombstone) -> None:
-        """No graves in these tests."""
-
-    def graves(self, unit_hash: str) -> tuple[Tombstone, ...]:
-        """None."""
-        del unit_hash
-        return ()
-
-
-def test_an_oversize_result_travels_by_ref_and_arrives_whole(
-    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
-) -> None:
-    """The store is the ResultStore's LargeObjects: by Ref up, re-hashed down, a tampered object never installed."""
-    rclone, root = cloud
-    shared = Shared(tmp_path / 'shared')
-    objects = RcloneObjects('bucket:', 'results', rclone)
-    record = Record(UNIT, 'ours.solve', 'v', 'env', 'h1', 't0', 't1', '', local_only=False)
-    ResultStore(tmp_path / 'one', shared, objects=objects).put_files({'solved.ans': BIG, 'value.json': SMALL}, record)
-    posted = next(shared.root.glob(f'{UNIT}-g0'))
-    assert (posted / f'solved.ans{REF_SUFFIX}').is_file()
-    got = ResultStore(tmp_path / 'two', shared, objects=objects).get(UNIT)
-    assert isinstance(got, Result)
-    assert got.files['solved.ans'].read_bytes() == BIG
-    ref = json.loads((posted / f'solved.ans{REF_SUFFIX}').read_text())
-    (root / 'bucket' / ref['ref']).write_bytes(b'tampered')
-    three = ResultStore(tmp_path / 'three', shared, objects=objects)
-    with pytest.raises(ArrivalMismatch):
-        three.get(UNIT)
-    assert not three.path(UNIT).exists()
+    assert declared_objects(_family(objects=None)) is None
