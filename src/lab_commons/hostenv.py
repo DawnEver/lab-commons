@@ -43,6 +43,10 @@ class Host:
     user_profile: str = ''
     user_home: str = ''
     heavy_approved: str = ''
+    #: Where uv keeps its cache when relocated, and the XDG cache base its default hangs from: read so a
+    #: floor refusal can name that holder on its volume (:mod:`lab_commons.box.reclaimable`).
+    uv_cache_dir: str = ''
+    xdg_cache_home: str = ''
 
 
 def context(env: Mapping[str, str] | None = None) -> Host:
@@ -55,4 +59,6 @@ def context(env: Mapping[str, str] | None = None) -> Host:
         user_profile=env.get('USERPROFILE', ''),
         user_home=env.get('HOME', ''),
         heavy_approved=env.get(HEAVY_APPROVED_ENV, ''),
+        uv_cache_dir=env.get('UV_CACHE_DIR', ''),
+        xdg_cache_home=env.get('XDG_CACHE_HOME', ''),
     )

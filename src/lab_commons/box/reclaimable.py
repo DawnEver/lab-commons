@@ -14,12 +14,12 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from lab_commons import storage
+from lab_commons import hostenv, storage
 
 __all__ = ['BUDGET_S', 'SHOWN', 'Holder', 'candidates', 'named', 'on', 'size', 'uv_cache']
 
@@ -51,23 +51,24 @@ class Holder:
     door: str
 
 
-def uv_cache(environ: Mapping[str, str], platform: str = sys.platform) -> Path:
-    """Where uv keeps its cache: ``UV_CACHE_DIR``, else uv's own default for *platform*."""
-    if declared := environ.get('UV_CACHE_DIR'):
-        return Path(declared).expanduser()
+def uv_cache(host: hostenv.Host, platform: str = sys.platform) -> Path:
+    """Where uv keeps its cache on *host*: ``UV_CACHE_DIR``, else uv's own default for *platform*."""
+    if host.uv_cache_dir:
+        return Path(host.uv_cache_dir).expanduser()
     if platform == 'win32':
-        return Path(environ.get('LOCALAPPDATA') or Path.home() / 'AppData' / 'Local') / 'uv' / 'cache'
-    return Path(environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'uv'
+        return Path(host.local_appdata or Path.home() / 'AppData' / 'Local') / 'uv' / 'cache'
+    return Path(host.xdg_cache_home or Path.home() / '.cache') / 'uv'
 
 
-def candidates(ledger: Path, tree: Path, environ: Mapping[str, str] | None = None) -> list[Holder]:
+def candidates(ledger: Path, tree: Path, host: hostenv.Host | None = None) -> list[Holder]:
     """Every holder the family knows, wherever it lives: the caller keeps those on the short volume (:func:`on`).
 
-    *ledger* is the box ledger file (its grandparent is the machine home), *tree* the directory the run works in.
+    *ledger* is the box ledger file (its grandparent is the machine home), *tree* the directory the run works in,
+    *host* the host facts (default: this process's :func:`lab_commons.hostenv.context`).
     """
-    env = os.environ if environ is None else environ
+    facts = hostenv.context() if host is None else host
     found = [
-        Holder('the uv cache', uv_cache(env), _UV_DOOR),
+        Holder('the uv cache', uv_cache(facts), _UV_DOOR),
         Holder('the temp directory', Path(tempfile.gettempdir()), _TEMP_DOOR),
     ]
     home = ledger.parent.parent

@@ -137,6 +137,7 @@ def test_two_sizes_that_round_alike_are_told_apart_to_the_byte(machine: _Machine
 
 def test_the_refusal_names_who_declares_the_floor(machine: _Machine, monkeypatch: pytest.MonkeyPatch) -> None:
     """Undeclared, it says so and names the default; declared, it quotes the value. Both name the machine file."""
+    monkeypatch.setenv(CONFIG_ENV, str(machine.small / 'no-machine-file.toml'))
     undeclared, _ = machine.verdict(fills_uv=True)
     assert undeclared is not None
     assert 'undeclared there, so the default "50 GiB"' in undeclared
