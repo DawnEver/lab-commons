@@ -17,18 +17,21 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+from lab_commons import hostenv
 from lab_commons.box.demand import Holding, Refused
-from lab_commons.home import part
+from lab_commons.home import home, part
 
 __all__ = [
     'BOX_ENV',
     'SCHEMA_VERSION',
     'LedgerVersionRefused',
     'box_path',
+    'checkout_of',
     'connect',
     'immediate',
     'migrate',
     'read',
+    'scope',
     'untrusted',
 ]
 
@@ -55,12 +58,57 @@ CREATE TABLE IF NOT EXISTS tickets (
 """
 
 
+def checkout_of(path: Path) -> Path | None:
+    """The git work tree *path* lies in (the nearest parent holding a ``.git``), else ``None``."""
+    return next((one for one in path.parents if (one / '.git').exists()), None)
+
+
 def box_path() -> Path:
-    """The ledger file: ``$LAB_COMMONS_BOX``, else the machine home's ``state/box.sqlite`` on every platform."""
+    """The ledger file: ``$LAB_COMMONS_BOX``, else the machine home's ``state/box.sqlite`` on every platform.
+
+    A RELOCATED HOME INSIDE A CHECKOUT IS REFUSED. ``$MOTRONICS_HOME`` moves the whole machine home -- a test's
+    own, or a copy an operator points a run at -- and the ledger with it. Measured 2026-12-01: an application told
+    its user to set it to the checkout so its data could be found; a new ledger appeared in that checkout, and a run
+    started beside it was admitted against an EMPTY ledger instead of the machine's. Nothing said so. A ledger named
+    on purpose (``$LAB_COMMONS_BOX``) is the caller's choice and is not judged; :func:`scope` makes it visible.
+
+    Raises:
+        Refused: the relocated home puts the ledger inside a git checkout.
+
+    """
     override = os.environ.get(BOX_ENV)
     if override:
         return Path(override).expanduser()
-    return part('state') / 'box.sqlite'
+    path = part('state') / 'box.sqlite'
+    moved = hostenv.context().machine_home
+    if moved and (checkout := checkout_of(path)) is not None:
+        msg = (
+            f'the box ledger would be {path}, inside the git checkout {checkout}: ${hostenv.HOME_ENV}={moved} '
+            f'relocates the WHOLE machine home (its config, state and ledger), so every admission here would be '
+            f"decided on a ledger of that checkout's own, holding none of this machine's claims, instead of "
+            f'{_machine_ledger()}. Unset ${hostenv.HOME_ENV} for this run (where an application keeps its data is '
+            f"that application's own setting), or name a ledger on purpose with ${BOX_ENV}."
+        )
+        raise Refused(msg)
+    return path
+
+
+def _machine_ledger() -> Path:
+    """The ledger of this machine with nothing relocated: the default home's ``state/box.sqlite``."""
+    return home(hostenv.Host()) / 'state' / 'box.sqlite'
+
+
+def scope() -> str:
+    """``''`` on the machine's own ledger; else `` [ledger <file>, placed by $<variable>, not this machine's <file>]``.
+
+    Every line the box says about an admission carries it, so a decision taken on another ledger is never read as
+    the machine's.
+    """
+    path = box_path()
+    if path == _machine_ledger():
+        return ''
+    variable = BOX_ENV if os.environ.get(BOX_ENV) else hostenv.HOME_ENV
+    return f" [ledger {path}, placed by ${variable}, not this machine's {_machine_ledger()}]"
 
 
 def untrusted(*, mode: int, uid: int, me: int, link: bool) -> str | None:

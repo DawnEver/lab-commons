@@ -80,10 +80,12 @@ from pathlib import Path
 from typing import Final
 
 import lab_commons.launch as _door
+from lab_commons import hostenv
 from lab_commons.box._store import BOX_ENV, box_path, untrusted
 from lab_commons.box._store import connect as _connect
 from lab_commons.box._store import immediate as _immediate
 from lab_commons.box._store import read as _read
+from lab_commons.box._store import scope as _scope
 from lab_commons.box.demand import (
     GB,
     NOT_ADMITTED,
@@ -442,18 +444,20 @@ def hold(
     whole = size(capacity, seats(counted))
     never = admits(whole.resources, counted, present=whole.present, what=what)
     if (device_never := oversized(demand, capacity.seats, capacity.blind)) is not None:
-        msg = f'{what}: larger than this box, refused at once -- {device_never}'
+        msg = f'{what}: larger than this box, refused at once -- {device_never}{_scope()}'
         raise Refused(msg)
     if not never:
         blind = _unmeasured(capacity, never.lacking)
-        msg = f'{what}: larger than this box, refused at once -- {"; ".join([never.why, *blind])}'
+        msg = f'{what}: larger than this box, refused at once -- {"; ".join([never.why, *blind])}{_scope()}'
         raise Refused(msg)
     low, near = disk_verdict({TREE: Path.cwd(), **(writes or {})}, free_floor(), state=box_path())
     if low is not None:
-        msg = f'{what}: refused at once, a volume it writes is below the free-space floor -- {low}'
+        msg = f'{what}: refused at once, a volume it writes is below the free-space floor -- {low}{_scope()}'
         raise Refused(msg)
     if near is not None:
-        emit(f'box: warning -- {what}: {near}', err=True)
+        emit(f'box: warning -- {what}: {near}{_scope()}', err=True)
+    if hostenv.context().machine_home and not os.environ.get(BOX_ENV):
+        emit(f'box: {what} is decided on a relocated ledger{_scope()}', err=True)
     with closing(_connect()) as con:
         gives_up = time.time() + queue_s
         pid = os.getpid()
@@ -618,7 +622,7 @@ def _wait(
             )
         left = gives_up - time.time()
         if left <= 0:
-            msg = f'{what}: {NOT_ADMITTED} -- no room within the queue limit -- {outcome}'
+            msg = f'{what}: {NOT_ADMITTED} -- no room within the queue limit -- {outcome}{_scope()}'
             raise NotAdmitted(msg)
         time.sleep(min(poll_s, left))
 
