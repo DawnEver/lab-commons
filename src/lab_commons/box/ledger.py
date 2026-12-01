@@ -210,7 +210,19 @@ def _reap(con: sqlite3.Connection, now: float, dead: frozenset[int] = frozenset(
                 continue
             external = table == 'claims' and row_id in probes
             if end < now or not external or row_id in dead:
+                if table == 'claims' and end >= now:
+                    _say_reclaimed(con, row_id, pid, end - grace)
                 con.execute(delete, (row_id,))
+
+
+def _say_reclaimed(con: sqlite3.Connection, row_id: int, pid: int, deadline: float) -> None:
+    """Name a claim reaped while its lease still stood: its holder is gone, so its room is back NOW, not then.
+
+    A lease ends with its process. The deadline a holder declared is only its ceiling, and a row read before the
+    reap showed it standing hours ahead (2026-12-01: four bootstraps read as queued behind bootstraps that had ended).
+    """
+    (what,) = con.execute('SELECT what FROM claims WHERE id = ?', (row_id,)).fetchone()
+    emit(f'box: reclaimed -- {what} (pid {pid}) is gone; its claim stood until {_when(deadline)}', err=True)
 
 
 def _alive(probe: Sequence[str]) -> bool:

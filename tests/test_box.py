@@ -202,6 +202,24 @@ def _dead_pid() -> int:
     return child.pid
 
 
+def test_a_claim_whose_holder_is_gone_is_reclaimed_at_the_next_admission_and_named(
+    box: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A LEASE ENDS WITH ITS PROCESS: a dead holder's row standing 23 h ahead holds nothing for the next asker.
+
+    Measured 2026-12-01 by a consumer: a fan-out of four bootstraps read as serialised behind the day-long leases
+    of bootstraps that had ended. The reap was silent, so nothing said the room had come back: it is now NAMED.
+    PLANTED CONTROL: the same row under a LIVE pid refuses (``test_a_coreful_claim_still_waits_for_held_cores``).
+    """
+    _row(box, pid=_dead_pid(), created=None, deadline=time.time() + 23 * 3600)
+    with hold(*_demand(cpu=4, mem_gb=1.0), 'next-bootstrap', queue_s=0.2, **_ON):
+        assert [row.what for row in holdings()] == ['next-bootstrap']
+    said = capsys.readouterr().err
+    assert 'box: reclaimed -- ghost' in said
+    assert 'is gone' in said
+    assert said.count('reclaimed') == 1, 'a reclaimed row is named once: it is deleted with the line'
+
+
 def test_a_ticket_holds_nothing(box: Path) -> None:
     _ticket(box, os.getpid())  # a live waiter, queued
     assert holdings() == []
