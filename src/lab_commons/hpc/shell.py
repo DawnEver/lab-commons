@@ -45,6 +45,7 @@ __all__ = [
     'NEEDS',
     'PREP_LOG',
     'TIME',
+    'UV_CACHE_LOCK_FD',
     'UV_PRUNE',
     'RunSpec',
     'build_script',
@@ -97,6 +98,11 @@ TIME: Final = '@@@ time'
 #: Ends every env build: the cache keeps only what was built from source, never a resident copy of the
 #: downloads (a file is an HPC resource; the uv cache measured 43-48 k files per account, 2026-10-17).
 UV_PRUNE: Final = 'uv cache prune --ci -q'
+
+#: The fd of the uv cache's ONE lock (``$UV_CACHE_DIR.lock``): every install holds it shared, the prune exclusive
+#: and non-blocking -- measured 2026-12-01 (ezxmw9), a concurrent prune removed another build's extraction temp
+#: dir and then failed on one itself, failing two envs. Not 9: :func:`keyed_build`'s own lock is inherited.
+UV_CACHE_LOCK_FD: Final = 6
 
 #: Lines of the build log a refusal quotes.
 _LOG_TAIL: Final = 40
@@ -389,7 +395,15 @@ def build_script(spec: RunSpec) -> str:
             keyed_build(
                 '"$E"',
                 env_log,
-                '\n'.join([f'uv venv -q --allow-existing{python} "$E"', activate, builds.install, UV_PRUNE]),
+                '\n'.join(
+                    [
+                        f'exec {UV_CACHE_LOCK_FD}> "$UV_CACHE_DIR.lock"; flock -s {UV_CACHE_LOCK_FD}',
+                        f'uv venv -q --allow-existing{python} "$E"',
+                        activate,
+                        builds.install,
+                        f'{{ flock -xn {UV_CACHE_LOCK_FD} && {UV_PRUNE}; }} || true',
+                    ]
+                ),
             ),
         ),
         f'[ -x "$E/bin/python" ] || {{ echo "{BUILD_FAILED} no bin/python in $E after the build"; exit 0; }}',
