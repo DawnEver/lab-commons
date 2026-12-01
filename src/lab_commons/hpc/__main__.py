@@ -64,7 +64,7 @@ from typing import Any, Final
 
 from lab_commons.compute import learned
 from lab_commons.compute.durable import durable_text
-from lab_commons.hpc import affinity, allocation, cancel, clean, fetch, homedoor, logread
+from lab_commons.hpc import affinity, allocation, cancel, clean, fetch, homedoor, intent, logread
 from lab_commons.hpc.artifact import FORMATS, TARBALL, ArtifactRefused, build_artifact
 from lab_commons.hpc.builds import builds_at
 from lab_commons.hpc.cluster import BUILD_TIMEOUT, NotOnCluster, Unreachable, runner_for, submitter
@@ -318,21 +318,11 @@ def _jobs(
             start, stop = placement.items
             _out(f'{placement.grant.name}: items {start}-{stop}: {placement.plan.describe()}')
         return 0
-    if verb == 'submit':
-        record = submit_job(
-            config,
-            _items(config),
-            machine,
-            reach,
-            stamp=time.strftime('%Y%m%d-%H%M%S'),
-            ensure=_ensure(config, repo),
-            selected=_selection(only),
-        )
-        _save_record(config, record)
-        for p in record['placements']:
-            start, stop = p['items']
-            _out(f'submitted job {p["job_ids"][0]} to {p["grant"]} (items {start}-{stop}); {p["run_dir"]}')
-        return 0
+    if (
+        verb in {'submit', 'retry'}
+        and (code := _intent_first(verb, config, machine, reach, repo=repo, only=only)) is not None
+    ):
+        return code
     record = _record(config)
     if verb == 'gather':
         output = output or _gathered_path(config)  # a gather always writes, and names where (never a silent loss)
@@ -343,6 +333,47 @@ def _jobs(
     for line in retry_job(config, batch, record, machine, reach, ensure=_ensure(config, repo)):
         _out(line)
     _save_record(config, record)
+    return 0
+
+
+def _intent_first(
+    verb: str, config: Config, machine: Machine, reach: Reach, *, repo: Path, only: str | None
+) -> int | None:
+    """``submit`` whole, or a ``retry``'s settling of an earlier submit's intent (``None``: go on); refusals exit 2."""
+    try:
+        if verb == 'submit':
+            return _submit(config, machine, reach, repo=repo, selected=_selection(only))
+        with intent.held(config):
+            intent.settle(config, None, machine, reach, lambda r: _save_record(config, r))
+    except (intent.SubmitHeld, intent.IntentUnsettled) as refused:
+        sys.stderr.write(f'hpc refused: {refused}\n')
+        return 2
+    return None
+
+
+def _submit(config: Config, machine: Machine, reach: Reach, *, repo: Path, selected: list[int] | None) -> int:
+    """``submit``: intent first, under the job file's lock; an earlier submit's intent is settled before anything."""
+    key = {'sha': config.job.sha, 'selected': selected, 'items': len(selected_items(_items(config), selected))}
+    with intent.held(config):
+        record, said = intent.settle(config, key, machine, reach, lambda r: _save_record(config, r)), 'adopted'
+        if record is None:
+            stamp, tok, said = time.strftime('%Y%m%d-%H%M%S'), intent.token(), 'submitted'
+            record = submit_job(
+                config,
+                _items(config),
+                machine,
+                reach,
+                stamp=stamp,
+                ensure=_ensure(config, repo),
+                selected=selected,
+                token=tok,
+                journal=intent.journal(config, key, tok, stamp, selected),
+            )
+            _save_record(config, record)
+            intent.intent_path(config).unlink(missing_ok=True)
+    for p in record['placements']:
+        start, stop = p['items']
+        _out(f'{said} job {p["job_ids"][0]} to {p["grant"]} (items {start}-{stop}); {p["run_dir"]}')
     return 0
 
 
