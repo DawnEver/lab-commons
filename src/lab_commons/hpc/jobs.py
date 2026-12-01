@@ -74,6 +74,7 @@ __all__ = [
     'shard_counts_of',
     'status_lines',
     'submit_job',
+    'unsettled',
 ]
 
 #: A runner for one grant -- ``ssh`` to its login hosts in a CLI, a fake in a test.
@@ -463,8 +464,8 @@ def _counted(placement: dict[str, Any], answer: dict[str, dict[int, str]]) -> di
     cancelled = set(placement.get('cancelled', ()))
     counts: dict[str, int] = {}
     for shard in range(placement['shards']):
-        state = states.get(shard, 'UNKNOWN')
-        if shard in cancelled and (state in ACTIVE or state == 'UNKNOWN'):
+        state = states.get(shard, UNKNOWN)
+        if shard in cancelled and (state in ACTIVE or state == UNKNOWN):
             state = CANCELLED  # scancel'd while accounting lags: never waited on
         counts[state] = counts.get(state, 0) + 1
     return counts
@@ -485,9 +486,27 @@ def status_lines(found: list[tuple[str, dict[str, int] | Unreachable]]) -> list[
     ]
 
 
+#: A shard ``sacct`` does not list yet: a fresh submission has no accounting row for seconds (Slurm job
+#: 8606032 gathered nothing 19 s before it started). Not terminal, nor :data:`ACTIVE`, what retry and cancel act on.
+UNKNOWN = 'UNKNOWN'
+
+
+def unsettled(found: list[tuple[str, dict[str, int] | Unreachable]]) -> list[str]:
+    """Per placement, its shards with no terminal Slurm state yet (:data:`ACTIVE` or :data:`UNKNOWN`), or silence."""
+    lines = []
+    for grant, counts in found:
+        if isinstance(counts, Unreachable):
+            lines.append(f'{grant}: did not answer')
+            continue
+        waiting = {k: v for k, v in sorted(counts.items()) if k in ACTIVE or k == UNKNOWN}
+        if waiting:
+            lines.append(f'{grant}: ' + ', '.join(f'{k}={v}' for k, v in waiting.items()))
+    return lines
+
+
 def settled(found: list[tuple[str, dict[str, int] | Unreachable]]) -> bool:
-    """Every grant answered and none of its shards is still :data:`ACTIVE` (queued or running)."""
-    return all(not isinstance(c, Unreachable) and not ACTIVE.intersection(c) for _g, c in found)
+    """Every grant answered and each of its shards has a terminal Slurm state (none :func:`unsettled`)."""
+    return not unsettled(found)
 
 
 #: What a recorded cancellation reports while ``sacct`` still lists the shard as queued, running or absent.
