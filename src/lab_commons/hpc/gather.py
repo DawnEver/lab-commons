@@ -90,7 +90,7 @@ def gather_run(
     run = runners[account]
     clocks = shard_clock(run, current['job_ids'])
     states = {shard: clock.state for shard, clock in clocks.items()}
-    if len(states) < current['shards'] or any(s in ACTIVE for s in states.values()):
+    if any(s in ACTIVE for s in states.values()) or _awaits_accounting(state, states, home, policy, now):
         grant = next(g for g in machine.grants if g.account == account)
         snapshot, qos = probe(run, grant.slurm_account, exclude=grant.exclude_nodes), state['rounds'][-1]['qos']
         if rethrottled(current, states, run, snapshot, cost=cost, qos=qos):
@@ -157,9 +157,40 @@ def gather_run(
         else:
             save_state(home, state)
             return None
-    lost = Cell(Status.INFRA, reason=Reason('lost', f'still unfinished after {len(state["rounds"])} round(s)'))
+    lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy)))
     state['cells'].update({node: TestCell(lost).to_plain() for group in pending for node in group})
     return _recorded(state, home, account, machine, measured, cost=cost)
+
+
+def _lost_why(state: Mapping[str, Any], policy: Policy) -> str:
+    """Why an id is unfinished after the last round, naming each shard Slurm forgot (:func:`_awaits_accounting`)."""
+    forgotten = sorted({n for one in state['rounds'] for n in one.get('forgotten', ())})
+    why = f'still unfinished after {len(state["rounds"])} round(s)'
+    if forgotten:
+        why += f'; shard(s) {forgotten} had no terminal Slurm state within stall_minutes = {policy.stall_minutes:g}'
+    return why
+
+
+def _awaits_accounting(
+    state: dict[str, Any], states: Mapping[int, str], home: Runner, policy: Policy, now: Callable[[], float]
+) -> bool:
+    """Whether a round with no shard ACTIVE still waits for a shard's terminal state (no sacct row, or ``UNKNOWN``).
+
+    Slurm job 8606032 had no accounting row for its first seconds; an empty State column reads ``UNKNOWN``. Either
+    waits -- but only ``policy.stall_minutes`` from its first sight: a shard Slurm forgot then folds as unfinished,
+    named in the round (``forgotten``) and in its lost cells, never a wait without end.
+    """
+    current = state['current']
+    unknown = [n for n in range(current['shards']) if states.get(n, 'UNKNOWN') == 'UNKNOWN']
+    if not unknown:
+        return False
+    if 'unknown_since' not in current:
+        current['unknown_since'] = now()
+        save_state(home, state)  # the first sight starts the clock, on the cluster like the rest of the run
+    if (now() - current['unknown_since']) / 60 < policy.stall_minutes:
+        return True
+    state['rounds'][-1]['forgotten'] = unknown
+    return False
 
 
 def _after_prep(
