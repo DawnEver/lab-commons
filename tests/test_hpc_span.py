@@ -466,10 +466,10 @@ def test_gather_wait_prints_each_status_change_once_and_gathers_once_nothing_is_
 def test_gather_without_wait_gathers_at_once_and_wait_belongs_to_gather(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    out, slept, gathered = _wait_cli(monkeypatch, [])
+    out, slept, gathered = _wait_cli(monkeypatch, [{0: 'COMPLETED', 1: 'FAILED'}])
     assert cli.main(['gather', '-c', 'j.toml', '-o', str(tmp_path / 'o.json')]) == 0
     assert (gathered, slept) == ([1], [])
-    assert out[0].startswith('2/2 shards returned'), 'no status poll without --wait'
+    assert out[0].startswith('2/2 shards returned'), 'one status read, no poll, without --wait'
     for verb in ['plan', 'submit', 'status', 'retry']:
         with pytest.raises(SystemExit):
             cli.main([verb, '-c', 'j.toml', '--wait'])
@@ -561,7 +561,7 @@ def test_gather_without_output_writes_beside_the_job_file_and_names_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No ``-o``: the merged results still land (``<job>.gathered.json``) and the line names them; ``-o`` wins."""
-    out, _slept, _gathered = _wait_cli(monkeypatch, [])
+    out, _slept, _gathered = _wait_cli(monkeypatch, [{0: 'COMPLETED', 1: 'COMPLETED'}] * 2)
     job = tmp_path / 'j.toml'
     monkeypatch.setattr(cli, '_job_configs', lambda _p, _a: [Config(source=job, policy=Policy(poll_seconds=70))])
     assert cli.main(['gather', '-c', str(job)]) == 0
@@ -670,3 +670,49 @@ def test_gather_names_a_failed_shards_kept_tail_and_the_door_that_reads_it(tmp_p
     assert f'{where}/failed-2.log' in line
     assert f'python -m lab_commons.hpc log --at {NEAR.targets[0]}' in line
     assert got.failed == [line], 'PLANTED CONTROL: the far grant kept no tail and is not named'
+
+
+def test_gather_wait_waits_through_a_fresh_submission_with_no_accounting_row_yet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Slurm job 8606032: gathered 19 s before it started, sacct listing no row -- zero items written as final.
+
+    PLANTED: each shard UNKNOWN (no row) -> PENDING -> RUNNING -> COMPLETED; the one gather comes after the last.
+    """
+    polls = [{}, {0: 'PENDING', 1: 'PENDING'}, {0: 'RUNNING', 1: 'RUNNING'}, {0: 'COMPLETED', 1: 'COMPLETED'}]
+    out, slept, gathered = _wait_cli(monkeypatch, polls)
+    assert cli.main(['gather', '-c', 'j.toml', '-o', str(tmp_path / 'o.json'), '--wait']) == 0
+    assert out[0] == f'{NEAR.name}: UNKNOWN=2'
+    assert gathered == [1], 'gathered once, after every shard reached a terminal state'
+    assert slept == [70] * 3
+
+
+def test_gather_wait_on_a_shard_that_never_gets_a_row_ends_in_the_named_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _out, slept, gathered = _wait_cli(monkeypatch, [{0: 'COMPLETED'}] * 10)
+    code = cli.main(['gather', '-c', 'j.toml', '-o', str(tmp_path / 'o.json'), '--wait', '--watch-minutes', '3.5'])
+    assert code == cli.PENDING
+    assert gathered == [], 'no empty or partial result is written as final'
+    assert slept == [70] * 3, '3.5 min of 70-s polls, then one last read'
+    err = capsys.readouterr().err
+    assert 'gather refused' in err
+    assert f'{NEAR.name}: UNKNOWN=1' in err, 'names the shards with no terminal state'
+    assert 'Gather again' in err
+    assert not (tmp_path / 'o.json').exists()
+
+
+def test_gather_without_wait_refuses_while_a_shard_is_unknown_or_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _out, slept, gathered = _wait_cli(monkeypatch, [{0: 'RUNNING'}])
+    assert cli.main(['gather', '-c', 'j.toml', '-o', str(tmp_path / 'o.json')]) == cli.PENDING
+    assert (gathered, slept) == ([], [])
+    assert f'{NEAR.name}: RUNNING=1, UNKNOWN=1' in capsys.readouterr().err
+
+
+def test_a_fresh_submission_is_not_settled_but_unknown_is_not_active_for_retry_and_cancel() -> None:
+    """``settled`` waits on UNKNOWN; :data:`ACTIVE`, which retry and cancel act on, stays the queued and running."""
+    assert not jobs.settled([(NEAR.name, {'UNKNOWN': 1})])
+    assert jobs.settled([(NEAR.name, {'COMPLETED': 1, 'FAILED': 1})]), 'PLANTED CONTROL: terminal is settled'
+    assert 'UNKNOWN' not in jobs.ACTIVE

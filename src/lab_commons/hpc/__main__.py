@@ -84,6 +84,7 @@ from lab_commons.hpc.jobs import (
     shard_counts_of,
     status_lines,
     submit_job,
+    unsettled,
 )
 from lab_commons.hpc.needsets import BASE, needs_of, vocabulary_at
 from lab_commons.hpc.reach import ReachRefused
@@ -178,16 +179,42 @@ def _gather(record: dict[str, Any], machine: Machine, reach: Reach, output: Path
     return 1 if got.over else 0
 
 
+def _found(record: dict[str, Any], machine: Machine, reach: Reach) -> list[tuple[str, dict[str, int] | Unreachable]]:
+    try:
+        return shard_counts(record, machine, reach)
+    except Unreachable as silent:
+        return [('cluster', silent)]
+
+
+def _not_final(found: list[tuple[str, dict[str, int] | Unreachable]], why: str) -> int:
+    """Refuse to write a gather while a shard has no terminal Slurm state: an empty or partial result is not final."""
+    emit(
+        f'gather refused: {why}; shards with no terminal Slurm state: {"; ".join(unsettled(found))} -- nothing was'
+        ' written. Gather again: python -m lab_commons.hpc gather -c <job> --wait [--watch-minutes N]',
+        err=True,
+    )
+    return PENDING
+
+
+def _gather_now(config: Config, record: dict[str, Any], machine: Machine, reach: Reach, output: Path | None) -> int:
+    """``gather``: write the merged results only once every shard has a terminal state; else refuse, exit PENDING."""
+    found = _found(record, machine, reach)
+    if not settled(found):
+        return _not_final(found, 'the job is not finished')
+    return _gather(record, machine, reach, output, config.policy.file_budget)
+
+
 def _gather_when_settled(
-    config: Config, record: dict[str, Any], machine: Machine, reach: Reach, output: Path | None
+    config: Config, record: dict[str, Any], machine: Machine, reach: Reach, output: Path | None, *, minutes: float
 ) -> int:
-    """``gather --wait``: poll as ``status`` does, print each change once, gather once no shard is active."""
-    last = None
-    while True:
-        try:
-            found = shard_counts(record, machine, reach)
-        except Unreachable as silent:
-            found = [('cluster', silent)]
+    """``gather --wait``: poll as ``status`` does, print each change once, gather once every shard is terminal.
+
+    A shard ``sacct`` does not list yet (UNKNOWN) is waited on like a queued one; past *minutes* the wait ends in
+    the named refusal, never in an empty result.
+    """
+    last, polls = None, max(1, int(minutes * 60 // config.policy.poll_seconds))
+    for poll in range(polls + 1):
+        found = _found(record, machine, reach)
         silent = [f'{g}: {c}' for g, c in found if isinstance(c, Unreachable)]
         summary = f'pending: {"; ".join(silent)}' if silent else '; '.join(status_lines(found))
         if summary != last:
@@ -195,7 +222,9 @@ def _gather_when_settled(
             last = summary
         if settled(found):
             return _gather(record, machine, reach, output, config.policy.file_budget)
-        _sleep(config.policy.poll_seconds)
+        if poll < polls:
+            _sleep(config.policy.poll_seconds)
+    return _not_final(found, f'no terminal state within --watch-minutes {minutes:g}')
 
 
 def _cancel(configs: list[Config], machine: Machine, reach: Reach, *, pending_only: bool) -> int:
@@ -276,6 +305,7 @@ def _jobs(
     wait: bool = False,
     sha: str = '',
     only: str | None = None,
+    watch_minutes: float = 60.0,
 ) -> int:
     """The job-file verbs: plan, submit, gather, retry -- every grant the batch spans."""
     if verb == 'submit':
@@ -307,8 +337,8 @@ def _jobs(
     if verb == 'gather':
         output = output or _gathered_path(config)  # a gather always writes, and names where (never a silent loss)
         if wait:
-            return _gather_when_settled(config, record, machine, reach, output)
-        return _gather(record, machine, reach, output, config.policy.file_budget)
+            return _gather_when_settled(config, record, machine, reach, output, minutes=watch_minutes)
+        return _gather_now(config, record, machine, reach, output)
     batch = selected_items(_items(config), record.get('selected'))
     for line in retry_job(config, batch, record, machine, reach, ensure=_ensure(config, repo)):
         _out(line)
@@ -430,7 +460,10 @@ def _parser() -> argparse.ArgumentParser:
         help='status: poll until any job line changes, print the change, exit (bounded by --watch-minutes)',
     )
     parser.add_argument(
-        '--watch-minutes', type=float, default=60.0, help='status --watch: give up (exit 3) after this long'
+        '--watch-minutes',
+        type=float,
+        default=60.0,
+        help='status --watch and gather --wait: give up (exit 3) after this long',
     )
     parser.add_argument(
         '--pending-only', action='store_true', help='cancel: only shards still PENDING; started ones keep running'
@@ -593,6 +626,7 @@ def _dispatch(argv: list[str] | None) -> int:
         wait=args.wait,
         sha=args.sha or '',
         only=only,
+        watch_minutes=args.watch_minutes,
     )
 
 
