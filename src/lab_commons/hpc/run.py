@@ -65,7 +65,7 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from typing import Any, Final
@@ -116,6 +116,7 @@ __all__ = [
     'plan_first_round',
     'prep_active',
     'save_state',
+    'selected',
     'shares_home',
     'submit_round',
     'submit_run',
@@ -444,6 +445,22 @@ def _prep_refusal(state: Mapping[str, Any], said: Mapping[str, str], where: str)
     )
 
 
+def selected(ids: list[str], errored: list[str], only: Iterable[str] | None) -> tuple[list[str], list[str]]:
+    """The collected *ids* and collection *errored* paths a narrowed run keeps; all of them when *only* is ``None``.
+
+    *only* names node ids (``run submit --only``) or test FILES (a forge's incremental reach), and the run state
+    holds it as a plain list: an id is kept when it or its file is named, an errored path when it is a named file or
+    an id's file. Measured 2026-12-01: ``node in <list of files>`` kept no id, so every incremental run was released
+    "no test was collected" although its collector listed tests. An entry part's items are no files: *only* never
+    reaches them (:func:`plan_first_round`).
+    """
+    if only is None:
+        return ids, errored
+    named = set(only)
+    files = {one.split('::', 1)[0] for one in named}
+    return [n for n in ids if n in named or n.split('::', 1)[0] in named], [p for p in errored if p in files]
+
+
 def plan_first_round(
     state: dict[str, Any],
     runners: dict[tuple[str, ...], Runner],
@@ -479,14 +496,13 @@ def plan_first_round(
     collected = said['collected']
     entry = prep.get('entry', '')
     if entry:  # its own items: each a node with a payload, no pytest errors and no resource markers
-        state['payloads'] = parse_entry_items(collected)
+        try:
+            state['payloads'] = parse_entry_items(collected)
+        except ValueError as malformed:  # the commit's own items callable: a verdict on it, never a stall
+            raise NotSubmitted(str(malformed)) from malformed
         ids, errored = list(state['payloads']), []
     else:
-        ids, errored = parse_ids(collected), parse_collection_errors(collected)
-    only = prep['only']
-    if only is not None:
-        ids = [node for node in ids if node in only]
-        errored = [node for node in errored if any(n.split('::')[0] == node for n in only)]
+        ids, errored = selected(parse_ids(collected), parse_collection_errors(collected), prep['only'])
     if not ids:
         raise NotSubmitted(nothing_collected(run_tree(state['sha']), prep['collect'], collected))
     carrying = {name: set(parse_ids(said.get(f'also-{i}', ''))) for i, name in enumerate(prep['resources'])}
