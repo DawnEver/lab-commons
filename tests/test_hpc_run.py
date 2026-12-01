@@ -66,6 +66,8 @@ from lab_commons.hpc.shell import (
     PREP_LOG,
     ROOT,
     TIME,
+    UV_CACHE_LOCK_FD,
+    UV_PRUNE,
     RunSpec,
     build_script,
     cache_dir,
@@ -1177,7 +1179,7 @@ def test_a_missing_prerequisite_is_named_before_anything_is_fetched() -> None:
 def test_the_build_runs_in_its_own_errexit_shell_and_checks_the_venv() -> None:
     spec = RunSpec(sha=SHA, repo_url='u', builds=Builds(install='false; true', needs=('cargo',), env_key='k1'))
     script = build_script(spec)
-    assert "bash -eo pipefail -c 'uv venv" in script, 'a failing first install line cannot be masked by the next'
+    assert "bash -eo pipefail -c 'exec " in script, 'a failing first install line cannot be masked by the next'
     assert '[ -x "$E/bin/python" ]' in script
     assert 'E="$LAB_ROOT"/envs/k1' in script, 'every env lives under its key'
     assert '"$LAB_ROOT"/envs/k1.log' in script, 'the build log sits beside the env it builds'
@@ -1195,6 +1197,22 @@ def test_a_build_marks_its_tree_in_flight_before_the_env_step() -> None:
     mark = 'touch .lab-ci'
     assert mark in script, 'a reused tree must read as being built, or retention removes the cwd of the build'
     assert script.index(f'cd "$LAB_ROOT"/runs/{SHA}/tree') < script.index(mark) < script.index('uv venv')
+
+
+def test_a_uv_cache_prune_never_fails_or_races_an_env_build() -> None:
+    """Concurrent env builds share ONE uv cache; its prune excludes every install and never fails the env.
+
+    Measured 2026-12-01 on ezxmw9 (``envs/41fdb805...log``, v1 #585 released ``no part log``): one build's extraction
+    lost ``cache/uv/.tmp7fharz/...`` to another's prune (``failed to open file ... No such file or directory``), and
+    the retry installed all 94 packages, then died on its own prune: ``Failed to prune cache at: .../cache/uv``.
+    """
+    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=Builds(install='uv sync', env_key='k1')))
+    build = script[script.index('bash -eo pipefail -c') :]
+    assert f'flock -s {UV_CACHE_LOCK_FD}' in build, 'every install holds the cache lock SHARED: no prune runs under it'
+    assert build.index(f'flock -s {UV_CACHE_LOCK_FD}') < build.index('uv sync') < build.index(UV_PRUNE)
+    prune = next(line for line in build.splitlines() if UV_PRUNE in line)
+    assert f'flock -xn {UV_CACHE_LOCK_FD}' in prune, 'the prune runs only when no build holds the cache'
+    assert "} || true'" in prune, 'a prune is housekeeping: its failure never fails an installed env'
 
 
 def test_every_round_runs_as_the_user_whose_home_holds_the_built_tree() -> None:
