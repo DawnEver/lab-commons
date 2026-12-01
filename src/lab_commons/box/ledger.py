@@ -100,6 +100,7 @@ from lab_commons.box.demand import (
     seats,
 )
 from lab_commons.box.devices import KINDS, NAMES, assign, oversized
+from lab_commons.box.disk import TREE
 from lab_commons.box.disk import verdict as disk_verdict
 from lab_commons.box.machine import withheld
 from lab_commons.box.order import blocks
@@ -411,8 +412,13 @@ def hold(
     key: str,
     fingerprint: str | None = None,
     outside: bool = False,
+    writes: Mapping[str, Path] | None = None,
 ) -> Iterator[Claim]:
     """Hold *demand* on this box for the ``with`` body, ending by *wall_s*; wait for room at most *queue_s* seconds.
+
+    The run keeps the free-space floor on every volume it WRITES: the working directory's, and each path of
+    *writes* (what it is -> where: a package cache it fills); the ledger's volume keeps the state's own need
+    (:mod:`lab_commons.box.disk`).
 
     *capacity* is the box's size (default: :meth:`Capacity.read`), *read* the OS reader the room is measured
     with (default: :meth:`Reading.now`). *key* (the caller's opaque identity of WHAT runs) and *fingerprint*
@@ -442,7 +448,7 @@ def hold(
         blind = _unmeasured(capacity, never.lacking)
         msg = f'{what}: larger than this box, refused at once -- {"; ".join([never.why, *blind])}'
         raise Refused(msg)
-    low, near = disk_verdict((box_path(), Path.cwd()), free_floor())
+    low, near = disk_verdict({TREE: Path.cwd(), **(writes or {})}, free_floor(), state=box_path())
     if low is not None:
         msg = f'{what}: refused at once, a volume it writes is below the free-space floor -- {low}'
         raise Refused(msg)
