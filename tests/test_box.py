@@ -207,7 +207,7 @@ def test_a_claim_whose_holder_is_gone_is_reclaimed_at_the_next_admission_and_nam
 ) -> None:
     """A LEASE ENDS WITH ITS PROCESS: a dead holder's row standing 23 h ahead holds nothing for the next asker.
 
-    Measured 2026-12-01 by a consumer: a fan-out of four bootstraps read as serialised behind the day-long leases
+    Measured 2026-12-01 by a consumer: a fan-out of four bootstraps read as queued behind the day-long leases
     of bootstraps that had ended. The reap was silent, so nothing said the room had come back: it is now NAMED.
     PLANTED CONTROL: the same row under a LIVE pid refuses (``test_a_coreful_claim_still_waits_for_held_cores``).
     """
