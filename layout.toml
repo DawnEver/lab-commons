@@ -37,7 +37,8 @@ max_age = "3 d"
 'scratch' = ['*']
 'scripts' = ['.py']
 'src' = []
-'src/lab_commons' = ['.py']
+# py.typed is the PEP 561 marker: one at the package root types the whole package.
+'src/lab_commons' = ['.py', '.typed']
 'src/lab_commons/*' = ['.py']
 'src/lab_commons/html_assets' = ['.css', '.js']
 'src/lab_commons/tools' = ['.py', '.toml']
