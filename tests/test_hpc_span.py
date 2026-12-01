@@ -561,7 +561,7 @@ def test_gather_without_output_writes_beside_the_job_file_and_names_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No ``-o``: the merged results still land (``<job>.gathered.json``) and the line names them; ``-o`` wins."""
-    out, _slept, _gathered = _wait_cli(monkeypatch, [])
+    out, _slept, _gathered = _wait_cli(monkeypatch, [{0: 'COMPLETED', 1: 'COMPLETED'}] * 2)
     job = tmp_path / 'j.toml'
     monkeypatch.setattr(cli, '_job_configs', lambda _p, _a: [Config(source=job, policy=Policy(poll_seconds=70))])
     assert cli.main(['gather', '-c', str(job)]) == 0
