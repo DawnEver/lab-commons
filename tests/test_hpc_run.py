@@ -1247,6 +1247,21 @@ def test_only_runs_the_ids_the_caller_selected() -> None:
     assert RunSpec(sha=SHA, repo_url='u', builds=Builds(install='true', env_key='k1')).scope == FULL
 
 
+def test_only_naming_test_files_runs_every_id_of_those_files() -> None:
+    """Measured 2026-12-01: dev-lab's incremental ``only`` is the reached test FILES.
+
+    The state keeps it as a list, and ``node in <list of files>`` held no id -- every incremental run was released
+    "no test was collected" although its collector listed tests.
+    """
+    fake = FakeRunCluster()
+    builds = Builds(install='true', env_key='k1')
+    spec = RunSpec(sha=SHA, repo_url='u', builds=builds, only=frozenset({'tests/b.py'}))
+    _launch(spec, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
+    ran = sorted(node for item in fake.manifests[0]['items'] for node in item['ids'])
+    assert ran, 'the files the diff reached ran'
+    assert all(node.startswith('tests/b.py::') for node in ran), 'PLANTED CONTROL: no other file ran'
+
+
 def test_every_round_adds_its_job_to_the_record() -> None:
     record = _run(FakeRunCluster(dies=frozenset({'tests/b.py'})))
     assert record['job_ids'] == ['4243', '4244'], 'a retry round is part of the same run'
