@@ -35,6 +35,7 @@ from lab_commons.hpc.run import (
     OOM_ROUNDS,
     RETRIES,
     NoRoom,
+    admission,
     load_state,
     plan_first_round,
     prep_active,
@@ -137,15 +138,11 @@ def gather_run(
     )
     if pending and (len(state['rounds']) <= RETRIES or (oom and current['ceiling'])):
         grant = next(g for g in machine.grants if g.account == account)
-        snapshots = [
-            (g, probe(runners[g.account], g.slurm_account, exclude=g.exclude_nodes))
-            for g in machine.grants
-            if shares_home(g, grant)
-        ]
         try:
-            submit_round(
-                state, pending, runners=runners, snapshots=snapshots, machine=machine, cost=cost, policy=policy
-            )
+            with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as snapshots:
+                submit_round(
+                    state, pending, runners=runners, snapshots=snapshots, machine=machine, cost=cost, policy=policy
+                )
         except NoRoom as why:  # capacity, not a result: wait for the room, keep what ran
             state['waiting'] = {'pending': pending, 'since': now(), 'why': str(why)}
             save_state(home, state)
@@ -261,15 +258,17 @@ def _resubmit(
     waiting = state['waiting']
     account = tuple(state['current']['account'])
     grant = next(g for g in machine.grants if g.account == account)
-    snapshots = [
-        (g, probe(runners[g.account], g.slurm_account, exclude=g.exclude_nodes))
-        for g in machine.grants
-        if shares_home(g, grant)
-    ]
     try:
-        submit_round(
-            state, waiting['pending'], runners=runners, snapshots=snapshots, machine=machine, cost=cost, policy=policy
-        )
+        with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as snapshots:
+            submit_round(
+                state,
+                waiting['pending'],
+                runners=runners,
+                snapshots=snapshots,
+                machine=machine,
+                cost=cost,
+                policy=policy,
+            )
     except NoRoom as why:
         waited = (now() - waiting['since']) / 60
         if waited < policy.stall_minutes:

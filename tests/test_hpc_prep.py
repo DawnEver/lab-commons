@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from test_hpc_run import MACHINE, POLICY, SHA, FakeRunCluster, _gather
 
+from lab_commons.hpc import run as run_module
 from lab_commons.hpc.builds import Builds, PrepAsk, read_builds
 from lab_commons.hpc.declared import InvalidDeclaration
 from lab_commons.hpc.needsets import BASE, Vocabulary
@@ -27,6 +28,7 @@ from lab_commons.hpc.prep import (
 )
 from lab_commons.hpc.run import submit_run
 from lab_commons.hpc.shell import RunSpec, build_script, cache_lock, collect_command
+from lab_commons.hpc.sshgate import locked
 
 #: What only a build or a collection runs; the login node must never be sent one.
 _BUILDING = (
@@ -63,6 +65,28 @@ def test_submit_sends_the_login_node_only_writes_and_one_sbatch() -> None:
     assert state['prep_job']['job_id'] == '4242'
     assert state['rounds'] == [], 'no test array before the collection exists'
     assert not fake.manifests
+
+
+def test_the_probe_and_the_sbatch_share_one_admission_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ezztz tick of 2026-12-01 detached twenty submits on one headroom: a probe waits for the last sbatch."""
+    lock = tmp_path / 'admission.lock'
+    monkeypatch.setattr(run_module, 'admission_lock', lambda: lock)
+    fake, seen = FakeRunCluster(), []
+
+    def runner(command: str, stdin: str | None = None) -> str:
+        if '@@@ shared' in command or 'sbatch ' in command:
+            try:
+                with locked(lock, wait=0):
+                    seen.append(False)
+            except TimeoutError:
+                seen.append(True)
+        return fake(command, stdin)
+
+    submit_run(_spec(), MACHINE, lambda _g: runner, policy=POLICY, stamp='t0')
+    assert seen, 'PLANTED CONTROL: the probe and the sbatch were both observed'
+    assert all(seen), 'another submit could probe between this one probe and its sbatch'
+    with locked(lock, wait=0):
+        pass  # released after
 
 
 def test_planted_control_the_old_login_flow_is_what_the_detector_refuses() -> None:

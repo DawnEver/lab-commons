@@ -23,7 +23,7 @@ from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
 from lab_commons.hpc.grants import Grant, Machine, Session, load_grants
 from lab_commons.hpc.jobs import built_config, plan_job
 from lab_commons.hpc.needsets import Vocabulary
-from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan
+from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan, spend
 from lab_commons.hpc.shell import (
     RunSpec,
     build_script,
@@ -259,6 +259,15 @@ def test_the_plan_is_capped_by_headroom_and_tagged() -> None:
     assert plan.comment == 'lc:session=ws-a'
     assert plan.account == 'acct-free'
     assert plan.partitions[0] == 'shortq'
+
+
+def test_a_submit_debits_the_headroom_before_the_next_plans() -> None:
+    """The ezztz tick of 2026-12-01: held forge=168 of a 96 quota: every submit planned on one headroom."""
+    grant, plan = allocate(3, Cost(seconds=60, cpus=8), [(GRANT, _snap())], session=WIDE, policy=Policy())
+    after = spend([(GRANT, _snap())], grant, plan, len(plan.shards))
+    assert headroom(after[0][1]) == 96 - 8 * len(plan.shards), 'the next plan sees this one held'
+    assert after[0][1].usage['ws-a'].tasks == len(plan.shards), 'held under the plan session tag, as squeue reports it'
+    assert after[0][1].quota.queued[plan.qos] == len(plan.shards), 'the QOS submit room is spent alike'
 
 
 def test_the_grant_that_finishes_first_wins() -> None:
