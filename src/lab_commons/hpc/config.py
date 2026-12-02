@@ -66,6 +66,8 @@ class Cluster:
     qos: dict[str, str] = field(default_factory=dict)
     #: Nodes no task may use (``#SBATCH --exclude``), declared on the cluster (:mod:`lab_commons.hpc.grants`).
     exclude_nodes: tuple[str, ...] = ()
+    #: The QOS the Slurm account asks on a partition :attr:`qos` does not map; ``''``: the cluster default.
+    account_qos: str = ''
 
 
 @dataclass(frozen=True)

@@ -196,7 +196,7 @@ def _open(snapshot: Snapshot, cluster: Cluster) -> tuple[list[tuple[str, str, in
         if part is None or not part.up:
             refusals.append(f'{name}: not up')
             continue
-        qos = cluster.qos.get(name, snapshot.quota.default_qos)
+        qos = cluster.qos.get(name) or cluster.account_qos or snapshot.quota.default_qos
         if part.allow_qos and qos not in part.allow_qos:
             refusals.append(f'{name}: qos {qos!r} not allowed')
             continue

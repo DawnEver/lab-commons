@@ -489,6 +489,30 @@ def test_a_partition_needing_another_qos_is_not_merged_into_one_submission() -> 
     assert plan.qos == 'dev'
 
 
+def test_the_slurm_accounts_qos_reaches_its_grant_and_the_planner() -> None:
+    """QOS is the ACCOUNT's on the cluster: ``uon-free`` holds only ``free``, so every partition asks ``free``."""
+    table = tomllib.loads(_grant().replace('{ billed = false }', '{ billed = false, qos = "free" }'))
+    grant = load_grants(table).grants[0]
+    assert grant.account_qos == 'free'
+    assert grant.cluster().account_qos == 'free', 'the planner sees it'
+    assert load_grants(tomllib.loads(_grant())).grants[0].account_qos == '', 'PLANTED CONTROL: undeclared is none'
+
+
+def test_an_accounts_qos_is_asked_on_every_partition_its_partition_map_overrides() -> None:
+    grant = replace(GRANT, partitions=('shortq',), account_qos='free')
+    _, plan = allocate(1, Cost(seconds=60), [(grant, _snap())], session=WIDE, policy=Policy())
+    assert plan.qos == 'free', 'no partition map: the account qos, never the cluster default'
+    grant = replace(grant, partitions=('devq',), qos={'devq': 'dev'})
+    _, plan = allocate(1, Cost(seconds=60), [(grant, _snap())], session=WIDE, policy=Policy())
+    assert plan.qos == 'dev', 'a declared partition qos wins'
+
+
+def test_a_non_string_account_qos_is_refused_by_name() -> None:
+    table = tomllib.loads(_grant().replace('{ billed = false }', '{ billed = false, qos = 3 }'))
+    with pytest.raises(ValueError, match='qos'):
+        load_grants(table)
+
+
 def test_on_an_even_makespan_the_grant_with_more_headroom_wins_wherever_it_is_listed() -> None:
     first = Grant(user='u1', hosts=('login.example',), slurm_account='acct-free')
     second = Grant(user='u2', hosts=('login.example',), slurm_account='acct-free')
