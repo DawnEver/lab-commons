@@ -49,6 +49,7 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
 
     [hpc.clusters.<name>.slurm_accounts.<slurm account>]
     billed = false                       # true: every job here spends money
+    qos = "free"                         # optional: the QOS this account asks where [qos] maps no partition
     budget = { core_time = "1000 h", since = 2026-01-01, until = 2028-01-01 }   # TOTAL core time, until exclusive
 
     [[hpc.grant]]
@@ -271,6 +272,8 @@ class Grant:
     owner: str = ''
     #: The cluster's nodes no job of this account may use (``#SBATCH --exclude``); ``()``: none.
     exclude_nodes: tuple[str, ...] = ()
+    #: The QOS this Slurm account asks wherever :attr:`qos` maps no partition (``uon-free`` holds only ``free``).
+    account_qos: str = ''
 
     def __post_init__(self) -> None:
         """A grant names who, where and which account."""
@@ -299,7 +302,9 @@ class Grant:
 
     def cluster(self) -> Cluster:
         """The planner's view of this grant: which partitions it may ask for, under which QOS, avoiding which nodes."""
-        return Cluster(partitions=self.partitions, qos=self.qos, exclude_nodes=self.exclude_nodes)
+        return Cluster(
+            partitions=self.partitions, qos=self.qos, exclude_nodes=self.exclude_nodes, account_qos=self.account_qos
+        )
 
 
 @dataclass(frozen=True)
@@ -380,7 +385,7 @@ _CLUSTER_KEYS: Final = frozenset(
 #: What a node name may not hold: ``--exclude`` is comma-joined, and a hostlist range would never match a probed name.
 _NOT_IN_A_NODE_NAME: Final = re.compile(r'[\s,\[\]]')
 #: The keys of one ``[hpc.clusters.<name>.slurm_accounts.<account>]``.
-_ACCOUNT_KEYS: Final = frozenset({'billed', 'budget'})
+_ACCOUNT_KEYS: Final = frozenset({'billed', 'budget', 'qos'})
 #: Unit-suffixed keys retired by the 2026-11-25 ruling, refused with the line that replaces them; never read.
 _BUDGET_RENAMED: Final = {'core_hours': Renamed('core_time', 'h')}
 _PAGING_RENAMED: Final = {'page_mem_gb': Renamed('page_mem', 'GiB'), 'movable_minutes': Renamed('movable', 'min')}
@@ -401,7 +406,16 @@ def _refuse_keys(raw: Mapping[str, Any], known: frozenset[str], where: str, sour
         raise ValueError(msg)
 
 
-def _account(facts: object, where: str, source: str) -> tuple[bool, Budget | None]:
+def _account(facts: object, where: str, source: str) -> tuple[bool, Budget | None, str]:
+    billed, budget = _billing(facts, where, source)
+    qos = facts.get('qos', '')  # type: ignore[union-attr] -- _billing proved a dict
+    if not isinstance(qos, str):
+        msg = f'{source}: {where} qos names the one QOS this account asks (qos = "free"), got {qos!r}'
+        raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
+    return billed, budget, qos
+
+
+def _billing(facts: object, where: str, source: str) -> tuple[bool, Budget | None]:
     if not isinstance(facts, dict) or not isinstance(facts.get('billed'), bool):
         msg = f'{source}: {where} declares billed = true|false'
         raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
@@ -433,7 +447,7 @@ def _exclude_nodes(value: object, where: str, source: str) -> None:
 
 
 def _clusters(raw: object, source: str) -> dict[str, dict[str, Any]]:
-    """Each declared cluster's table, its Slurm accounts resolved to ``{account: (billed, budget)}``."""
+    """Each declared cluster's table, its Slurm accounts resolved to ``{account: (billed, budget, qos)}``."""
     if not isinstance(raw, dict) or not all(isinstance(table, dict) for table in raw.values()):
         msg = f'{source}: [hpc.clusters] holds one [hpc.clusters.<name>] table per cluster'
         raise ValueError(msg)
@@ -467,7 +481,7 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
             f'[hpc.clusters.{name}] slurm_accounts {sorted(cluster["slurm_accounts"])}'
         )
         raise ValueError(msg)
-    billed, budget = cluster['slurm_accounts'][account]
+    billed, budget, account_qos = cluster['slurm_accounts'][account]
     return Grant(
         user=user,
         hosts=tuple(cluster['hosts']),
@@ -479,6 +493,7 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
         exclude_nodes=tuple(cluster.get('exclude_nodes', ())),
         billed=billed,
         budget=budget,
+        account_qos=account_qos,
         architecture=cluster.get('architecture', ''),
         role=raw['role'],
         cluster_name=name,
