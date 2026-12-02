@@ -262,10 +262,21 @@ def test_the_cap_is_declared_with_the_store_and_never_assumed(keys: dict[str, ob
         declared({}, _objects_family(**keys))
 
 
-def test_the_retired_run_store_key_is_refused_by_name_with_its_door() -> None:
-    """User ruling 2026-11-30: run output is never uploaded; ``runs`` is refused, never read as ``objects``."""
-    with pytest.raises(StorageError, match=r'runs is retired: the run store is retired .* objects = "<remote>:<path>"'):
-        declared({}, _objects_family(runs='results:bucket'))
+def test_transitional_runs_alone_is_the_object_store_with_its_cap_absent() -> None:
+    """TRANSITIONAL (user ruling 2026-12-02): an old family file (runs only) parses; the cap is absent, not assumed."""
+    held = declared({}, _objects_family(runs='results:bucket'))
+    assert (held.objects, held.objects_remote, held.objects_cap) == ('results:bucket', 'results', None)
+
+
+def test_transitional_runs_beside_objects_is_ignored_with_a_note(capsys: pytest.CaptureFixture[str]) -> None:
+    held = declared({}, _objects_family(objects='results:new', objects_cap='20 GiB', runs='results:old'))
+    assert (held.objects, held.objects_cap) == ('results:new', 20 * 1024**3)
+    assert 'runs is ignored' in capsys.readouterr().err
+
+
+def test_transitional_runs_with_a_cap_names_the_rename() -> None:
+    with pytest.raises(StorageError, match='rename runs to objects'):
+        declared({}, _objects_family(runs='results:bucket', objects_cap='20 GiB'))
 
 
 def test_objects_on_an_undeclared_remote_or_in_a_machine_file_is_refused() -> None:

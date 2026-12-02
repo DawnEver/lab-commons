@@ -221,7 +221,7 @@ class RcloneObjects:
 
     remote: str
     rclone: Sequence[str]
-    cap: int
+    cap: int | None
 
     def __post_init__(self) -> None:
         """Refuse an unnamed rclone and a cap that is not a positive size."""
@@ -231,7 +231,7 @@ class RcloneObjects:
                 '`python -m dev_lab.dev.storage check <remote>` proves it) -- never a PATH guess'
             )
             raise ObjectRefused(msg)
-        if self.cap <= 0:
+        if self.cap is not None and self.cap <= 0:
             msg = f'cap = {self.cap!r} is not a positive size in bytes: it is [storage] objects_cap of the family file'
             raise ObjectRefused(msg)
 
@@ -321,6 +321,13 @@ class RcloneObjects:
         there = self._listed(stored.key)
         if there is not None and int(there['Size']) == stored.bytes:
             return stored
+        if self.cap is None:  # TRANSITIONAL: the retired `runs` store (lab_commons.storage._transitional_runs)
+            msg = (
+                f'{CAPACITY}: {path.name} -- {self.remote} declares no cap: the family file names it by the retired '
+                '[storage] runs; declare objects = "<remote>:<path>" with objects_cap = "<n> GiB" there. Nothing was '
+                'uploaded -- an uncapped store is never written'
+            )
+            raise OverCapacity(msg)
         measured = self.measured()
         if measured + stored.bytes > self.cap:
             msg = (
@@ -383,7 +390,7 @@ def declared_objects(
 
     """
     declared = _storage.declared() if declared is None else declared
-    if declared.objects is None or declared.objects_cap is None:
+    if declared.objects is None:
         return None
     argv = (str(rclone_exe()),) if rclone is None else tuple(rclone)
     if config is None:

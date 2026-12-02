@@ -43,8 +43,11 @@ A remote's options are handed to the transport (rclone) verbatim; this module na
 no provider and no host. The family's ``objects`` names the ONE store of lock-named objects (``<remote>:<path>``,
 the remote one the family declares) and ``objects_cap`` the size it may hold in total, declared with it and never
 defaulted: :mod:`lab_commons.objects` is its one upload door. Run output is never sent to a remote (it stays local
-under the ``output`` kind): the run store and its ``runs`` key are retired (user ruling 2026-11-30) and refused by
-name. Whether THIS machine reaches the store is the transport's door to prove.
+under the ``output`` kind): the run store is retired (user ruling 2026-11-30). TRANSITIONAL: a family file that
+still declares only ``runs`` is read as ``objects`` with the cap absent, so every read path works and the upload door
+refuses until ``objects_cap`` is declared; with ``objects`` present ``runs`` is ignored with a note
+(:func:`_transitional_runs`; retire once every box runs this lab-commons and hosts-config declares objects; user
+ruling 2026-12-02). Whether THIS machine reaches the store is the transport's door to prove.
 
 This module never moves data: a binding takes effect for new writes, and moving an existing tree is
 the migrate door's (``dev_lab.dev.storage migrate``) -- once, never an upgrade on read.
@@ -52,6 +55,7 @@ the migrate door's (``dev_lab.dev.storage migrate``) -- once, never an upgrade o
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -109,13 +113,8 @@ _RETIRED_KEYS: Final = {
     'vendor_cache_cap_gb': _CAP_REMEDY,
     'cache_cap_gb': _CAP_REMEDY,
     'cap_gb': _CAP_REMEDY,
-    'runs': (
-        'the run store is retired (user ruling 2026-11-30): run output stays local under the output kind and is '
-        'never uploaded -- delete the key; the store of lock-named objects is [storage] objects = "<remote>:<path>" '
-        'with objects_cap = "<n> GiB" in the family file'
-    ),
 }
-_FAMILY_KEYS: Final = frozenset({'remotes', 'objects', 'objects_cap'})
+_FAMILY_KEYS: Final = frozenset({'remotes', 'objects', 'objects_cap', 'runs'})
 
 
 class StorageError(ValueError):
@@ -154,7 +153,8 @@ class Storage:
     objects: str | None = None
     #: The remote :attr:`objects` names, as the family declares it, whether or not this machine reaches it.
     objects_remote: str | None = None
-    #: The family's ``objects_cap`` in bytes: what the store may hold in total; ``None`` only with no store.
+    #: The family's ``objects_cap`` in bytes: what the store may hold in total; ``None`` with no store, or with the
+    #: TRANSITIONAL ``runs`` store (:func:`_transitional_runs`), whose uploads are refused until the cap is declared.
     objects_cap: int | None = None
 
 
@@ -187,13 +187,35 @@ def declared(machine: Mapping[str, Any] | None = None, family: Mapping[str, Any]
         shared = {key: local[key] for key in _FAMILY_KEYS & set(local)}
         local = {key: value for key, value in local.items() if key not in _FAMILY_KEYS}
     _check_layers(local, shared)
+    shared, capless = _transitional_runs(shared)
     roots = _roots(local.get('roots', {}))
     reach = _reach(local.get('reach', {}), shared.get('remotes', {}))
     objects = _objects(shared.get('objects'), shared.get('remotes', {}))
     return Storage(
         roots, reach, _floor(local), _files(local), _quota(local.get('quota')), objects,
-        objects.partition(':')[0] if objects else None, _objects_cap(shared, objects),
+        objects.partition(':')[0] if objects else None, None if capless else _objects_cap(shared, objects),
     )  # fmt: skip
+
+
+def _transitional_runs(shared: Mapping[str, Any]) -> tuple[Mapping[str, Any], bool]:
+    """TRANSITIONAL: read a family file's retired ``runs`` as ``objects``; ``True`` when its cap is therefore absent.
+
+    Only ``runs``: its value is the object store, its cap absent -- every read path works, the upload door
+    (:meth:`lab_commons.objects.RcloneObjects.put`) refuses until ``objects_cap`` is declared, never uploads
+    uncapped. ``objects`` present too: ``objects`` wins and ``runs`` is ignored with a one-line note.
+    Retire once every box runs this lab-commons and hosts-config declares objects (user ruling 2026-12-02): delete
+    this function, its call, and ``runs`` from :data:`_FAMILY_KEYS`.
+    """
+    if 'runs' not in shared:
+        return shared, False
+    rest = {key: value for key, value in shared.items() if key != 'runs'}
+    if 'objects' in rest:
+        sys.stderr.write(f'note: the family file: [{TABLE}] runs is ignored -- objects is declared; delete runs\n')
+        return rest, False
+    if 'objects_cap' in rest:
+        msg = f'the family file: [{TABLE}] declares objects_cap with runs: rename runs to objects'
+        raise StorageError(msg)
+    return {**rest, 'objects': shared['runs']}, True
 
 
 def _objects(value: object, remotes: Mapping[str, Any]) -> str | None:

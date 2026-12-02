@@ -32,6 +32,7 @@ from lab_commons.objects import (
     RcloneObjects,
     UploadUnverified,
     declared_objects,
+    file_sha256,
     lock_named,
     rclone_exe,
 )
@@ -407,3 +408,17 @@ def test_an_undeclared_store_is_none_and_resolves_nothing(machine: Path) -> None
     """PLANTED CONTROL: no ``[storage] objects`` -- ``None`` with no rclone and no config placed (no refusal)."""
     del machine
     assert declared_objects(_family(objects=None)) is None
+
+
+def test_transitional_runs_store_reads_but_never_uploads_uncapped(tmp_path: Path) -> None:
+    """TRANSITIONAL (user ruling 2026-12-02): a runs-only family builds the store; put refuses naming objects_cap."""
+    remote = {'type': 's3', 'secret_keys': ['secret_access_key']}
+    held = declared({}, {'storage': {'remotes': {'bucket': remote}, 'runs': 'bucket:vault'}})
+    store = declared_objects(held, rclone=('rclone',), config=tmp_path / 'rclone.conf')
+    assert store is not None
+    assert (store.remote, store.cap) == ('bucket:vault', None)
+    data = tmp_path / 'ref.txt'
+    data.write_text('x', encoding='utf-8')
+    object.__setattr__(store, '_listed', lambda _key: None)
+    with pytest.raises(OverCapacity, match='objects_cap'):
+        store.put(data, lock={file_sha256(data)}, kind=REFERENCE)
