@@ -69,7 +69,7 @@ def _process_times_procfs(pid: int) -> tuple[int, float] | None:
         fields = text[text.rindex(')') + 2 :].split()
         ticks = os.sysconf('SC_CLK_TCK')
         return int(fields[_STAT_START]), (int(fields[_STAT_UTIME]) + int(fields[_STAT_STIME])) / ticks
-    except (OSError, ValueError, IndexError):
+    except OSError, ValueError, IndexError:
         return None
 
 
@@ -91,7 +91,7 @@ def system_cpu_seconds() -> tuple[float, float] | None:
     try:
         fields = [int(f) for f in Path('/proc/stat').read_text(encoding='utf-8').splitlines()[0].split()[1:9]]
         ticks = os.sysconf('SC_CLK_TCK')
-    except (OSError, ValueError, IndexError):
+    except OSError, ValueError, IndexError:
         return None
     idle = fields[_STAT_IDLE] + fields[_STAT_IOWAIT]
     return (sum(fields) - idle) / ticks, idle / ticks

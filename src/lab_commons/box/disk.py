@@ -5,64 +5,133 @@ shares it (WS2, 2026-11-01: D: down to 0.1 MB, nothing warned). The bound is the
 already keeps (:func:`lab_commons.storage.free_floor`, ``[storage] free_floor``, default "50 GiB"; capped by a
 declared quota, :mod:`lab_commons.headroom`) -- never a second constant.
 
-:func:`verdict` measures the volumes a run writes (:func:`volumes`: the box ledger's and the working directory's,
-one per device) and answers ``(refusal, warning)``:
+THE FLOOR IS MEASURED ON THE VOLUME THE RUN WRITES (ruling 2026-12-01, from the family text "a regenerable cache is
+bounded by a free-space floor on ITS volume"): the working directory's -- a checkout's output and environment --
+and any further path the caller says the run fills (a package cache). THE STATE VOLUME IS JUDGED FOR WHAT STATE
+NEEDS: the ledger is a database, not a cache, so its volume keeps :data:`STATE_NEED`, never the cache floor
+(measured 2026-12-01: a host whose ledger volume stood at 50.0 GiB refused every run, while the volume its runs
+wrote had 664 GiB free). A state volume a run also writes keeps the larger, the cache floor.
 
-* below the floor -> a refusal naming the volume, its free space and the floor, and the doors that free space;
-* below the WATERMARK -- twice the floor, derived so the machine declares one fact -- a warning, still admitted;
+:func:`verdict` measures them (:func:`volumes`: one per device, each remembering WHICH of the run's paths put it
+there) and answers ``(refusal, warning)``:
+
+* below its floor -> a refusal naming the volume and why the run touches it, its free space and its shortfall to the
+  byte (two numbers that round alike are still told apart), the floor and who declares it (:func:`declarer`), and
+  the largest regenerable holders ON THAT VOLUME, measured, each with its door
+  (:mod:`lab_commons.box.reclaimable`) -- never a holder on another volume;
+* a written volume below the WATERMARK -- twice the floor, derived so the machine declares one fact -- a warning,
+  still admitted, which names the volume and the floor's declarer and measures no holder (said at every admission);
 * else nothing.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
 
+from lab_commons import config, storage
+from lab_commons.box import reclaimable
 from lab_commons.compute.floor import measure
 from lab_commons.headroom import Floor
 
-__all__ = ['WATERMARK', 'verdict', 'volumes']
+__all__ = ['LEDGER', 'STATE_NEED', 'TREE', 'WATERMARK', 'declarer', 'device_of', 'verdict', 'volumes']
 
 #: The warning starts at this multiple of the floor: one declared fact, the watermark derived from it.
 WATERMARK: Final = 2
 
 _GIB: Final = 1024**3
 
-#: What frees space on a development machine, named in every refusal and warning.
-_DOORS: Final = (
-    'free space there (stale worktree venvs, scratch trees and regenerable output are the usual holders), '
-    'or lower [storage] free_floor in the machine file (lab_commons.storage)'
+#: What the STATE volume keeps free, in bytes: 1 GiB. The ledger and its write-ahead journal are megabytes; a
+#: gibibyte is room for them and the rest of ``state/`` to be written whole, so no admission dies mid-transaction on
+#: a full disk. It is a database's need, not a cache's floor, and no run fills that volume through the box.
+STATE_NEED: Final = 1 * _GIB
+
+#: The role a run's path plays, as the caller names it: the ledger's volume and the working directory's.
+LEDGER: Final = 'the box ledger'
+TREE: Final = 'the working directory'
+
+_STATE_DECLARER: Final = (
+    "the state's own need, lab_commons.box.disk.STATE_NEED: a database and its journal, never the cache floor"
 )
 
 
-def volumes(paths: Iterable[Path]) -> list[Path]:
-    """*paths* reduced to one existing path per device, in order: each volume measured once."""
-    seen: set[int] = set()
-    found: list[Path] = []
-    for path in paths:
+def device_of(path: Path) -> int | None:
+    """The device holding *path* (its nearest existing parent's); ``None`` when nothing of it exists."""
+    here = next((one for one in (path, *path.parents) if one.exists()), None)
+    return None if here is None else here.stat().st_dev
+
+
+def volumes(paths: Mapping[str, Path], device: Callable[[Path], int | None] = device_of) -> list[tuple[Path, str]]:
+    """*paths* (role -> path) reduced to one ``(existing path, the roles on it)`` per device, in order."""
+    found: dict[int, tuple[Path, list[str]]] = {}
+    for role, path in paths.items():
         here = next((one for one in (path, *path.parents) if one.exists()), None)
-        if here is None:
+        where = device(path)
+        if here is None or where is None:
             continue
-        device = here.stat().st_dev
-        if device not in seen:
-            seen.add(device)
-            found.append(here)
-    return found
+        found.setdefault(where, (here, []))[1].append(f'{role} {path}')
+    return [(here, ' and '.join(roles)) for here, roles in found.values()]
 
 
-def _gib(count: int) -> str:
-    return f'{count / _GIB:.1f} GiB'
+def _exact(count: int) -> str:
+    return f'{count / _GIB:.3f} GiB ({count} bytes)'
 
 
-def verdict(paths: Iterable[Path], floor: Floor) -> tuple[str | None, str | None]:
-    """``(refusal, warning)`` for a run writing on the volumes of *paths* under *floor*; each ``None`` when clear."""
+def declarer() -> str:
+    """Who declares the floor: ``[storage] free_floor`` of the machine file, or its default when undeclared."""
+    where = config.config_path()
+    try:
+        declared = config.machine().get(storage.TABLE, {}).get('free_floor')
+    except OSError, ValueError:
+        declared = None
+    said = f'declared {declared!r}' if declared is not None else 'undeclared there, so the default "50 GiB"'
+    return f'[{storage.TABLE}] free_floor of the machine file {where} ({said})'
+
+
+def verdict(
+    writes: Mapping[str, Path],
+    floor: Floor,
+    *,
+    state: Path | None = None,
+    device: Callable[[Path], int | None] = device_of,
+    budget_s: float | None = None,
+) -> tuple[str | None, str | None]:
+    """``(refusal, warning)`` for a run whose *writes* (role -> path) keep *floor*; each ``None`` when clear.
+
+    *state* is the ledger file: its volume keeps :data:`STATE_NEED`, unless the run writes there too (the floor).
+    """
+    ledger, tree = state or next(iter(writes.values())), writes.get(TREE, next(iter(writes.values())))
+
+    def refusal(volume: Path, where: str, free: int, need: int, *, counted: str, who: str) -> str:
+        short = f'{_exact(need - free)} short of' if free < need else 'its file count under'
+        on_it = reclaimable.on(reclaimable.candidates(ledger, tree), device(volume) or 0, device)
+        held = reclaimable.named(on_it, budget_s=budget_s)
+        freeing = (
+            f'The largest regenerable holders ON THAT VOLUME: {held}'
+            if held
+            else 'No regenerable holder of the family lives on that volume: what fills it is outside its trees'
+        )
+        return (
+            f'{where} has {_exact(free)} free{counted}, {short} the floor {_exact(need)} -- the floor is {who}. '
+            f'{freeing}. Freeing space on another volume changes nothing here.'
+        )
+
     warnings: list[str] = []
-    for volume in volumes(paths):
+    written = {device(volume) for volume, _roles in volumes(writes, device)}
+    for volume, roles in volumes(writes, device):
         free, files = measure(volume, floor)
+        where = f'the volume of {volume} (holding {roles})'
         if free < floor.bytes or (files is not None and files[1] < files[0]):
             counted = f', {files[1]} files left of a {files[0]}-file floor' if files else ''
-            return f'{volume} has {_gib(free)} free{counted}, below the floor {_gib(floor.bytes)} -- {_DOORS}', None
+            return refusal(volume, where, free, floor.bytes, counted=counted, who=declarer()), None
         if free < WATERMARK * floor.bytes:
-            warnings.append(f'{volume} has {_gib(free)} free, under the watermark {_gib(WATERMARK * floor.bytes)}')
-    return None, ('; '.join(warnings) + f' -- {_DOORS}') if warnings else None
+            warnings.append(f'{where} has {_exact(free)} free, under the watermark {_exact(WATERMARK * floor.bytes)}')
+    for volume, roles in volumes({LEDGER: state} if state is not None else {}, device):
+        free, _files = measure(volume, Floor(bytes=STATE_NEED))
+        if device(volume) not in written and free < STATE_NEED:
+            where = f'the volume of {volume} (holding {roles})'
+            return refusal(volume, where, free, STATE_NEED, counted='', who=_STATE_DECLARER), None
+    if not warnings:
+        return None, None
+    return None, '; '.join(warnings) + f' -- free space on that volume; the floor is {declarer()}'

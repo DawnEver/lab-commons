@@ -37,7 +37,7 @@ def cluster_account(run: Callable[[str, str | None], str]) -> ClusterAccount | N
     """The account *run* (a shell on this box) submits under, or ``None`` off a cluster or when it cannot say."""
     try:
         said = [line.strip() for line in run(_ASK, None).splitlines() if line.strip()]
-    except (OSError, RuntimeError):
+    except OSError, RuntimeError:
         return None
     match said:
         case [cluster, account]:

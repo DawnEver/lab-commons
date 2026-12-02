@@ -35,8 +35,8 @@ from lab_commons.proc import system_memory
 
 __all__ = [
     'CPU', 'GB', 'LENT_NAME', 'MEM_GB', 'NOT_ADMITTED', 'WALL_CEILING_S', 'Capacity', 'Claim', 'DuplicateKey',
-    'Holding', 'NotAdmitted', 'ProcessEnd', 'Refused', 'checked', 'cores', 'mem_bytes', 'not_admitted', 'read_ended',
-    'seats', 'write_ended',
+    'Holding', 'NotAdmitted', 'Orphaned', 'ProcessEnd', 'Refused', 'checked', 'cores', 'mem_bytes', 'not_admitted',
+    'read_ended', 'seats', 'write_ended',
 ]  # fmt: skip
 
 #: Bytes in the gigabyte a demand's ``mem_gb`` is declared in (binary, as the OS reports totals).
@@ -58,6 +58,13 @@ class NotAdmitted(Refused):
 def not_admitted(text: str) -> bool:
     """Whether *text* (a refusal, or a log quoting one) is a capacity refusal -- the one classification."""
     return NOT_ADMITTED in text
+
+
+class Orphaned(Refused):
+    """A waiter whose tree lost its root left the queue: a process that started it is gone, so nobody awaits the run.
+
+    dev-lab #1222: ``timeout`` killed only the shell, and the runs it forked waited here ~3.5 h for no one.
+    """
 
 
 class DuplicateKey(Refused):

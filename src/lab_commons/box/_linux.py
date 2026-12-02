@@ -143,7 +143,7 @@ def _systemd_run() -> str | None:
             timeout=_PROBE_S,
             check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
     return found if probe.returncode == 0 and binds(probe.stdout) else None
 
@@ -233,7 +233,7 @@ def _group_resident(pgid: int) -> int:
     for stat in Path('/proc').glob('[0-9]*/stat'):
         try:
             fields = stat.read_text(encoding='utf-8').rsplit(')', 1)[1].split()
-        except (OSError, IndexError):
+        except OSError, IndexError:
             continue
         if len(fields) > _PGRP_FIELD and int(fields[_PGRP_FIELD]) == pgid:
             total += working_set_bytes(int(stat.parent.name)) or 0

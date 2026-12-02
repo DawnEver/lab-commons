@@ -130,6 +130,24 @@ def binary_version(path: Path) -> tuple[str, str] | None:
     return ('file version', found) if found else ('install', 'unread')
 
 
+#: The release banner an ngspice binary carries in its bytes (``ngspice-46``), whatever its OS.
+_NGSPICE_BANNER: Final = re.compile(rb'ngspice-(\d+(?:\.\d+)*)')
+
+
+def ngspice_version(path: Path) -> tuple[str, str] | None:
+    """The file version, else the release its banner names (``ngspice-46``), read off the bytes; else ``unread``.
+
+    Its Windows console binary carries no file version (MEASURED 2026-11-30); reading it launches nothing.
+    """
+    if found := file_version(path):
+        return 'file version', found
+    try:
+        named = _NGSPICE_BANNER.search(path.read_bytes())
+    except OSError:
+        named = None
+    return ('binary banner', named.group(1).decode()) if named else ('install', 'unread')
+
+
 def installed_smoke(path: Path) -> tuple[bool, str]:
     """The install is there: *path* is an executable file. Launches nothing."""
     if path.is_file() and os.access(path, os.X_OK):
@@ -578,7 +596,7 @@ CHECKS: Final[Mapping[str, Check]] = {
     'jmag': Check(jmag_find, jmag_version, installed_smoke, heavy=True, within=jmag_within),
     'matlab': Check(matlab_find, matlab_version, installed_smoke, heavy=True, within=matlab_within()),
     'simba': Check(simba_find, simba_version, simba_smoke, heavy=True),
-    'ngspice': Check(plain_find('ngspice'), binary_version, installed_smoke, heavy=False),
+    'ngspice': Check(plain_find('ngspice'), ngspice_version, installed_smoke, heavy=False),
     **{
         engine: Check(
             ansys_find(engine),

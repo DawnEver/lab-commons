@@ -176,7 +176,7 @@ def resolve(machine: Machine, read: Callable[[], bytes | None] | None = None) ->
         return machine
     try:
         held = (read or recorded)()
-    except (OSError, ValueError):
+    except OSError, ValueError:
         held = None
     text = None if held is None else held.decode('utf-8')
     return replace(machine, session=session_for(session.name, text, now=datetime.now(UTC)))

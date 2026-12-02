@@ -46,6 +46,7 @@ from lab_commons.hpc.cluster import (
     files_of,
     gather,
     probe,
+    run_home,
     slurm_log_name,
     submit,
 )
@@ -61,11 +62,13 @@ from lab_commons.hpc.topology import Lane, architecture
 __all__ = [
     'Ensure',
     'Gathered',
+    'Journal',
     'Reach',
     'built_config',
     'cancel_job',
     'gather_job',
     'grant_of',
+    'intent_name',
     'plan_job',
     'retry_job',
     'selected_items',
@@ -74,6 +77,7 @@ __all__ = [
     'shard_counts_of',
     'status_lines',
     'submit_job',
+    'unsettled',
 ]
 
 #: A runner for one grant -- ``ssh`` to its login hosts in a CLI, a fake in a test.
@@ -338,11 +342,16 @@ def _place(
     reach: Reach,
     ensure: Ensure | None,
     stamp: str,
+    token: str = '',
+    journal: Journal | None = None,
 ) -> list[dict[str, Any]]:
     """Span *items* (the batch's ``[offset, ...)``) over *grants*, ensure each tree, submit; their records.
 
     A grant whose tree cannot be made is dropped and the span recomputed without it; when none is left,
     the refusal names each grant's failure, never an empty machine.
+
+    With a *token*, each array's Slurm job name is :func:`intent_name` and *journal* receives the records so far
+    BEFORE each ``sbatch`` (the new one with no job id) and after it (:mod:`lab_commons.hpc.intent`).
     """
     usable, why = list(grants), []
     while True:
@@ -362,27 +371,40 @@ def _place(
         if not failed:
             break
         usable = [g for g in usable if g not in failed]
-    records = []
+    records: list[dict[str, Any]] = []
+    noted = journal or (lambda _records: None)
     for n, placement in enumerate(placements):
         start, stop = placement.items
         tag = f'{stamp}-{n}'
         run = reach(placement.grant)
         charge(run, placement.grant, ask_of(placement.plan))
-        sub = submit(run, placement.plan, config, items[start:stop], stamp=tag)
-        records.append(
-            {
-                'grant': placement.grant.name,
-                'stamp': tag,
-                'account': list(placement.grant.account),
-                'targets': list(placement.grant.targets),
-                'items': [offset + start, offset + stop],
-                'run_dir': sub.run_dir,
-                'job_ids': [sub.job_id],
-                'shards': sub.shards,
-                'plan': asdict(placement.plan),
-            }
-        )
+        record = {
+            'grant': placement.grant.name,
+            'stamp': tag,
+            'account': list(placement.grant.account),
+            'targets': list(placement.grant.targets),
+            'items': [offset + start, offset + stop],
+            'run_dir': f'{run_home(config.job)}/{config.job.name}-{tag}',
+            'job_ids': [],
+            'shards': len(placement.plan.shards),
+            'plan': asdict(placement.plan),
+            'name': intent_name(config.job.name, token, n) if token else '',
+        }
+        records.append(record)
+        noted(records)
+        sub = submit(run, placement.plan, config, items[start:stop], stamp=tag, name=record['name'])
+        record.update(run_dir=sub.run_dir, job_ids=[sub.job_id], shards=sub.shards)
+        noted(records)
     return records
+
+
+#: What receives a submission's placement records before and after each ``sbatch``.
+type Journal = Callable[[list[dict[str, Any]]], None]
+
+
+def intent_name(name: str, token: str, n: int) -> str:
+    """The Slurm job name of placement *n* of the submission *token*: how a lost submission is found again."""
+    return f'{name}.{token}.{n}'
 
 
 def selected_items(items: list[Any], selected: list[int] | None) -> list[Any]:
@@ -405,10 +427,15 @@ def submit_job(
     stamp: str,
     ensure: Ensure | None = None,
     selected: list[int] | None = None,
+    token: str = '',
+    journal: Journal | None = None,
 ) -> dict[str, Any]:
     """Span, ensure, submit *items* (or only the *selected* indices of them) -- the submission record."""
     batch = selected_items(items, selected)
-    placed = _place(config, batch, 0, machine.grants, machine=machine, reach=reach, ensure=ensure, stamp=stamp)
+    placed = _place(
+        config, batch, 0, machine.grants, machine=machine, reach=reach, ensure=ensure, stamp=stamp,
+        token=token, journal=journal,
+    )  # fmt: skip
     return {'stamp': stamp, 'sha': config.job.sha, 'selected': selected, 'placements': placed, 'moved': []}
 
 
@@ -463,8 +490,8 @@ def _counted(placement: dict[str, Any], answer: dict[str, dict[int, str]]) -> di
     cancelled = set(placement.get('cancelled', ()))
     counts: dict[str, int] = {}
     for shard in range(placement['shards']):
-        state = states.get(shard, 'UNKNOWN')
-        if shard in cancelled and (state in ACTIVE or state == 'UNKNOWN'):
+        state = states.get(shard, UNKNOWN)
+        if shard in cancelled and (state in ACTIVE or state == UNKNOWN):
             state = CANCELLED  # scancel'd while accounting lags: never waited on
         counts[state] = counts.get(state, 0) + 1
     return counts
@@ -485,9 +512,27 @@ def status_lines(found: list[tuple[str, dict[str, int] | Unreachable]]) -> list[
     ]
 
 
+#: A shard ``sacct`` does not list yet: a fresh submission has no accounting row for seconds (Slurm job
+#: 8606032 gathered nothing 19 s before it started). Not terminal, nor :data:`ACTIVE`, what retry and cancel act on.
+UNKNOWN = 'UNKNOWN'
+
+
+def unsettled(found: list[tuple[str, dict[str, int] | Unreachable]]) -> list[str]:
+    """Per placement, its shards with no terminal Slurm state yet (:data:`ACTIVE` or :data:`UNKNOWN`), or silence."""
+    lines = []
+    for grant, counts in found:
+        if isinstance(counts, Unreachable):
+            lines.append(f'{grant}: did not answer')
+            continue
+        waiting = {k: v for k, v in sorted(counts.items()) if k in ACTIVE or k == UNKNOWN}
+        if waiting:
+            lines.append(f'{grant}: ' + ', '.join(f'{k}={v}' for k, v in waiting.items()))
+    return lines
+
+
 def settled(found: list[tuple[str, dict[str, int] | Unreachable]]) -> bool:
-    """Every grant answered and none of its shards is still :data:`ACTIVE` (queued or running)."""
-    return all(not isinstance(c, Unreachable) and not ACTIVE.intersection(c) for _g, c in found)
+    """Every grant answered and each of its shards has a terminal Slurm state (none :func:`unsettled`)."""
+    return not unsettled(found)
 
 
 #: What a recorded cancellation reports while ``sacct`` still lists the shard as queued, running or absent.

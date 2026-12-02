@@ -393,11 +393,13 @@ def submit(
     *,
     stamp: str,
     only: Sequence[int] | None = None,
+    name: str = '',
 ) -> Submission:
     """Write the manifest and script into a fresh run directory and submit the array.
 
     *only* resubmits chosen shard indices of an EXISTING run: the manifest and script are reused as
-    written, so a retry runs exactly what the first attempt ran.
+    written, so a retry runs exactly what the first attempt ran. A *name* overrides the script's job name
+    (the submission's intent token, :func:`lab_commons.hpc.jobs.intent_name`).
     """
     run_dir = f'{run_home(config.job)}/{config.job.name}-{stamp}'
     quoted = _sh_path(run_dir)
@@ -414,7 +416,8 @@ def submit(
     if not indices:
         msg = 'no shard to submit'
         raise ValueError(msg)
-    out = run(f'cd {quoted} && sbatch --parsable --array={_array_spec(indices, plan.throttle)} job.sh', None)
+    named = f' --job-name={shlex.quote(name)}' if name else ''
+    out = run(f'cd {quoted} && sbatch --parsable{named} --array={_array_spec(indices, plan.throttle)} job.sh', None)
     job_id = out.strip().split(';')[0]
     if not job_id.isdigit():
         msg = f'sbatch did not return a job id: {out!r}'

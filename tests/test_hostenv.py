@@ -30,6 +30,8 @@ def test_the_context_reads_this_process_when_given_nothing(monkeypatch: pytest.M
     monkeypatch.setenv(HOME_ENV, '/relocated')
     monkeypatch.delenv(XDG_CONFIG_ENV, raising=False)
     monkeypatch.delenv(HEAVY_APPROVED_ENV, raising=False)
+    for unread in ('UV_CACHE_DIR', 'XDG_CACHE_HOME'):
+        monkeypatch.delenv(unread, raising=False)
     for name in ('LOCALAPPDATA', 'USERPROFILE', 'HOME'):
         monkeypatch.setenv(name, f'/{name.lower()}')
     assert hostenv.context() == Host(

@@ -162,7 +162,7 @@ def _linux() -> tuple[Process, ...]:
     rows = proc._process_rows() or {}  # noqa: SLF001 -- the one /proc reader, in its own package
     try:
         uptime = float(Path('/proc/uptime').read_text(encoding='utf-8').split()[0])
-    except (OSError, ValueError, IndexError):
+    except OSError, ValueError, IndexError:
         uptime = None
     ticks = os.sysconf('SC_CLK_TCK')  # Linux only: this reader runs nowhere else
     out = []

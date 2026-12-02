@@ -68,3 +68,12 @@ def test_an_unreachable_host_is_one_line_not_a_traceback(capsys: pytest.CaptureF
 
     assert logread.main(['--at', DEST, 'envs/abc.log'], at=at) == 3
     assert 'unreachable' in capsys.readouterr().err
+
+
+def test_a_log_that_does_not_exist_yet_is_a_named_refusal(capsys: pytest.CaptureFixture[str]) -> None:
+    """A consumer read ``slurm-0.log`` before its task started: a raw RuntimeError traceback, not a refusal."""
+    code, sent = _run(['--at', DEST, 'jobs/abc/slurm-0.log'], answer=logread.MISSING + '\n')
+    assert code == 2
+    assert f'|| {{ echo {logread.MISSING}; exit 0; }}' in sent[0], 'the remote side names a missing path'
+    err = capsys.readouterr().err
+    assert "'jobs/abc/slurm-0.log' does not exist (yet)" in err

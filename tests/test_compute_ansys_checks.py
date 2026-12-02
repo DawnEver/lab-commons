@@ -194,3 +194,25 @@ def test_the_student_suite_dir_is_found_without_the_variable(monkeypatch: pytest
     _plant(tmp_path, 'LS-DYNA Suite R16.1 Student/lsdyna/ls-dyna_smp_d_R14.1.1s_1-gef50e1efb1_winx64_ifort190.exe')
     exe = _plant(tmp_path, STUDENT_SUITE)
     assert ansys_find('lsdyna', platform='win32', environ={'PATH': ''})() == ('install dir', exe)
+
+
+# --- ngspice: its console binary carries no Windows file version, but names its release -----------------------------
+
+
+def test_ngspice_reads_the_release_its_binary_names(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """MEASURED 2026-11-30: ``ngspice_con.exe`` has no file version; its bytes hold ``ngspice-46``. Nothing launched."""
+    monkeypatch.setattr(toolchecks, 'file_version', lambda _p: None)
+    exe = tmp_path / 'ngspice_con.exe'
+    exe.write_bytes(b'MZ\x00\x00 banner ******\x00 ** ngspice-46 : Circuit level simulation program\x00')
+    assert CHECKS['ngspice'].version(exe) == ('binary banner', '46')
+    exe.write_bytes(b'\x7fELF ngspice-45.2 ')
+    assert CHECKS['ngspice'].version(exe) == ('binary banner', '45.2')
+    exe.write_bytes(b'no banner here')
+    assert CHECKS['ngspice'].version(exe) == ('install', 'unread'), 'a binary naming no release is present, unversioned'
+
+
+def test_ngspice_prefers_the_file_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(toolchecks, 'file_version', lambda _p: '46.0.0.0')
+    exe = tmp_path / 'ngspice.exe'
+    exe.write_bytes(b'ngspice-46')
+    assert CHECKS['ngspice'].version(exe) == ('file version', '46.0.0.0')

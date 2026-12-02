@@ -13,6 +13,16 @@ deadline. A row whose launcher is gone (pid absent, or its creation stamp differ
 pid) or whose deadline passed by more than :data:`GRACE_S` is reaped by the next admission, so
 no crash leaves memory booked.
 
+A SLOT WHOSE HOLDER'S TREE LOST ITS ROOT IS RECLAIMED (dev-lab #1222: ``timeout`` killed only a shell, and the
+eight runs it forked waited here ~3.5 h for no one, refusing every other run of that session). Judged by creation
+time, never by pid: a waiter records its LINEAGE (:func:`lab_commons.liveness.lineage`) as it queues and leaves
+the queue, saying so (:class:`~lab_commons.box.demand.Orphaned`), the moment a process that started it is gone or
+its number names another process. A holder past its bound (a claim's deadline plus :data:`GRACE_S`, a ticket's
+give-up) whose own parent is gone or recycled (:func:`lab_commons.liveness.orphaned`) is not only dropped from the
+ledger but STOPPED with its tree (:func:`lab_commons.proc.kill_process_tree`), and reported; one whose parent
+lives is dropped and left to its own wall. A kept or external claim outlives its launcher by design and is never
+judged so.
+
 A WAITER HOLDS NOTHING. It takes a ticket, carrying its demand, that orders it in the queue and counts for
 nothing in the room. A ticket that fits now is admitted past an earlier one that does not, unless holding it
 would delay that earlier ticket's earliest start (:mod:`lab_commons.box.order`, the one ordering rule: backfill
@@ -80,10 +90,12 @@ from pathlib import Path
 from typing import Final
 
 import lab_commons.launch as _door
+from lab_commons import hostenv
 from lab_commons.box._store import BOX_ENV, box_path, untrusted
 from lab_commons.box._store import connect as _connect
 from lab_commons.box._store import immediate as _immediate
 from lab_commons.box._store import read as _read
+from lab_commons.box._store import scope as _scope
 from lab_commons.box.demand import (
     GB,
     NOT_ADMITTED,
@@ -93,6 +105,7 @@ from lab_commons.box.demand import (
     DuplicateKey,
     Holding,
     NotAdmitted,
+    Orphaned,
     Refused,
     checked,
     cores,
@@ -100,6 +113,7 @@ from lab_commons.box.demand import (
     seats,
 )
 from lab_commons.box.devices import KINDS, NAMES, assign, oversized
+from lab_commons.box.disk import TREE
 from lab_commons.box.disk import verdict as disk_verdict
 from lab_commons.box.machine import withheld
 from lab_commons.box.order import blocks
@@ -107,8 +121,9 @@ from lab_commons.box.outside import memory_account
 from lab_commons.box.providers import Read, measured, size
 from lab_commons.box.supply import Reading
 from lab_commons.compute.model import Demand, Resources
-from lab_commons.liveness import creation_stamp, still_the_same_process
+from lab_commons.liveness import Lineage, creation_stamp, gone_from, lineage, orphaned, still_the_same_process
 from lab_commons.log import emit
+from lab_commons.proc import kill_process_tree
 from lab_commons.resources.engine import admits
 from lab_commons.storage import free_floor
 
@@ -204,13 +219,27 @@ def _reap(con: sqlite3.Connection, now: float, dead: frozenset[int] = frozenset(
     con.execute(claims, (now, GRACE_S, now, WALL_CEILING_S, GRACE_S))
     con.execute(tickets, (now, WALL_CEILING_S, GRACE_S))
     probes = dict(con.execute('SELECT id, probe FROM claims WHERE probe IS NOT NULL').fetchall())
+    kept = {row[0] for row in con.execute('SELECT id FROM claims WHERE kept = 1')}
     for table, (listing, delete, grace) in zip(('claims', 'tickets'), _REAPABLE, strict=True):
         for row_id, pid, created, end in con.execute(listing, (grace,)).fetchall():
-            if end >= now and still_the_same_process(pid, created):
+            alive = still_the_same_process(pid, created)
+            if end >= now and alive:
                 continue
             external = table == 'claims' and row_id in probes
             if end < now or not external or row_id in dead:
                 con.execute(delete, (row_id,))
+                if alive and not external and not (table == 'claims' and row_id in kept):
+                    _stop_orphan(table, pid)
+
+
+def _stop_orphan(table: str, pid: int) -> None:
+    """Stop *pid*'s tree when it held a slot past its bound and its parent is gone or recycled; report it."""
+    why = orphaned(pid)
+    if why is None:
+        return
+    stopped = kill_process_tree(pid)
+    emit(f'box: reclaimed a {table[:-1]} of pid {pid} past its bound -- {why}; stopped {len(stopped)} processes',
+         err=True)  # fmt: skip
 
 
 def _alive(probe: Sequence[str]) -> bool:
@@ -411,8 +440,13 @@ def hold(
     key: str,
     fingerprint: str | None = None,
     outside: bool = False,
+    writes: Mapping[str, Path] | None = None,
 ) -> Iterator[Claim]:
     """Hold *demand* on this box for the ``with`` body, ending by *wall_s*; wait for room at most *queue_s* seconds.
+
+    The run keeps the free-space floor on every volume it WRITES: the working directory's, and each path of
+    *writes* (what it is -> where: a package cache it fills); the ledger's volume keeps the state's own need
+    (:mod:`lab_commons.box.disk`).
 
     *capacity* is the box's size (default: :meth:`Capacity.read`), *read* the OS reader the room is measured
     with (default: :meth:`Reading.now`). *key* (the caller's opaque identity of WHAT runs) and *fingerprint*
@@ -436,18 +470,21 @@ def hold(
     whole = size(capacity, seats(counted))
     never = admits(whole.resources, counted, present=whole.present, what=what)
     if (device_never := oversized(demand, capacity.seats, capacity.blind)) is not None:
-        msg = f'{what}: larger than this box, refused at once -- {device_never}'
+        msg = f'{what}: larger than this box, refused at once -- {device_never}{_scope()}'
         raise Refused(msg)
     if not never:
         blind = _unmeasured(capacity, never.lacking)
-        msg = f'{what}: larger than this box, refused at once -- {"; ".join([never.why, *blind])}'
+        msg = f'{what}: larger than this box, refused at once -- {"; ".join([never.why, *blind])}{_scope()}'
         raise Refused(msg)
-    low, near = disk_verdict((box_path(), Path.cwd()), free_floor())
+    low, near = disk_verdict({TREE: Path.cwd(), **(writes or {})}, free_floor(), state=box_path())
     if low is not None:
-        msg = f'{what}: refused at once, a volume it writes is below the free-space floor -- {low}'
+        msg = f'{what}: refused at once, a volume it writes is below the free-space floor -- {low}{_scope()}'
         raise Refused(msg)
     if near is not None:
-        emit(f'box: warning -- {what}: {near}', err=True)
+        emit(f'box: warning -- {what}: {near}{_scope()}', err=True)
+    if hostenv.context().machine_home and not os.environ.get(BOX_ENV):
+        emit(f'box: {what} is decided on a relocated ledger{_scope()}', err=True)
+    roots = lineage(os.getpid())
     with closing(_connect()) as con:
         gives_up = time.time() + queue_s
         pid = os.getpid()
@@ -471,6 +508,7 @@ def hold(
                 tag=(key, fingerprint),
                 gives_up=gives_up,
                 poll_s=poll_s,
+                roots=roots,
             )
         finally:
             with _immediate(con):
@@ -593,9 +631,18 @@ def _wait(
     tag: tuple[str, str | None],
     gives_up: float,
     poll_s: float,
+    roots: Lineage = (),
 ) -> Claim:
     warned = False
     while True:
+        if (lost := gone_from(roots)) is not None:
+            msg = (
+                f'{what}: orphaned -- process {lost}, which started this wait, is gone (or its pid names another '
+                'process now), so nobody awaits this run: it left the queue. Run it again from a live session; a '
+                'bounded shell line that forks runs through python -m lab_commons.launch -- <command>'
+            )
+            emit(f'box: {msg}', err=True)
+            raise Orphaned(msg)
         shares = cores(demand) or mem_bytes(demand) or any(demand[kind] for kind in KINDS)
         reading = read([h.pid for h in _read(con)]) if shares else _NO_SHARE
         dead = _dead_externals(con, time.time())
@@ -612,7 +659,7 @@ def _wait(
             )
         left = gives_up - time.time()
         if left <= 0:
-            msg = f'{what}: {NOT_ADMITTED} -- no room within the queue limit -- {outcome}'
+            msg = f'{what}: {NOT_ADMITTED} -- no room within the queue limit -- {outcome}{_scope()}'
             raise NotAdmitted(msg)
         time.sleep(min(poll_s, left))
 

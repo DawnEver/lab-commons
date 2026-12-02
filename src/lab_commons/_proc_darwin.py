@@ -37,7 +37,7 @@ def _tool(*argv: str) -> str | None:
             check=False,
             timeout=30,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return None
     return done.stdout if done.returncode == 0 else None
 
@@ -81,7 +81,7 @@ def parse_lstart(text: str) -> int | None:
     """One ``ps -o lstart=`` stamp -> epoch seconds, or ``None`` when it does not parse."""
     try:
         return int(time.mktime(time.strptime(' '.join(text.split()), _LSTART)))
-    except (ValueError, OverflowError):
+    except ValueError, OverflowError:
         return None
 
 

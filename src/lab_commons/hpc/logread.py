@@ -24,12 +24,14 @@ from lab_commons.hpc.grants import AccessRefused, check_target
 from lab_commons.hpc.layout import REQUIRE_ROOT, ROOT
 from lab_commons.log import emit
 
-__all__ = ['MAX_LINES', 'OUTSIDE', 'main']
+__all__ = ['MAX_LINES', 'MISSING', 'OUTSIDE', 'main']
 
 #: The most lines one read prints: a log's tail, never a bulk copy.
 MAX_LINES: Final = 400
 #: What the remote side prints for a path that resolves outside the account root.
 OUTSIDE: Final = 'LOG-OUTSIDE-ROOT'
+#: What the remote side prints for a path that does not exist (yet: a task's ``slurm-N.log`` appears when it starts).
+MISSING: Final = 'LOG-DOES-NOT-EXIST'
 _TIMEOUT_S: Final = 60.0
 
 
@@ -55,7 +57,8 @@ def _relative(path: str) -> str:
 def _command(relative: str, lines: int) -> str:
     quoted = shlex.quote(relative)
     return (
-        f'{REQUIRE_ROOT} && r=$(realpath -e -- {ROOT}) && cd "$r" && p=$(realpath -e -- {quoted}) && '
+        f'{REQUIRE_ROOT} && r=$(realpath -e -- {ROOT}) && cd "$r" && '
+        f'{{ p=$(realpath -e -- {quoted} 2>/dev/null) || {{ echo {MISSING}; exit 0; }}; }} && '
         f'case "$p" in "$r"/*) tail -n {lines} -- "$p";; '
         f'*) echo {OUTSIDE};; esac'
     )
@@ -90,8 +93,13 @@ def main(argv: list[str], *, at: Callable[[str, float], Runner] = ssh_runner) ->
     except Unreachable as down:
         emit(f'log: host unreachable -- {down}; nothing was read, try again later', err=True)
         return 3
-    if said.strip() == OUTSIDE:
-        emit(f'log refused: {args.path!r} resolves outside the account root', err=True)
+    refusals = {
+        MISSING: f'{args.path!r} does not exist (yet) on {args.at} -- a task writes its log once Slurm starts it;'
+        ' read again after `status` shows it RUNNING or done',
+        OUTSIDE: f'{args.path!r} resolves outside the account root',
+    }
+    if said.strip() in refusals:
+        emit(f'log refused: {refusals[said.strip()]}', err=True)
         return 2
     emit(said.rstrip('\n'))
     return 0

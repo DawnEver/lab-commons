@@ -10,12 +10,13 @@ import importlib
 import json
 import sys
 import types
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_hpc_prep import _BUILDING, _login_text
-from test_hpc_run import MACHINE, POLICY, SHA, FakeRunCluster
+from test_hpc_run import COST, MACHINE, POLICY, SHA, FakeRunCluster
 
 from lab_commons.hpc import pytest_item
 from lab_commons.hpc.builds import Builds
@@ -23,6 +24,7 @@ from lab_commons.hpc.gather import gather_run
 from lab_commons.hpc.prep import prep_dir
 from lab_commons.hpc.run import submit_run
 from lab_commons.hpc.shell import ENTRY_MODULE, RunSpec, collect_command, parse_entry_items
+from lab_commons.hpc.tree import NotSubmitted
 
 sys.modules.setdefault('lab_ci_pytest_item', pytest_item)  # the shipped name the entry runner imports
 entry_item = importlib.import_module('lab_commons.hpc.entry_item')
@@ -151,7 +153,7 @@ def test_gather_records_each_entry_item_as_a_cell_named_by_its_node(tmp_path: Pa
     submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     record = None
     for _ in range(3):
-        record = gather_run(SHA, PART, MACHINE, lambda _g: fake, policy=POLICY)
+        record = gather_run(SHA, PART, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
         if record is not None:
             break
     assert record is not None
@@ -161,3 +163,32 @@ def test_gather_records_each_entry_item_as_a_cell_named_by_its_node(tmp_path: Pa
     assert words == {'cargo fmt a/Cargo.toml': 'ok', 'cargo test a/Cargo.toml': 'rejected',
                      'cargo clippy a/Cargo.toml': 'error'}  # fmt: skip
     assert record['handed'] == {}, 'an entry part hands nothing on'
+
+
+class _NodelessCluster(_EntryCluster):
+    """Answers the entry collection the way dev-lab's ``cargostep.items`` did before it named each node."""
+
+    def _answer(self, command: str, stdin: str | None) -> str:
+        if f'{ENTRY_MODULE}.py' in command and 'cat >' not in command:
+            return '@@@ item ' + json.dumps({'manifest': 'rust/Cargo.toml', 'command': 'fmt'}) + '\n'
+        return super()._answer(command, stdin)
+
+
+def test_an_item_naming_no_node_ends_the_run_never_stalls_it(tmp_path: Path) -> None:
+    """Measured 2026-12-01: a head pinning a node-less ``items`` raised a ValueError every tick.
+
+    Its run "could not advance" forever and was re-read each tick. It is NOT SUBMITTED: released once, naming the item.
+    """
+    fake = _NodelessCluster(tmp_path)
+    submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
+    with pytest.raises(NotSubmitted, match="names no 'node'") as refused:
+        gather_run(SHA, PART, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
+    assert "'command': 'fmt'" in str(refused.value)
+
+
+def test_an_incremental_only_never_narrows_an_entry_parts_items(tmp_path: Path) -> None:
+    """An entry part's items are no test files: the reached files of an incremental run select none of them."""
+    fake = _EntryCluster(tmp_path)
+    submit_run(replace(_spec(), only=frozenset({'tests/a.py'})), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
+    gather_run(SHA, PART, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
+    assert sorted(n for item in fake.manifests[0]['items'] for n in item['ids']) == sorted(_OUTCOME)

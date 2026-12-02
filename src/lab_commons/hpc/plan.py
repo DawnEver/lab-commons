@@ -51,7 +51,7 @@ from lab_commons.hpc.config import GIB, Cluster, Cost, Limits, Policy
 from lab_commons.hpc.grants import COMMENT_PREFIX, Grant, Paging, Session
 from lab_commons.hpc.region import free_mem_mb, may_place
 from lab_commons.hpc.shards import one_wave
-from lab_commons.hpc.slurm import Snapshot
+from lab_commons.hpc.slurm import Held, Snapshot, stream_of
 from lab_commons.width import fits
 
 #: Slurm reports memory in MiB; :data:`~lab_commons.dimensions.MEMORY` counts bytes.
@@ -439,12 +439,20 @@ def allocate(
 
 
 def spend(
-    snapshots: Sequence[tuple[Grant, Snapshot]], grant: Grant, qos: str, tasks: int
+    snapshots: Sequence[tuple[Grant, Snapshot]], grant: Grant, plan: Plan, tasks: int
 ) -> list[tuple[Grant, Snapshot]]:
-    """*snapshots* with *tasks* more submits queued under *qos* on *grant*: what the next band of a round plans on."""
+    """*snapshots* with *tasks* tasks of *plan* submitted on *grant*: what the next plan on them sees.
 
-    def queued(snapshot: Snapshot) -> Snapshot:
-        held = {**snapshot.quota.queued, qos: snapshot.quota.queued.get(qos, 0) + tasks}
-        return replace(snapshot, quota=replace(snapshot.quota, queued=held))
+    Each task is queued under the plan's QOS AND held -- its CPUs and memory under the plan's session tag, as the
+    next probe's ``squeue`` reports it -- so the next band plans on the headroom this one left (:func:`headroom`).
+    ezztz 2026-12-01: only the submit room was spent, so every band saw the same CPUs free; held reached 168 of 96.
+    """
+    tag = stream_of(plan.comment)
+    debit = Held(tasks, float(tasks * plan.cpus), float(tasks * plan.mem_mb))
 
-    return [(g, queued(s) if g == grant else s) for g, s in snapshots]
+    def submitted(snapshot: Snapshot) -> Snapshot:
+        queued = {**snapshot.quota.queued, plan.qos: snapshot.quota.queued.get(plan.qos, 0) + tasks}
+        usage = {**snapshot.usage, tag: snapshot.usage.get(tag, Held()) + debit}
+        return replace(snapshot, quota=replace(snapshot.quota, queued=queued), usage=usage)
+
+    return [(g, submitted(s) if g == grant else s) for g, s in snapshots]

@@ -65,12 +65,14 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any, Final
 
 from lab_commons.compute.measured import HEAVY_SHARE, Measured, memory_band
+from lab_commons.home import part
 from lab_commons.hpc.budget import ask_of, charge
 from lab_commons.hpc.builds import ItemWall
 from lab_commons.hpc.cluster import Runner, SubmitLimit, Unreachable, probe, scancel, submit_bands
@@ -101,6 +103,7 @@ from lab_commons.hpc.shell import (
     parse_times,
 )
 from lab_commons.hpc.slurm import Snapshot
+from lab_commons.hpc.sshgate import locked
 from lab_commons.hpc.testcells import TestCell
 from lab_commons.hpc.tree import NotSubmitted
 from lab_commons.outcomes import Cell, Reason, Status
@@ -110,12 +113,15 @@ __all__ = [
     'OOM_ROUNDS',
     'RETRIES',
     'NoRoom',
+    'admission',
+    'admission_lock',
     'cancel_run',
     'item_seconds',
     'load_state',
     'plan_first_round',
     'prep_active',
     'save_state',
+    'selected',
     'shares_home',
     'submit_round',
     'submit_run',
@@ -129,6 +135,25 @@ class NoRoom(NotSubmitted):
     A fact about the host, never a result about the sha: it is released RETRYABLE, so the part
     stays open to every host. Waiting is contention, never a learned ask: the part retries at the same size.
     """
+
+
+def admission_lock() -> Path:
+    """The machine-wide lock every probe-to-``sbatch`` window of this machine holds (:func:`admission`)."""
+    return part('state') / 'hpc-admission.lock'
+
+
+@contextmanager
+def admission(
+    runners: Mapping[tuple[str, ...], Runner], grants: Iterable[Grant]
+) -> Iterator[list[tuple[Grant, Snapshot]]]:
+    """*grants* probed, held under :func:`admission_lock` until the block -- the plan and its ``sbatch`` -- ends.
+
+    ezztz 2026-12-01: a tick detached twenty submits (:mod:`dev_lab.dev.forgesubmit`); each probed the same 96 CPU
+    free before any sbatched, and the forge held 168 of 96. Under the lock the next submit's probe reads this
+    one's jobs in ``squeue``, so each submit debits the headroom before the next plans on it.
+    """
+    with locked(admission_lock()):
+        yield [(g, probe(runners[g.account], g.slurm_account, exclude=g.exclude_nodes)) for g in grants]
 
 
 def item_seconds(policy: Policy) -> float:
@@ -265,7 +290,7 @@ def submit_round(
             )
             raise NoRoom(msg)
         local, shards = balance(seconds, plan.shards)
-        snapshots = spend(snapshots, chosen, plan.qos, len(shards))  # the bands of a round share one submit room
+        snapshots = spend(snapshots, chosen, plan, len(shards))  # the next band plans on the room this one left
         plan = _rewalled(plan, shards, [seconds[i] for i in local], policy)
         base, first = len(order), sum(len(p.shards) for p in plans)
         order += [members[i] for i in local]
@@ -355,26 +380,26 @@ def submit_run(
     record, read for its measurements only. Nothing here waits for a job.
     """
     runners = {g.account: connect(g) for g in machine.grants}
-    snapshots = [(g, probe(runners[g.account], g.slurm_account, exclude=g.exclude_nodes)) for g in machine.grants]
     ask = spec.builds.prep  # the prep job's declared ask, never one test's *cost*
-    refuse_unsatisfiable(ask, snapshots)
-    grant, plan = allocate(
-        1,
-        prep_cost(ask),
-        snapshots,
-        session=machine.session,
-        policy=policy,
-        seconds=[ask.seconds],
-        paging=machine.paging,
-        rerun_safe=True,
-    )
-    run = runners[grant.account]
-    try:
-        guard(run, f'run submit {spec.sha[:12]} on {grant.name}', now=time.time())
-    except QuotaRefused as full:
-        raise NoRoom(str(full)) from full  # the ACCOUNT is full: retryable, never a verdict on the sha
-    shipping = time.monotonic()
-    prep_job = submit_prep(spec, run, plan, name=job_name(spec.sha, spec.part))
+    with admission(runners, machine.grants) as snapshots:
+        refuse_unsatisfiable(ask, snapshots)
+        grant, plan = allocate(
+            1,
+            prep_cost(ask),
+            snapshots,
+            session=machine.session,
+            policy=policy,
+            seconds=[ask.seconds],
+            paging=machine.paging,
+            rerun_safe=True,
+        )
+        run = runners[grant.account]
+        try:
+            guard(run, f'run submit {spec.sha[:12]} on {grant.name}', now=time.time())
+        except QuotaRefused as full:
+            raise NoRoom(str(full)) from full  # the ACCOUNT is full: retryable, never a verdict on the sha
+        shipping = time.monotonic()
+        prep_job = submit_prep(spec, run, plan, name=job_name(spec.sha, spec.part))
     state: dict[str, Any] = {
         'sha': spec.sha,
         'repo': spec.repo_url,
@@ -444,6 +469,22 @@ def _prep_refusal(state: Mapping[str, Any], said: Mapping[str, str], where: str)
     )
 
 
+def selected(ids: list[str], errored: list[str], only: Iterable[str] | None) -> tuple[list[str], list[str]]:
+    """The collected *ids* and collection *errored* paths a narrowed run keeps; all of them when *only* is ``None``.
+
+    *only* names node ids (``run submit --only``) or test FILES (a forge's incremental reach), and the run state
+    holds it as a plain list: an id is kept when it or its file is named, an errored path when it is a named file or
+    an id's file. Measured 2026-12-01: ``node in <list of files>`` kept no id, so every incremental run was released
+    "no test was collected" although its collector listed tests. An entry part's items are no files: *only* never
+    reaches them (:func:`plan_first_round`).
+    """
+    if only is None:
+        return ids, errored
+    named = set(only)
+    files = {one.split('::', 1)[0] for one in named}
+    return [n for n in ids if n in named or n.split('::', 1)[0] in named], [p for p in errored if p in files]
+
+
 def plan_first_round(
     state: dict[str, Any],
     runners: dict[tuple[str, ...], Runner],
@@ -479,14 +520,13 @@ def plan_first_round(
     collected = said['collected']
     entry = prep.get('entry', '')
     if entry:  # its own items: each a node with a payload, no pytest errors and no resource markers
-        state['payloads'] = parse_entry_items(collected)
+        try:
+            state['payloads'] = parse_entry_items(collected)
+        except ValueError as malformed:  # the commit's own items callable: a verdict on it, never a stall
+            raise NotSubmitted(str(malformed)) from malformed
         ids, errored = list(state['payloads']), []
     else:
-        ids, errored = parse_ids(collected), parse_collection_errors(collected)
-    only = prep['only']
-    if only is not None:
-        ids = [node for node in ids if node in only]
-        errored = [node for node in errored if any(n.split('::')[0] == node for n in only)]
+        ids, errored = selected(parse_ids(collected), parse_collection_errors(collected), prep['only'])
     if not ids:
         raise NotSubmitted(nothing_collected(run_tree(state['sha']), prep['collect'], collected))
     carrying = {name: set(parse_ids(said.get(f'also-{i}', ''))) for i, name in enumerate(prep['resources'])}
@@ -518,21 +558,17 @@ def plan_first_round(
     def band(ids: list[str]) -> int:
         return memory_band(measured.item_gb(ids, cost, policy))
 
-    same_cluster = [
-        (g, probe(runners[g.account], g.slurm_account, exclude=g.exclude_nodes))
-        for g in machine.grants
-        if shares_home(g, grant)
-    ]
-    ceiling_gb = grantable_gb(same_cluster)
-    heavy = measured.heavy(files, cost, policy, ceiling_gb=ceiling_gb)
-    state['heavy'] = sorted(heavy)  # packed alone, and left out of the peak that prices the part (job_measured)
-    # the bar, so a file that crosses it DURING the run is left out of that peak too (job_measured)
-    state['heavy_bar_gb'] = None if ceiling_gb is None else ceiling_gb * HEAVY_SHARE
-    pending = measured.pack(files, cost, item_seconds(policy), band, alone=heavy)
-    if not pending:  # every id was carried or handed: the record needs no job
-        state['record'] = record_of(state, grant.slurm_account)
-        return
-    submit_round(state, pending, runners=runners, snapshots=same_cluster, machine=machine, cost=cost, policy=policy)
+    with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as same_cluster:
+        ceiling_gb = grantable_gb(same_cluster)
+        heavy = measured.heavy(files, cost, policy, ceiling_gb=ceiling_gb)
+        state['heavy'] = sorted(heavy)  # packed alone, and left out of the peak that prices the part (job_measured)
+        # the bar, so a file that crosses it DURING the run is left out of that peak too (job_measured)
+        state['heavy_bar_gb'] = None if ceiling_gb is None else ceiling_gb * HEAVY_SHARE
+        pending = measured.pack(files, cost, item_seconds(policy), band, alone=heavy)
+        if not pending:  # every id was carried or handed: the record needs no job
+            state['record'] = record_of(state, grant.slurm_account)
+            return
+        submit_round(state, pending, runners=runners, snapshots=same_cluster, machine=machine, cost=cost, policy=policy)
 
 
 def cancel_run(
