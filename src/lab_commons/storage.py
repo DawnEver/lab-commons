@@ -25,7 +25,8 @@ and the FAMILY file declares the remotes every machine shares, once and without 
     secret_keys = ["secret_access_key"]  # the only keys the credentials_file holds and a person is asked
 
     [storage]
-    runs = "results:bucket"              # the remote:path every run's oversize result files go to (optional)
+    objects = "results:bucket"           # the remote:path the family's lock-named objects live under (optional)
+    objects_cap = "20 GiB"               # what that remote may hold in total; an upload crossing it is refused
 
 ``{repo}`` in a root is the repo's name. A bound root is absolute. Layer placement is refused by
 name: ``roots``, ``reach`` and the floor keys belong to one machine, ``remotes`` to the family; a machine file that
@@ -39,9 +40,14 @@ refused by name; so are the retired spellings -- a ``secrets`` directory, a list
 2026-11-19: one declared file per secret, the family's ``credentials_file`` key), a fixed cap key (D54) and the
 unit-suffixed ``free_floor_gb`` (user ruling 2026-11-25: the value carries its unit; refused with its new line).
 A remote's options are handed to the transport (rclone) verbatim; this module names
-no provider and no host. The family's ``runs`` names the store every run's oversize files use (``<remote>:<path>``,
-the remote one the family declares); undeclared, no run has one and an oversize result stays local
-(:class:`lab_commons.compute.store.TooLarge`). Whether THIS machine reaches it is the transport's door to prove.
+no provider and no host. The family's ``objects`` names the ONE store of lock-named objects (``<remote>:<path>``,
+the remote one the family declares) and ``objects_cap`` the size it may hold in total, declared with it and never
+defaulted: :mod:`lab_commons.objects` is its one upload door. Run output is never sent to a remote (it stays local
+under the ``output`` kind): the run store is retired (user ruling 2026-11-30). TRANSITIONAL: a family file that
+still declares only ``runs`` is read as ``objects`` with the cap absent, so every read path works and the upload door
+refuses until ``objects_cap`` is declared; with ``objects`` present ``runs`` is ignored with a note
+(:func:`_transitional_runs`; retire once every box runs this lab-commons and hosts-config declares objects; user
+ruling 2026-12-02). Whether THIS machine reaches the store is the transport's door to prove.
 
 This module never moves data: a binding takes effect for new writes, and moving an existing tree is
 the migrate door's (``dev_lab.dev.storage migrate``) -- once, never an upgrade on read.
@@ -49,6 +55,7 @@ the migrate door's (``dev_lab.dev.storage migrate``) -- once, never an upgrade o
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,7 +114,7 @@ _RETIRED_KEYS: Final = {
     'cache_cap_gb': _CAP_REMEDY,
     'cap_gb': _CAP_REMEDY,
 }
-_FAMILY_KEYS: Final = frozenset({'remotes', 'runs'})
+_FAMILY_KEYS: Final = frozenset({'remotes', 'objects', 'objects_cap', 'runs'})
 
 
 class StorageError(ValueError):
@@ -142,10 +149,13 @@ class Storage:
     free_floor: int = FREE_FLOOR_DEFAULT  # bytes
     free_floor_files: int | None = None
     quota: Quota | None = None
-    #: The family's ``runs``: the ``<remote>:<path>`` every run's oversize files go to; ``None``: undeclared.
-    runs: str | None = None
-    #: The remote :attr:`runs` names, as the family declares it, whether or not this machine reaches it.
-    runs_remote: str | None = None
+    #: The family's ``objects``: the ``<remote>:<path>`` lock-named objects live under; ``None``: undeclared.
+    objects: str | None = None
+    #: The remote :attr:`objects` names, as the family declares it, whether or not this machine reaches it.
+    objects_remote: str | None = None
+    #: The family's ``objects_cap`` in bytes: what the store may hold in total; ``None`` with no store, or with the
+    #: TRANSITIONAL ``runs`` store (:func:`_transitional_runs`), whose uploads are refused until the cap is declared.
+    objects_cap: int | None = None
 
 
 def free_floor(storage: Storage | None = None) -> Floor:
@@ -177,30 +187,69 @@ def declared(machine: Mapping[str, Any] | None = None, family: Mapping[str, Any]
         shared = {key: local[key] for key in _FAMILY_KEYS & set(local)}
         local = {key: value for key, value in local.items() if key not in _FAMILY_KEYS}
     _check_layers(local, shared)
+    shared, capless = _transitional_runs(shared)
     roots = _roots(local.get('roots', {}))
     reach = _reach(local.get('reach', {}), shared.get('remotes', {}))
-    runs = _runs(shared.get('runs'), shared.get('remotes', {}))
+    objects = _objects(shared.get('objects'), shared.get('remotes', {}))
     return Storage(
-        roots, reach, _floor(local), _files(local), _quota(local.get('quota')), runs,
-        runs.partition(':')[0] if runs else None,
+        roots, reach, _floor(local), _files(local), _quota(local.get('quota')), objects,
+        objects.partition(':')[0] if objects else None, None if capless else _objects_cap(shared, objects),
     )  # fmt: skip
 
 
-def _runs(value: object, remotes: Mapping[str, Any]) -> str | None:
-    """The family's ``runs``: ``<remote>:<path>`` on a remote it declares, or ``None`` undeclared."""
+def _transitional_runs(shared: Mapping[str, Any]) -> tuple[Mapping[str, Any], bool]:
+    """TRANSITIONAL: read a family file's retired ``runs`` as ``objects``; ``True`` when its cap is therefore absent.
+
+    Only ``runs``: its value is the object store, its cap absent -- every read path works, the upload door
+    (:meth:`lab_commons.objects.RcloneObjects.put`) refuses until ``objects_cap`` is declared, never uploads
+    uncapped. ``objects`` present too: ``objects`` wins and ``runs`` is ignored with a one-line note.
+    Retire once every box runs this lab-commons and hosts-config declares objects (user ruling 2026-12-02): delete
+    this function, its call, and ``runs`` from :data:`_FAMILY_KEYS`.
+    """
+    if 'runs' not in shared:
+        return shared, False
+    rest = {key: value for key, value in shared.items() if key != 'runs'}
+    if 'objects' in rest:
+        sys.stderr.write(f'note: the family file: [{TABLE}] runs is ignored -- objects is declared; delete runs\n')
+        return rest, False
+    if 'objects_cap' in rest:
+        msg = f'the family file: [{TABLE}] declares objects_cap with runs: rename runs to objects'
+        raise StorageError(msg)
+    return {**rest, 'objects': shared['runs']}, True
+
+
+def _objects(value: object, remotes: Mapping[str, Any]) -> str | None:
+    """The family's ``objects``: ``<remote>:<path>`` on a remote it declares, or ``None`` undeclared."""
     if value is None:
         return None
     remote, colon, path = value.partition(':') if isinstance(value, str) else ('', '', '')
     if not (remote and colon and path.strip('/')):
-        msg = f'the family file: [{TABLE}] runs = {value!r} must be "<remote>:<path>", e.g. "results:bucket"'
+        msg = f'the family file: [{TABLE}] objects = {value!r} must be "<remote>:<path>", e.g. "results:bucket"'
         raise StorageError(msg)
     if remote not in remotes:
         msg = (
-            f'the family file: [{TABLE}] runs names remote {remote!r}, which it declares no '
+            f'the family file: [{TABLE}] objects names remote {remote!r}, which it declares no '
             f'[{TABLE}.remotes.{remote}] for; declared: {sorted(remotes)}'
         )
         raise StorageError(msg)
     return value
+
+
+def _objects_cap(shared: Mapping[str, Any], objects: str | None) -> int | None:
+    """The family's ``objects_cap`` in bytes: declared exactly when ``objects`` is, a positive size, no default."""
+    if (objects is None) != ('objects_cap' not in shared):
+        have, lack = ('objects', 'objects_cap') if objects else ('objects_cap', 'objects')
+        msg = (
+            f'the family file: [{TABLE}] declares {have} without {lack}: the object store and the size it may hold '
+            'are declared together (objects = "<remote>:<path>", objects_cap = "<n> GiB"); no cap is assumed'
+        )
+        raise StorageError(msg)
+    if objects is None:
+        return None
+    try:
+        return int(parse(f'the family file: [{TABLE}] objects_cap', shared['objects_cap'], 'size', positive=True))
+    except QuantityRefused as bad:
+        raise StorageError(str(bad)) from bad
 
 
 def _files(local: Mapping[str, Any]) -> int | None:

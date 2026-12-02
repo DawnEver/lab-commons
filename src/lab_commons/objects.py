@@ -1,21 +1,32 @@
-"""OBJECTS -- the family's content-addressed object store on an rclone remote (:class:`RcloneObjects`).
+"""OBJECTS -- the family's ONE store of lock-named objects on an rclone remote (:class:`RcloneObjects`).
 
-ONE client for every repo that keeps bytes by sha256 on a remote (the run store's oversize results, a case's locked
-inputs and vendor results): an object lives once under ``<remote>/<prefix>/<sha[:2]>/<sha>``, written
-``--immutable``. Every byte is re-hashed where it arrives, both ways:
+WHAT IT HOLDS (user rulings 2026-11-30, D386 U1). Only an object a committed lock file names by sha256
+(:data:`LOCK_PATHS`: ``references.lock`` at any depth, ``tests/baselines.lock``, ``migration/baselines.lock``), in
+ONE namespace, ``sha256/<hex>`` (:data:`OBJECTS_PREFIX`); what an object IS lives only in the lock row naming it.
+An upload declares its class, and the classes are stored in this order (:data:`STORE_ORDER`):
 
-* :meth:`RcloneObjects.put` uploads, then re-hashes what the remote holds; other bytes are removed and refused
-  (:class:`UploadUnverified`), so a bad object is never there to be found.
-* :meth:`RcloneObjects.fetch` takes the sha256 a lock names and refuses one the lock does not name
-  (:class:`NotLocked`) before the remote is asked; :meth:`RcloneObjects.get` takes a
-  :class:`~lab_commons.compute.store.Ref`. A mismatch on arrival is the store's own
-  :class:`~lab_commons.compute.store.ArrivalMismatch`, and no file is left at or beside the destination.
-* :meth:`RcloneObjects.verify` re-hashes a stored object in place of trusting it.
+1. :data:`REFERENCE` -- a case's slimmed vendor reference files and their conversion into the family's format;
+2. :data:`RAW_INPUT` -- then, while space remains, a NON-regenerable raw input (an image, a DXF, a scan);
+3. :data:`REGENERABLE` -- never stored: refused by name. Run output, logs, meshes and caches stay local.
 
-WHICH store is the family's fact (``[storage] runs``, :mod:`lab_commons.storage`): :func:`declared_objects`
-derives it, with the machine's pinned rclone (:func:`rclone_exe`, under :func:`lab_commons.home.pinned_bin`) and the
-config dev-lab renders (:data:`RCLONE_CONFIG`) -- so a product needs no dev-lab import. Either absent is refused by
-name with its door (:class:`RcloneAbsent`, :class:`ConfigUnrendered`); ``PATH`` is never guessed.
+ONE UPLOAD DOOR, :meth:`RcloneObjects.put` (:meth:`RcloneObjects.put_ordered` for several, in class order). It
+refuses by name, before the remote is written:
+
+* :class:`OutOfScope` (:data:`SCOPE`) -- a class that is not stored, or a sha256 no lock names (:func:`lock_named`
+  reads the locks of a checkout): an object goes up only together with the lock row that names it.
+* :class:`OverCapacity` (:data:`CAPACITY`) -- the store's MEASURED total (:meth:`RcloneObjects.measured`, every
+  key and tier of the declared path) plus the file would cross the family's ``[storage] objects_cap``; the message
+  states measured, asked and cap. The cap is the family's fact (:mod:`lab_commons.storage`), never a number here.
+
+Every byte is re-hashed where it arrives, both ways: an upload is read back and other bytes are removed and refused
+(:class:`UploadUnverified`); :meth:`RcloneObjects.fetch` takes the sha256 a lock names, refuses one it does not
+(:class:`NotLocked`) before the remote is asked, and a mismatch on arrival is
+:class:`~lab_commons.compute.store.ArrivalMismatch` with no file left at or beside the destination.
+
+WHICH store is the family's fact (``[storage] objects``): :func:`declared_objects` derives it, with the machine's
+pinned rclone (:func:`rclone_exe`, under :func:`lab_commons.home.pinned_bin`) and the config dev-lab renders
+(:data:`RCLONE_CONFIG`) -- so a product needs no dev-lab import. Either absent is refused by name with its door
+(:class:`RcloneAbsent`, :class:`ConfigUnrendered`); ``PATH`` is never guessed.
 
 A PACK (v1 ruling D125 F7) carries objects to a place with no store: :func:`pack` zips named files with a
 ``manifest.toml`` (:data:`MANIFEST`) naming each member's relative path, sha256 and size, each distinct content
@@ -41,27 +52,37 @@ from typing import Any, Final
 from lab_commons import home as _home
 from lab_commons import launch as _door
 from lab_commons import storage as _storage
-from lab_commons.compute.store import ArrivalMismatch, Ref
+from lab_commons.compute.store import ArrivalMismatch
 from lab_commons.temp import TEMP_PREFIX
 
 __all__ = [
+    'CAPACITY',
+    'LOCK_PATHS',
     'MANIFEST',
     'OBJECTS_PREFIX',
     'PACK_FORMAT',
     'PACK_OBJECTS',
-    'RCLONE',
+    'RAW_INPUT',
     'RCLONE_CONFIG',
+    'REFERENCE',
+    'REGENERABLE',
+    'SCOPE',
     'SCRATCH_PREFIX',
+    'STORE_ORDER',
     'ConfigUnrendered',
     'Member',
     'NotLocked',
     'ObjectRefused',
+    'OutOfScope',
+    'OverCapacity',
     'PackRefused',
     'RcloneAbsent',
     'RcloneObjects',
+    'Stored',
     'UploadUnverified',
     'declared_objects',
     'file_sha256',
+    'lock_named',
     'pack',
     'rclone_exe',
     'read_manifest',
@@ -74,23 +95,37 @@ MANIFEST: Final = 'manifest.toml'
 PACK_FORMAT: Final = 1
 #: The zip directory a pack's content-addressed objects live under.
 PACK_OBJECTS: Final = 'objects'
-#: The durable key prefix every run's objects live under on the declared store.
-OBJECTS_PREFIX: Final = 'results'
+#: The ONE namespace of the store: an object lives at ``sha256/<hex>`` and nowhere else.
+OBJECTS_PREFIX: Final = 'sha256'
 #: The first key segment a remote may age out (a lifecycle rule deletes it): never a durable object's place.
 SCRATCH_PREFIX: Final = 'scratch'
-#: The backend name a :class:`~lab_commons.compute.store.Ref` of this store carries.
-RCLONE: Final = 'rclone'
 #: Where dev-lab's ``storage render`` writes this machine's rclone remotes (owner-only, outside every repo).
 RCLONE_CONFIG: Final = Path('~/.config/lab-commons/rclone.conf')
+#: The lock files that name objects by sha256, as git pathspecs of a checkout (the first at any depth).
+LOCK_PATHS: Final = (':(glob)**/references.lock', 'tests/baselines.lock', 'migration/baselines.lock')
+#: A case's slimmed vendor reference files and their conversion into the family's format: stored first.
+REFERENCE: Final = 'reference'
+#: A non-regenerable raw input (an image, a DXF, a scan): stored after the references, while space remains.
+RAW_INPUT: Final = 'raw-input'
+#: Anything a program can produce again (run output, a log, a mesh, a cache): never stored.
+REGENERABLE: Final = 'regenerable'
+#: The classes the store holds, in the order they are stored (D386 U1); every other class is refused.
+STORE_ORDER: Final = (REFERENCE, RAW_INPUT)
+#: The refusal of an object the store does not hold: a class never stored, or a sha256 no lock names.
+SCOPE: Final = 'ORACLE-SCOPE'
+#: The refusal of an upload that would take the store's measured total over the family's cap.
+CAPACITY: Final = 'ORACLE-CAPACITY'
 
 _SHA256: Final = re.compile(r'[0-9a-f]{64}')
-_FORBIDDEN: Final = frozenset('"*:<>?\\|')
+_NAMED: Final = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
 _BLOCK: Final = 1 << 20
+_GIB: Final = 1 << 30
 _RCLONE_TIMEOUT_S: Final = 3600
+_GIT: Final = 'git'
 
 
 class ObjectRefused(ValueError):
-    """An object operation refused: a malformed sha256 or prefix, no rclone named, or the remote's own refusal."""
+    """An object operation refused: a malformed sha256, no rclone named, or the remote's own refusal."""
 
 
 class PackRefused(ObjectRefused):
@@ -99,6 +134,14 @@ class PackRefused(ObjectRefused):
 
 class NotLocked(ObjectRefused):
     """A fetch of a sha256 the caller's lock does not name: only lock-named objects are read."""
+
+
+class OutOfScope(ObjectRefused):
+    """An upload the store does not hold (:data:`SCOPE`): a class never stored, or a sha256 no lock names."""
+
+
+class OverCapacity(ObjectRefused):
+    """An upload that would cross the family's cap (:data:`CAPACITY`); it names measured, asked and cap."""
 
 
 class UploadUnverified(ObjectRefused):
@@ -134,43 +177,62 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _check_prefix(prefix: str) -> None:
-    problems = []
-    if prefix.split('/', 1)[0] == SCRATCH_PREFIX:
-        problems.append(f'under {SCRATCH_PREFIX}/, which a bucket ages out -- a durable object never lives there')
-    if not prefix.isascii():
-        problems.append('non-ASCII')
-    for part in prefix.split('/'):
-        if not part:
-            problems.append('an empty segment')
-        elif _FORBIDDEN & set(part) or not part.isprintable():
-            problems.append(f'{part!r} holds a character among {"".join(sorted(_FORBIDDEN))}')
-    if problems:
-        msg = f'object prefix {prefix!r} refused: {"; ".join(problems)}'
+def lock_named(tree: Path) -> frozenset[str]:
+    """Every sha256 a lock file of the checkout *tree* names (:data:`LOCK_PATHS`, tracked or new, never ignored).
+
+    Raises:
+        ObjectRefused: *tree* is not a git checkout, so which files are its locks cannot be read.
+
+    """
+    listed = _door.run(
+        [_GIT, '-C', str(tree), 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', *LOCK_PATHS],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', check=False,
+    )  # fmt: skip
+    if listed.returncode != 0:
+        msg = f'{tree} is not a git checkout whose lock files can be listed: {listed.stderr.strip()[-200:]}'
         raise ObjectRefused(msg)
+    named: set[str] = set()
+    for path in filter(None, listed.stdout.split('\0')):
+        if (lock := tree / path).is_file():
+            named.update(_NAMED.findall(lock.read_text(encoding='utf-8')))
+    return frozenset(named)
+
+
+def _size(count: int) -> str:
+    return f'{count} bytes ({count / _GIB:.2f} GiB)'
+
+
+@dataclass(frozen=True)
+class Stored:
+    """One object the store holds: its *sha256*, its size in *bytes* and its *key* (``sha256/<hex>``)."""
+
+    sha256: str
+    bytes: int
+    key: str
 
 
 @dataclass(frozen=True)
 class RcloneObjects:
-    """A :class:`~lab_commons.compute.store.LargeObjects` on an rclone remote, content-addressed and re-hashed.
+    """The store of lock-named objects on an rclone remote, content-addressed, capped and re-hashed.
 
-    *rclone* is the argv of the pinned rclone plus its ``--config=`` (:func:`declared_objects` builds it); *prefix*
-    is durable: a first segment ``scratch`` is refused.
+    *remote* is the family's ``<remote>:<path>``; *rclone* the argv of the pinned rclone plus its ``--config=``
+    (:func:`declared_objects` builds both); *cap* the bytes *remote* may hold in total (``[storage] objects_cap``).
     """
 
     remote: str
-    prefix: str
     rclone: Sequence[str]
-    backend: str = RCLONE
+    cap: int | None
 
     def __post_init__(self) -> None:
-        """Refuse a prefix a remote cannot hold or a bucket ages out, and an unnamed rclone."""
-        _check_prefix(self.prefix)
+        """Refuse an unnamed rclone and a cap that is not a positive size."""
         if not self.rclone:
             msg = (
                 'no rclone named: pass the pinned rclone argv (dev-lab resolves it, '
                 '`python -m dev_lab.dev.storage check <remote>` proves it) -- never a PATH guess'
             )
+            raise ObjectRefused(msg)
+        if self.cap is not None and self.cap <= 0:
+            msg = f'cap = {self.cap!r} is not a positive size in bytes: it is [storage] objects_cap of the family file'
             raise ObjectRefused(msg)
 
     def at(self, key: str) -> str:
@@ -178,11 +240,11 @@ class RcloneObjects:
         return f'{self.remote}{key}' if self.remote.endswith(':') else f'{self.remote.rstrip("/")}/{key}'
 
     def key(self, sha256: str) -> str:
-        """``<prefix>/<sha[:2]>/<sha>``: where the object of *sha256* lives; a malformed sha256 is refused."""
+        """``sha256/<hex>``: where the object of *sha256* lives; a malformed sha256 is refused."""
         if _SHA256.fullmatch(sha256) is None:
             msg = f'{sha256!r} is not a sha256 (64 lowercase hex digits)'
             raise ObjectRefused(msg)
-        return f'{self.prefix}/{sha256[:2]}/{sha256}'
+        return f'{OBJECTS_PREFIX}/{sha256}'
 
     def _run(self, *args: str, ok: Sequence[int] = (0,)) -> subprocess.CompletedProcess[str]:
         done = _door.run(
@@ -210,42 +272,93 @@ class RcloneObjects:
             self._run('copyto', self.at(key), str(partial))
             got = file_sha256(partial)
             if got != sha256:
-                msg = f'{self.backend}:{key}: arrived hashing {got[:16]}, the sha256 asked is {sha256[:16]}; discarded'
+                msg = f'{key}: arrived hashing {got[:16]}, the sha256 asked is {sha256[:16]}; discarded'
                 raise ArrivalMismatch(msg)
             partial.replace(dest)
         finally:
             partial.unlink(missing_ok=True)
         return dest
 
-    def put(self, path: Path) -> Ref:
-        """Upload *path* unless an object of its sha256 and size is there, then re-hash what landed; its Ref.
+    def measured(self) -> int:
+        """The bytes *remote* holds NOW, every key under it counted (whatever its prefix or storage tier)."""
+        done = self._run('size', '--json', self.remote, ok=(0, 3))  # 3: nothing was ever written there
+        return int(json.loads(done.stdout)['bytes']) if done.returncode == 0 else 0
+
+    def put(self, path: Path, *, lock: Collection[str], kind: str) -> Stored:
+        """Upload the file *path* of class *kind* that *lock* names, unless it is there; re-hash what landed.
+
+        *lock* is the sha256s the caller's lock files name (:func:`lock_named`), read AFTER the row naming *path* is
+        written: an object goes up only together with its lock row.
 
         Raises:
+            OutOfScope: *kind* is not a stored class (:data:`STORE_ORDER`), or *lock* does not name the file.
+            OverCapacity: the measured total plus the file would cross :attr:`cap`; nothing is uploaded.
             UploadUnverified: the stored bytes do not hash to *path*'s sha256; the object is removed first.
 
         """
+        if kind not in STORE_ORDER:
+            why = (
+                'what a program can produce again is never stored: it stays local and is regenerated'
+                if kind == REGENERABLE
+                else 'that is not a class of object'
+            )
+            msg = (
+                f'{SCOPE}: {path.name} is declared {kind!r} -- {why}. Stored, in this order: {REFERENCE!r} (a '
+                "case's slimmed vendor reference files and their conversion into the family's format), then "
+                f'{RAW_INPUT!r} (a non-regenerable raw input: an image, a DXF, a scan)'
+            )
+            raise OutOfScope(msg)
         sha256 = file_sha256(path)
-        ref = Ref(self.backend, self.key(sha256), path.stat().st_size, sha256)
-        there = self._listed(ref.ref)
-        if there is not None and int(there['Size']) == ref.bytes:
-            return ref
-        self._run('copyto', '--immutable', str(path), self.at(ref.ref))
+        stored = Stored(sha256, path.stat().st_size, self.key(sha256))
+        if sha256 not in lock:
+            msg = (
+                f'{SCOPE}: {path.name} ({sha256[:16]}) is named by no lock ({len(lock)} lock-named object(s)): an '
+                'object is uploaded only together with the lock row that names it -- write its row to '
+                'references.lock, tests/baselines.lock or migration/baselines.lock first '
+                '(`python -m dev_lab.dev.baselines put` writes the row and uploads in one step)'
+            )
+            raise OutOfScope(msg)
+        there = self._listed(stored.key)
+        if there is not None and int(there['Size']) == stored.bytes:
+            return stored
+        if self.cap is None:  # TRANSITIONAL: the retired `runs` store (lab_commons.storage._transitional_runs)
+            msg = (
+                f'{CAPACITY}: {path.name} -- {self.remote} declares no cap: the family file names it by the retired '
+                '[storage] runs; declare objects = "<remote>:<path>" with objects_cap = "<n> GiB" there. Nothing was '
+                'uploaded -- an uncapped store is never written'
+            )
+            raise OverCapacity(msg)
+        measured = self.measured()
+        if measured + stored.bytes > self.cap:
+            msg = (
+                f'{CAPACITY}: {path.name} asks {_size(stored.bytes)}; {self.remote} measures {_size(measured)} '
+                f'and its cap is {_size(self.cap)} ([storage] objects_cap in the family file), so it would hold '
+                f'{_size(measured + stored.bytes)}. Nothing was uploaded -- `python -m dev_lab.dev.oraclegc report` '
+                'lists what no lock names; a larger cap is the user`s ruling, never a retry'
+            )
+            raise OverCapacity(msg)
+        self._run('copyto', '--immutable', str(path), self.at(stored.key))
         try:
-            self.verify(ref)
+            self.verify(sha256)
         except ArrivalMismatch as cause:
-            self._run('deletefile', self.at(ref.ref))
-            msg = f'{self.backend}:{ref.ref}: the upload of {path.name} re-hashed otherwise ({cause}); removed'
+            self._run('deletefile', self.at(stored.key))
+            msg = f'{stored.key}: the upload of {path.name} re-hashed otherwise ({cause}); removed'
             raise UploadUnverified(msg) from cause
-        return ref
+        return stored
 
-    def verify(self, ref: Ref) -> None:
-        """Re-hash the stored bytes of *ref*; other bytes raise :class:`ArrivalMismatch`."""
+    def put_ordered(self, files: Sequence[tuple[Path, str]], *, lock: Collection[str]) -> list[Stored]:
+        """:meth:`put` each ``(path, kind)`` in the store order -- every reference before any raw input.
+
+        A raw input therefore takes only the space the references left; the first refusal stops the rest.
+        """
+        rank = {kind: at for at, kind in enumerate(STORE_ORDER)}
+        ordered = sorted(files, key=lambda one: rank.get(one[1], len(rank)))
+        return [self.put(path, lock=lock, kind=kind) for path, kind in ordered]
+
+    def verify(self, sha256: str) -> None:
+        """Re-hash the stored bytes of *sha256*; other bytes raise :class:`ArrivalMismatch`."""
         with tempfile.TemporaryDirectory(prefix=f'{TEMP_PREFIX}objects-') as scratch:
-            self._arrived(ref.ref, ref.sha256, Path(scratch) / 'object')
-
-    def get(self, ref: Ref, dest: Path) -> Path:
-        """Download *ref*'s bytes to the file *dest*, re-hashed: a mismatch leaves no file and is a miss."""
-        return self._arrived(ref.ref, ref.sha256, dest)
+            self._arrived(self.key(sha256), sha256, Path(scratch) / 'object')
 
     def fetch(self, sha256: str, dest: Path, *, lock: Collection[str]) -> Path:
         """Download the object a lock names by *sha256* to the file *dest*, re-hashed.
@@ -265,7 +378,7 @@ class RcloneObjects:
 def declared_objects(
     declared: _storage.Storage | None = None, *, rclone: Sequence[str] | None = None, config: Path | None = None
 ) -> RcloneObjects | None:
-    """The family's run store (``[storage] runs``); ``None`` when undeclared, with nothing resolved.
+    """The family's object store (``[storage] objects`` and its cap); ``None`` when undeclared, nothing resolved.
 
     A product passes nothing: the pinned :func:`rclone_exe` and the rendered :data:`RCLONE_CONFIG` are resolved
     here. dev-lab's reach door passes the *rclone* it names and the *config* it just rendered (its ``--to``).
@@ -277,7 +390,7 @@ def declared_objects(
 
     """
     declared = _storage.declared() if declared is None else declared
-    if declared.runs is None:
+    if declared.objects is None:
         return None
     argv = (str(rclone_exe()),) if rclone is None else tuple(rclone)
     if config is None:
@@ -285,10 +398,10 @@ def declared_objects(
         if not config.is_file():
             msg = (
                 f'no rendered rclone config at {config}: `python -m dev_lab.dev.storage render` '
-                f'(then `python -m dev_lab.dev.storage check {declared.runs_remote}`)'
+                f'(then `python -m dev_lab.dev.storage check {declared.objects_remote}`)'
             )
             raise ConfigUnrendered(msg)
-    return RcloneObjects(declared.runs, OBJECTS_PREFIX, (*argv, f'--config={config.expanduser()}'))
+    return RcloneObjects(declared.objects, (*argv, f'--config={config.expanduser()}'), declared.objects_cap)
 
 
 # --- PACK AND UNPACK (v1 ruling D125 F7) -------------------------------------------------------------------------

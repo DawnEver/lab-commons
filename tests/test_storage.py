@@ -226,25 +226,63 @@ def test_only_a_declared_secret_is_asked(remote: dict[str, object], why: str) ->
 _RUNS_REMOTE = {'type': 's3', 'secret_keys': ['secret_access_key'], 'reach': {'credentials_file': '~/k'}}
 
 
-def test_the_family_names_the_store_every_run_uses() -> None:
-    held = declared({}, {'storage': {'remotes': {'results': _RUNS_REMOTE}, 'runs': 'results:bucket'}})
-    assert (held.runs, held.runs_remote) == ('results:bucket', 'results')
+def _objects_family(**keys: object) -> dict[str, object]:
+    return {'storage': {'remotes': {'results': _RUNS_REMOTE}, **keys}}
 
 
-def test_no_runs_declared_is_no_run_store() -> None:
-    """PLANTED CONTROL: undeclared reads None, never a guessed remote."""
-    held = declared({}, {'storage': {'remotes': {'results': _RUNS_REMOTE}}})
-    assert (held.runs, held.runs_remote) == (None, None)
+def test_the_family_names_the_one_object_store_and_its_cap() -> None:
+    held = declared({}, _objects_family(objects='results:bucket', objects_cap='20 GiB'))
+    assert (held.objects, held.objects_remote, held.objects_cap) == ('results:bucket', 'results', 20 * 1024**3)
+
+
+def test_no_objects_declared_is_no_object_store() -> None:
+    """PLANTED CONTROL: undeclared reads None, never a guessed remote or a default cap."""
+    held = declared({}, _objects_family())
+    assert (held.objects, held.objects_remote, held.objects_cap) == (None, None, None)
 
 
 @pytest.mark.parametrize('bad', ['results', 'results:', ':bucket', 7])
-def test_a_runs_value_not_remote_colon_path_is_refused(bad: object) -> None:
-    with pytest.raises(StorageError, match=r'runs = .* must be "<remote>:<path>"'):
-        declared({}, {'storage': {'remotes': {'results': _RUNS_REMOTE}, 'runs': bad}})
+def test_an_objects_value_not_remote_colon_path_is_refused(bad: object) -> None:
+    with pytest.raises(StorageError, match=r'objects = .* must be "<remote>:<path>"'):
+        declared({}, _objects_family(objects=bad, objects_cap='20 GiB'))
 
 
-def test_runs_on_an_undeclared_remote_or_in_a_machine_file_is_refused() -> None:
-    with pytest.raises(StorageError, match=r"runs names remote 'other'"):
-        declared({}, {'storage': {'remotes': {'results': _RUNS_REMOTE}, 'runs': 'other:bucket'}})
-    with pytest.raises(StorageError, match='runs is a family fact'):
-        declared({'storage': {'runs': 'results:bucket'}}, {'storage': {'remotes': {'results': _RUNS_REMOTE}}})
+@pytest.mark.parametrize(
+    ('keys', 'why'),
+    [
+        ({'objects': 'results:bucket'}, 'declares objects without objects_cap'),
+        ({'objects_cap': '20 GiB'}, 'declares objects_cap without objects'),
+        ({'objects': 'results:bucket', 'objects_cap': 20}, 'objects_cap'),
+        ({'objects': 'results:bucket', 'objects_cap': '0 GiB'}, 'objects_cap'),
+    ],
+)
+def test_the_cap_is_declared_with_the_store_and_never_assumed(keys: dict[str, object], why: str) -> None:
+    """The cap is a family fact with its unit: no store without one, no bare number, no default."""
+    with pytest.raises(StorageError, match=why):
+        declared({}, _objects_family(**keys))
+
+
+def test_transitional_runs_alone_is_the_object_store_with_its_cap_absent() -> None:
+    """TRANSITIONAL (user ruling 2026-12-02): an old family file (runs only) parses; the cap is absent, not assumed."""
+    held = declared({}, _objects_family(runs='results:bucket'))
+    assert (held.objects, held.objects_remote, held.objects_cap) == ('results:bucket', 'results', None)
+
+
+def test_transitional_runs_beside_objects_is_ignored_with_a_note(capsys: pytest.CaptureFixture[str]) -> None:
+    held = declared({}, _objects_family(objects='results:new', objects_cap='20 GiB', runs='results:old'))
+    assert (held.objects, held.objects_cap) == ('results:new', 20 * 1024**3)
+    assert 'runs is ignored' in capsys.readouterr().err
+
+
+def test_transitional_runs_with_a_cap_names_the_rename() -> None:
+    with pytest.raises(StorageError, match='rename runs to objects'):
+        declared({}, _objects_family(runs='results:bucket', objects_cap='20 GiB'))
+
+
+def test_objects_on_an_undeclared_remote_or_in_a_machine_file_is_refused() -> None:
+    with pytest.raises(StorageError, match=r"objects names remote 'other'"):
+        declared({}, _objects_family(objects='other:bucket', objects_cap='20 GiB'))
+    with pytest.raises(StorageError, match='objects is a family fact'):
+        declared({'storage': {'objects': 'results:bucket'}}, _objects_family())
+    with pytest.raises(StorageError, match='objects_cap is a family fact'):
+        declared({'storage': {'objects_cap': '20 GiB'}}, _objects_family())
