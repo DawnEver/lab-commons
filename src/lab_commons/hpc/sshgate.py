@@ -37,7 +37,7 @@ from lab_commons.config import machine
 from lab_commons.home import part
 from lab_commons.quantity import Renamed, parse, refuse_renamed
 
-__all__ = ['LIMITS', 'PERSIST', 'Gate', 'HostBusy', 'Limits', 'RateLimited', 'limits_of']
+__all__ = ['LIMITS', 'PERSIST', 'Gate', 'HostBusy', 'Limits', 'RateLimited', 'limits_of', 'locked']
 
 #: How long an idle shared master stays up after its last command.
 PERSIST: Final = '10m'
@@ -131,7 +131,7 @@ def _unlock(handle: BinaryIO) -> None:
 
 
 @contextlib.contextmanager
-def _locked(path: Path, wait: float | None = None) -> Iterator[None]:
+def locked(path: Path, wait: float | None = None) -> Iterator[None]:
     """An exclusive machine-wide lock on *path*, waited for at most *wait* seconds (``None``: until free).
 
     Raises:
@@ -183,7 +183,7 @@ class Gate:
     def _admit(self) -> None:
         limits = self.limits or limits_of()
         state = self.root / f'{self.key}.json'
-        with _locked(self.root / f'{self.key}.rate.lock'):
+        with locked(self.root / f'{self.key}.rate.lock'):
             now = self.clock()
             stamps = json.loads(state.read_text(encoding='utf-8')) if state.is_file() else []
             stamps = [s for s in stamps if now - s < limits.window_s]
@@ -222,7 +222,7 @@ class Gate:
         limits = self.limits or limits_of()
         holder = self.root / f'{self.key}.held.json'
         try:
-            with _locked(self.root / f'{self.key}.lock', limits.lock_wait_s):
+            with locked(self.root / f'{self.key}.lock', limits.lock_wait_s):
                 holder.write_text(json.dumps({'since': self.clock(), 'bound': bound}), encoding='utf-8')
                 yield
         except _Waited:
