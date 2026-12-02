@@ -4,8 +4,9 @@ A research session may be told which accounts a kind of work uses (CPU work on o
 The machine's reachable grants are one pool to the planner; a job file narrows it for that job alone, so a per-kind
 rule needs no hand-filtered copy of the machine file.
 
-A name is the grant's ``user`` or its account file's ``<cluster>-<user>``. :func:`restricted` keeps the reachable
-grants a name matches. A name matching no declared grant, or only grants this machine does not reach, is refused
+A name is the grant's ``user`` or its account file's ``<cluster>-<user>``; either may add ``/<slurm account>`` to pick
+one of a user's accounts (a user holding a costed and a free account). :func:`restricted` keeps the reachable grants a
+name matches. A name matching no declared grant, or only grants this machine does not reach, is refused
 by name -- never silently dropped -- and an empty ``grants`` keeps the whole pool.
 """
 
@@ -20,7 +21,8 @@ __all__ = ['restricted']
 
 
 def _names(grant: Grant) -> frozenset[str]:
-    return frozenset({grant.user, f'{grant.cluster_name}-{grant.user}'} if grant.cluster_name else {grant.user})
+    users = {grant.user, f'{grant.cluster_name}-{grant.user}'} if grant.cluster_name else {grant.user}
+    return frozenset(users | {f'{user}/{grant.slurm_account}' for user in users})
 
 
 def restricted(machine: Machine, names: Sequence[str]) -> Machine:
@@ -37,7 +39,7 @@ def restricted(machine: Machine, names: Sequence[str]) -> Machine:
         name for name in names if name not in unknown and not any(name in _names(one) for one in machine.grants)
     ]
     if unknown or unreached:
-        reachable = sorted({one.user for one in machine.grants})
+        reachable = sorted({f'{one.user}/{one.slurm_account}' for one in machine.grants})
         parts = [
             f'{unknown} name no declared grant' if unknown else '',
             f'{unreached} are not reached here' if unreached else '',
