@@ -6,6 +6,7 @@ test array follows on a later advance. These tests read what the LOGIN runner wa
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from test_hpc_run import MACHINE, POLICY, SHA, FakeRunCluster, _gather
 from lab_commons.hpc import run as run_module
 from lab_commons.hpc.builds import Builds, PrepAsk, read_builds
 from lab_commons.hpc.declared import InvalidDeclaration
+from lab_commons.hpc.grants import Machine
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.plan import Plan
 from lab_commons.hpc.prep import (
@@ -218,7 +220,9 @@ class _Login:
         return self.probe(command, stdin)
 
 
-def _env_prep(login: _Login, key: str = 'k' * 40, *, kit: str = 'kit1', retry: bool = False) -> str:
+def _env_prep(
+    login: _Login, key: str = 'k' * 40, *, kit: str = 'kit1', retry: bool = False, machine: Machine = MACHINE
+) -> str:
     return submit_env_prep(
         Path('/acct/repos/r'),
         key,
@@ -227,9 +231,23 @@ def _env_prep(login: _Login, key: str = 'k' * 40, *, kit: str = 'kit1', retry: b
         script='cd /kit && py -m x prep-build r',
         kit=kit,
         retry=retry,
-        machine=MACHINE,
+        machine=machine,
+        user='me',
         run=login,
     )
+
+
+def test_env_prep_asks_only_this_logins_own_grants() -> None:
+    """A research machine file reaches every research grant; another user's Slurm account is not this login's.
+
+    Ada 2026-12-02: a research login's prep asked ``--account=uon-costed`` (another user's grant), refused by sbatch.
+    """
+    # the same Slurm account and a higher priority: only the user tells the two apart (its exclude marks it)
+    other = dataclasses.replace(MACHINE.grants[0], user='someone-else', priority=9, exclude_nodes=('theirs',))
+    login = _Login()
+    _env_prep(login, machine=dataclasses.replace(MACHINE, grants=(other, *MACHINE.grants)))
+    assert '#SBATCH --account=acct-free' in login.script
+    assert 'theirs' not in login.script
 
 
 def test_env_prep_submits_one_job_keyed_by_its_key() -> None:

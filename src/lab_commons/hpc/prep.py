@@ -28,6 +28,7 @@ ceiling can ever hold is refused by name before anything is ``sbatch``-ed (:clas
 
 from __future__ import annotations
 
+import getpass
 import re
 import shlex
 from pathlib import Path
@@ -295,6 +296,7 @@ def submit_env_prep(
     kit: str,
     retry: bool = False,
     machine: Machine | None = None,
+    user: str | None = None,
     run: Runner = local_runner,
 ) -> str:
     """Submit *script* (a POSIX shell line) as ONE Slurm job keyed by *key*; one line saying what it did.
@@ -313,6 +315,10 @@ def submit_env_prep(
       asking: ``job <id> failed under kit <old>, not <kit>: submitted job <new>``, once (the new job records *kit*);
     - *retry* (the caller's explicit door) resubmits over a failure: ``job <id> failed; retry asked: submitted ...``;
     - else ``submitted job <id>``. Removing the log, or a new key, also re-arms it.
+
+    Only *user*'s own grants (default: this login's user) are candidates: a role's machine file reaches every grant
+    of the role, and ``sbatch`` refuses another user's Slurm account (Ada 2026-12-02: one research login asked another's
+    ``uon-costed``, "Invalid account or account/partition combination specified").
 
     *python* is the account's interpreter as the deploy declares it; *script* already names the one it runs.
     A job's failure never raises; a broken invocation (an empty key or script, no grant, ``sbatch`` answering
@@ -340,7 +346,11 @@ def submit_env_prep(
         else:
             return f'job {last} failed: {where}/prep.log: {failed}'
     ask = prep_ask(run(f'cat {shlex.quote(checkout.as_posix())}/pyproject.toml 2>/dev/null || true', None))
-    grants = (machine or load_grants()).grants
+    me = user or getpass.getuser()
+    grants = [g for g in (machine or load_grants()).grants if g.user == me]
+    if not grants:
+        msg = f'no reached [[hpc.grant]] declares this login user {me!r}: its prep has no Slurm account to ask'
+        raise LookupError(msg)
     snapshots = [(g, probe(run, g.slurm_account, exclude=g.exclude_nodes)) for g in grants]
     refuse_unsatisfiable(ask, snapshots)
     _, plan = allocate(
