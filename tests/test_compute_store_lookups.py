@@ -90,3 +90,15 @@ def test_a_seen_unit_with_no_result_is_named_not_new(tmp_path: Path) -> None:
     store.lookup(unit, {})
     store.lookup(unit, {})
     assert [line['cache.miss.reason'] for line in _lines(store)] == ['new', 'absent']
+
+
+def test_lookups_reads_the_log_back_in_order(tmp_path: Path) -> None:
+    """The public reader yields each logged line, oldest first, and nothing before the first lookup."""
+    store = ResultStore(tmp_path / 'store')
+    assert list(store.lookups()) == []
+    unit = _unit()
+    store.lookup(unit, {})
+    _put(store, unit, {})
+    store.lookup(unit, {})
+    assert list(store.lookups()) == _lines(store)
+    assert [line['cache.result'] for line in store.lookups()] == ['miss', 'hit']
