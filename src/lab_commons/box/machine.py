@@ -26,10 +26,12 @@ __all__ = [
     'RULED_SEATS',
     'UNLIMITED',
     'VENDOR_TOOLS',
+    'DeclaredProgram',
     'ReserveTable',
     'UndeclaredSeat',
     'declared',
     'own_reserve',
+    'programs',
     'provided',
     'reserve_table',
     'seat_count',
@@ -231,6 +233,35 @@ def declared() -> frozenset[str]:
     (:func:`lab_commons.box.providers.seat_sizes` measures them).
     """
     return frozenset(provided(section('capabilities')))
+
+
+@dataclass(frozen=True)
+class DeclaredProgram:
+    """One vendor program this host declares: its seats (``None``: WITHHELD, :func:`withheld`), home and version."""
+
+    name: str
+    seats: float | None
+    home: str | None = None
+    version: str | None = None
+
+
+def programs() -> tuple[DeclaredProgram, ...]:
+    """The vendor programs this machine file declares, by name: one :func:`provided` row each.
+
+    A program is a :data:`VENDOR_TOOLS` row or any row declaring ``seats`` (a dev host's ``[dev.vendors]`` render as
+    ``[capabilities.<program>] seats``; an HPC account file declares the bare table); a seatless non-vendor row is a
+    marker (``workstation``) and no program. An absent ``seats`` is withheld (``None``), never 1.
+    """
+    return tuple(
+        DeclaredProgram(
+            name,
+            seat_count(name, facts['seats']) if 'seats' in facts else None,
+            home=facts.get('home'),
+            version=facts.get('version'),
+        )
+        for name, facts in sorted(provided(section('capabilities')).items())
+        if name in VENDOR_TOOLS or 'seats' in facts
+    )
 
 
 def watched(capabilities: Mapping[str, Mapping[str, Any]]) -> dict[str, tuple[str, ...]]:
