@@ -17,8 +17,10 @@ from lab_commons.box.machine import (
     DEFAULT_MEM_MARGIN,
     RULED_SEATS,
     UNLIMITED,
+    DeclaredProgram,
     declared,
     own_reserve,
+    programs,
     provided,
     reserve_table,
     seat_count,
@@ -200,3 +202,22 @@ def test_maxwell_is_ruled_one_seat() -> None:
         with pytest.raises(ValueError, match=r'\[capabilities\.maxwell\] seats = .*maxwell is ruled 1 seat'):
             seat_count('maxwell', other)
     assert seat_count('femm', UNLIMITED) == math.inf
+
+
+def test_the_declared_programs_are_the_vendor_rows_with_seats_home_and_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dev host's rendered seats, an HPC account's bare rows (withheld), optional home/version; no marker."""
+    _capabilities(
+        tmp_path,
+        monkeypatch,
+        '[capabilities.jmag]\nseats = 4\nhome = "C:/JMAG"\nversion = "24.1"\n'
+        '[capabilities.mapdl]\n[capabilities.openfoam]\nseats = "unlimited"\n[capabilities.workstation]\n',
+    )
+    assert programs() == (
+        DeclaredProgram('jmag', 4, home='C:/JMAG', version='24.1'),
+        DeclaredProgram('mapdl', None),
+        DeclaredProgram('openfoam', math.inf),
+    )
+    _capabilities(tmp_path, monkeypatch, '[capabilities.workstation]\n')
+    assert programs() == (), 'PLANTED CONTROL: a marker row declares no program'
