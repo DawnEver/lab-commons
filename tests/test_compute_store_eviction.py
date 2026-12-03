@@ -8,7 +8,7 @@ import pytest
 from test_compute_store import Shared
 
 from lab_commons.compute import floor
-from lab_commons.compute.store import Record, Result, ResultStore, Tombstone
+from lab_commons.compute.store import Record, Result, ResultStore, Tombstone, TooLarge
 from lab_commons.headroom import Floor
 
 PAYLOAD = 1000  # bytes per result's one file; the record adds a little
@@ -22,8 +22,8 @@ def record_for(n: int, *, local_only: bool = False) -> Record:
     return Record(unit(n), 'ours.solve', 'v', 'env', 'h1', 't0', 't1', '', local_only)
 
 
-def put(store: ResultStore, n: int) -> Result:
-    return store.put_files({'out.bin': bytes([n]) * PAYLOAD}, record_for(n))
+def put(store: ResultStore, n: int, *, local_only: bool = False) -> Result:
+    return store.put_files({'out.bin': bytes([n]) * PAYLOAD}, record_for(n, local_only=local_only))
 
 
 def live(store: ResultStore) -> set[int]:
@@ -68,16 +68,20 @@ def test_free_above_the_floor_evicts_nothing(volume: Volume) -> None:
     assert live(store) == {0, 1, 2, 3}
 
 
-def test_below_the_floor_the_least_recently_hit_result_goes_first(volume: Volume) -> None:
-    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)))
+def test_below_the_floor_the_least_recently_hit_result_goes_first(tmp_path: Path, volume: Volume) -> None:
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)), Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 2.5))
+    )
     for n in range(3):
         put(store, n)
     assert live(store) == {1, 2}
 
 
-def test_a_hit_refreshes_recency(volume: Volume) -> None:
+def test_a_hit_refreshes_recency(tmp_path: Path, volume: Volume) -> None:
     """PLANTED: without the refresh, 0 (the oldest put) would be the one evicted."""
-    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)))
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)), Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 2.5))
+    )
     put(store, 0)
     put(store, 1)
     assert isinstance(store.get(unit(0)), Result)
@@ -85,8 +89,8 @@ def test_a_hit_refreshes_recency(volume: Volume) -> None:
     assert live(store) == {0, 2}
 
 
-def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(volume: Volume) -> None:
-    store = ResultStore(volume.sized(100 * PAYLOAD), free_floor=Floor(3 * PAYLOAD))
+def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(tmp_path: Path, volume: Volume) -> None:
+    store = ResultStore(volume.sized(100 * PAYLOAD), Shared(tmp_path / 'shared'), free_floor=Floor(3 * PAYLOAD))
     put(store, 0)
     volume.sized(int(PAYLOAD * 3.5))  # the disk fills from elsewhere: one result alone now breaks the floor
     with pytest.raises(floor.BelowFloor, match=r'floor 3000 bytes.*free -?\d+ bytes'):
@@ -95,13 +99,16 @@ def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(volume: Volume) -
     assert not any((volume.root / '.staging').iterdir())
 
 
-def test_an_evicted_result_is_a_miss_never_a_tombstone_and_graves_are_kept(volume: Volume) -> None:
-    store = ResultStore(volume.sized(10 * PAYLOAD), free_floor=Floor(int(PAYLOAD * 6.5)))
+def test_an_evicted_result_is_a_miss_never_a_tombstone_and_graves_are_kept(tmp_path: Path, volume: Volume) -> None:
+    store = ResultStore(volume.sized(10 * PAYLOAD), Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 6.5)))
     put(store, 0)
     grave = store.invalidate(unit(0), 'wrong deck', host='h1')
     put(store, 0)
     put(store, 1)
-    assert store.get(unit(0)) == grave  # evicted live result: the latest tombstone answers, as before it was put
+    assert live(store) == {1}
+    back = store.get(unit(0))  # evicted live result: never the older tombstone -- the shared copy comes back
+    assert isinstance(back, Result)
+    assert back != grave
     assert len(store.history(unit(0))) == 1
     assert store.get(unit(1)) is not None
     assert not any((volume.root / '.staging').iterdir())  # eviction leaves nothing behind
@@ -151,3 +158,51 @@ def test_the_door_never_evicts_the_kept_entry_and_refuses_when_out_of_candidates
     with pytest.raises(floor.BelowFloor, match='floor 50 bytes'):
         floor.keep(tmp_path, [(1, tmp_path / 'only', 10)], Floor(50), evict=gone.append, keep=tmp_path / 'only')
     assert gone == []
+
+
+def test_a_local_only_result_is_never_evicted(tmp_path: Path, volume: Volume) -> None:
+    """PLANTED: 0 is the least recently hit, but its only copy is here, so the shareable 1 goes instead."""
+    shared = Shared(tmp_path / 'shared')
+    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), shared, free_floor=Floor(int(PAYLOAD * 2.5)))
+    put(store, 0, local_only=True)
+    put(store, 1)
+    put(store, 2)
+    assert live(store) == {0, 2}
+
+
+def test_without_a_shared_tier_every_result_is_the_only_copy(volume: Volume) -> None:
+    store = ResultStore(volume.sized(int(PAYLOAD * 3.5)), free_floor=Floor(int(PAYLOAD * 1.5)))
+    put(store, 0)
+    with pytest.raises(floor.BelowFloor, match=r'(?s)only copy.*' + unit(0)[:16] + r'.*publish'):
+        put(store, 1)
+    assert live(store) == {0}  # the protected result stays; the refused install is undone
+
+
+def test_a_result_over_the_shared_limit_is_the_only_copy(tmp_path: Path, volume: Volume) -> None:
+    """A TooLarge result was never posted, so no other tier holds it."""
+    shared = Shared(tmp_path / 'shared', max_bytes=10)
+    store = ResultStore(volume.sized(int(PAYLOAD * 3.5)), shared, free_floor=Floor(int(PAYLOAD * 1.5)))
+    with pytest.raises(TooLarge):
+        put(store, 0)
+    with pytest.raises(floor.BelowFloor, match=unit(0)[:16]):
+        put(store, 1)
+    assert live(store) == {0}
+
+
+def test_the_door_never_evicts_a_spared_entry_and_names_it_when_refusing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entries = {tmp_path / name: size for name, size in (('a', 40), ('b', 30), ('c', 20))}
+    monkeypatch.setattr(floor, 'free_bytes', lambda _v: 100 - sum(entries.values()))
+    gone: list[str] = []
+
+    def evict(path: Path) -> None:
+        gone.append(path.name)
+        del entries[path]
+
+    held = [(1, tmp_path / 'a', 40), (2, tmp_path / 'b', 30), (3, tmp_path / 'c', 20)]
+    with pytest.raises(floor.BelowFloor) as refused:
+        floor.keep(tmp_path, held, Floor(60), evict=evict, keep=tmp_path / 'c', spare={tmp_path / 'a'})
+    assert gone == ['b']
+    assert refused.value.protected == (tmp_path / 'a',)
+    assert 'publish' in str(refused.value)

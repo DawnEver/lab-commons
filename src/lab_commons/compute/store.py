@@ -30,9 +30,11 @@ applies the tier's graves this host has not seen -- an invalidation on one host 
 
 THE LOCAL TIER IS A CACHE BOUNDED BY ITS VOLUME'S FREE-SPACE FLOOR (``free_floor``; ``None``: unbounded;
 D54). Every hit -- a local get, an arrival from the shared tier, a put -- stamps the result's recency; after each
-install :func:`lab_commons.compute.floor.keep` evicts the least recently hit results, never the one just installed,
-until the volume keeps the floor free -- and if it cannot, the install is undone and refused
-(:class:`~lab_commons.compute.floor.BelowFloor`). Eviction removes a live copy only (renamed out of place first, so
+install :func:`lab_commons.compute.floor.keep` evicts the least recently hit results, never the one just installed
+and never one whose ONLY copy is here (local-only, no shared tier, or over its ``max_bytes`` so never posted), until
+the volume keeps the floor free -- and if it cannot, the install is undone and refused
+(:class:`~lab_commons.compute.floor.BelowFloor`), naming the protected results and their door: free space, or
+publish them. Eviction removes a live copy only (renamed out of place first, so
 a crash never leaves half a result): an evicted unit is a miss here and a shareable one comes back from the shared
 tier; graves are never evicted. The floor is the caller's -- the machine's ``[storage] free_floor``
 (:func:`lab_commons.storage.free_floor`, quota included) -- never a value in this module. ``cap_bytes`` is retired.
@@ -495,29 +497,38 @@ class ResultStore:
             if held.parent.name == held.name[:2] and not held.name.endswith('.graves'):
                 yield Result(held, Record.read(record))
 
-    def _live(self) -> list[tuple[int, Path, int]]:
-        """Every live result here: (last hit, directory, bytes), from :meth:`records`."""
-        return [
-            (
-                (one.path / RECORD).stat().st_mtime_ns,
-                one.path,
-                sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file()),
-            )
-            for one in self.records()
-        ]
+    def _live(self) -> tuple[list[tuple[int, Path, int]], set[Path]]:
+        """Every live result here as (last hit, directory, bytes), from :meth:`records`; and those only held here."""
+        live: list[tuple[int, Path, int]] = []
+        only: set[Path] = set()
+        for one in self.records():
+            size = sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file())
+            live.append(((one.path / RECORD).stat().st_mtime_ns, one.path, size))
+            if not self._held_elsewhere(one.record, size):
+                only.add(one.path)
+        return live, only
+
+    def _held_elsewhere(self, record: Record, size: int) -> bool:
+        """Whether the shared tier holds *record*'s result: shareable and within its ``max_bytes`` (so posted)."""
+        if self.shared is None or record.local_only:
+            return False
+        limit = self.shared.max_bytes
+        return limit is None or size <= limit
 
     def _kept(self, result: Result) -> Result:
         """Stamp *result* hit, then evict the least recently hit others until the volume keeps the floor.
 
         Raises:
-            BelowFloor: the floor does not hold with every other result evicted; *result* is evicted too.
+            BelowFloor: the floor does not hold with every other result evicted but those whose only copy is here
+                (named); *result* is evicted too.
 
         """
         self._hit(result)
         if self.free_floor is None:
             return result
         try:
-            floor.keep(self.root, self._live(), self.free_floor, evict=self._evict, keep=result.path)
+            live, only = self._live()
+            floor.keep(self.root, live, self.free_floor, evict=self._evict, keep=result.path, spare=only)
         except floor.BelowFloor:
             self._evict(result.path)
             raise
