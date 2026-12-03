@@ -25,6 +25,11 @@ never borrow from each other, in either direction: a research submit never lands
 by naming a direction in the record's ``borrow`` list (:data:`BORROWS`); it holds until the record expires
 (:func:`borrowing`), and a record without it borrows nothing.
 
+THE SAME RECORD ASSIGNS RESEARCH ACCOUNTS TO TASKS (user ruling 2026-12-03, #705). Its ``accounts`` map,
+``{"<research account>": "<task slug>"}``, is the integrator's allocation of each research seat to the task whose
+pinned requests it runs (``allocate --assign <account>=<task>``); it holds until the record expires
+(:func:`assignment`), and an account it does not name is unassigned.
+
 Every submitter -- any agent, any tool, a human's ``python -m lab_commons.hpc plan|submit|retry|run submit``
 and the forge alike -- reads the same record under its own ``$LC_HPC_SESSION``
 (:func:`resolve`, user ruling 2026-10-23: it is a runtime fact about the account).
@@ -39,7 +44,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from typing import Final
@@ -57,10 +62,12 @@ __all__ = [
     'VERIFY_BORROWS_RESEARCH',
     'Allocation',
     'active',
+    'assignment',
     'borrowing',
     'derived',
     'fair',
     'parse',
+    'parse_assigns',
     'parse_shares',
     'pool',
     'recorded',
@@ -95,6 +102,7 @@ class Allocation:
     expires: datetime
     sessions: Mapping[str, Session]
     borrow: frozenset[str] = frozenset()
+    accounts: Mapping[str, str] = field(default_factory=dict[str, str])  # research account -> task slug
 
 
 def parse(text: str) -> Allocation:
@@ -109,7 +117,11 @@ def parse(text: str) -> Allocation:
         msg = f'{RECORD}: borrow {sorted(borrow - BORROWS)} names no direction; one of {sorted(BORROWS)}'
         raise ValueError(msg)
     sessions = {name: Session(name, **caps) for name, caps in raw.get('sessions', {}).items()}
-    return Allocation(expires, sessions, borrow)
+    accounts = raw.get('accounts', {})
+    if not isinstance(accounts, dict) or not all(isinstance(v, str) and v for v in accounts.values()):
+        msg = f'{RECORD}: accounts {accounts!r} is not a map of research account -> task slug'
+        raise ValueError(msg)
+    return Allocation(expires, sessions, borrow, {str(k): str(v) for k, v in accounts.items()})
 
 
 def render(allocation: Allocation) -> str:
@@ -119,7 +131,9 @@ def render(allocation: Allocation) -> str:
         for name, session in sorted(allocation.sessions.items())
     }
     record = {'expires': allocation.expires.astimezone(UTC).isoformat(), 'sessions': sessions}
-    return json.dumps(record | ({'borrow': sorted(allocation.borrow)} if allocation.borrow else {}), indent=2)
+    record |= {'borrow': sorted(allocation.borrow)} if allocation.borrow else {}
+    record |= {'accounts': dict(sorted(allocation.accounts.items()))} if allocation.accounts else {}
+    return json.dumps(record, indent=2)
 
 
 def borrowing(record: str | None, *, now: datetime) -> frozenset[str]:
@@ -128,6 +142,32 @@ def borrowing(record: str | None, *, now: datetime) -> frozenset[str]:
         return frozenset()
     allocation = parse(record)
     return allocation.borrow if now < allocation.expires else frozenset()
+
+
+def assignment(record: str | None, account: str, *, now: datetime) -> tuple[str, str]:
+    """``(task, why)``: the task *record* assigns research *account* to at *now*, else ``''`` and why it is none.
+
+    *why* is ``unassigned`` (no record, or the record names no such account) or ``expired``.
+    """
+    if record is None:
+        return '', 'unassigned'
+    allocation = parse(record)
+    task = allocation.accounts.get(account, '')
+    if not task:
+        return '', 'unassigned'
+    return (task, '') if now < allocation.expires else ('', 'expired')
+
+
+def parse_assigns(words: Sequence[str]) -> dict[str, str]:
+    """``account=task`` words into the record's ``accounts`` map; a word without both halves is refused."""
+    accounts = {}
+    for word in words:
+        account, _, task = word.partition('=')
+        if not account or not task:
+            msg = f'{word!r}: write each assignment as <research account>=<task slug>'
+            raise ValueError(msg)
+        accounts[account] = task
+    return accounts
 
 
 def parse_shares(words: Sequence[str]) -> dict[str, Session]:
