@@ -45,6 +45,10 @@ appends one JSONL line to ``<root>/`` :data:`LOOKUPS` with OpenTelemetry-style n
 nearest seen unit of the same engine and entry: ``version``, ``files.<name>``, ``params.<name>``), ``invalidated``
 with the tombstone's reason as ``cache.miss.detail``, or ``absent`` (this unit was seen, but no result is here: never
 stored, or evicted). A hit rate is then a count over this file, never a second ledger.
+
+THE LIVE RESULTS ARE LISTED BY ONE PUBLIC, READ-ONLY WALK. :meth:`ResultStore.records` yields each live local
+:class:`Result` (key: ``record.unit_hash``; its directory and :class:`Record`), never a grave or staging directory;
+eviction sizes the same walk, so a consumer never globs ``<root>/*/*/record.json`` itself.
 """
 
 from __future__ import annotations
@@ -55,7 +59,7 @@ import os
 import shutil
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -484,16 +488,23 @@ class ResultStore:
         self._clock = max(time.time_ns(), self._clock + 1)
         os.utime(result.path / RECORD, ns=(self._clock, self._clock))
 
-    def _live(self) -> list[tuple[int, Path, int]]:
-        """Every live result here: (last hit, directory, bytes); never a grave or a staging directory."""
-        found = []
+    def records(self) -> Iterator[Result]:
+        """Every live result here (its unit hash is ``record.unit_hash``); never a grave or a staging directory."""
         for record in self.root.glob(f'*/*/{RECORD}'):
             held = record.parent
-            if held.parent.name != held.name[:2] or held.name.endswith('.graves'):
-                continue
-            size = sum(one.stat().st_size for one in held.rglob('*') if one.is_file())
-            found.append((record.stat().st_mtime_ns, held, size))
-        return found
+            if held.parent.name == held.name[:2] and not held.name.endswith('.graves'):
+                yield Result(held, Record.read(record))
+
+    def _live(self) -> list[tuple[int, Path, int]]:
+        """Every live result here: (last hit, directory, bytes), from :meth:`records`."""
+        return [
+            (
+                (one.path / RECORD).stat().st_mtime_ns,
+                one.path,
+                sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file()),
+            )
+            for one in self.records()
+        ]
 
     def _kept(self, result: Result) -> Result:
         """Stamp *result* hit, then evict the least recently hit others until the volume keeps the floor.
