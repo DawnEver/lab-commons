@@ -48,7 +48,8 @@ appends one JSONL line to ``<root>/`` :data:`LOOKUPS` with OpenTelemetry-style n
 (no unit of this engine and entry seen), ``changed`` with ``cache.miss.changed`` (the facts that differ from the
 nearest seen unit of the same engine and entry: ``version``, ``files.<name>``, ``params.<name>``), ``invalidated``
 with the tombstone's reason as ``cache.miss.detail``, or ``absent`` (this unit was seen, but no result is here: never
-stored, or evicted). A hit rate is then a count over this file, never a second ledger.
+stored, or evicted). A hit rate is then a count over this file (read back by
+:meth:`ResultStore.lookups`), never a second ledger.
 
 THE LIVE RESULTS ARE LISTED BY ONE PUBLIC, READ-ONLY WALK. :meth:`ResultStore.records` yields each live local
 :class:`Result` (key: ``record.unit_hash``; its directory and :class:`Record`), never a grave or staging directory;
@@ -501,6 +502,13 @@ class ResultStore:
             held = record.parent
             if held.parent.name == held.name[:2] and not held.name.endswith('.graves'):
                 yield Result(held, Record.read(record))
+
+    def lookups(self) -> Iterator[dict[str, object]]:
+        """Every :meth:`lookup` logged to :data:`LOOKUPS`, oldest first, as its JSON line; none before the first."""
+        log = self.root / LOOKUPS
+        if log.is_file():
+            with log.open(encoding='utf-8') as lines:
+                yield from (json.loads(line) for line in lines if line.strip())
 
     def _live(self) -> tuple[list[tuple[int, Path, int]], set[Path]]:
         """Every live result as (last hit, directory, bytes), from :meth:`records`; and its references only here."""
