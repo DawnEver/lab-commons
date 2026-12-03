@@ -10,8 +10,14 @@
     "name": "BACKGROUND-SHELL-IS-BOUNDED",
     "pattern": "^(?![ \\t]*(?:[A-Za-z_]\\w*=\\S*[ \\t]+)*timeout[ \\t]+(?:-\\S+[ \\t]+)*\\d)",
     "matches": "line",
-    "reason": "BACKGROUND-SHELL-IS-BOUNDED: a background shell outlives its purpose and its session; the reaper stops one at 50m unless the user granted more.\nStart the line with timeout 50m <command> (compound: timeout 50m bash -c '<line>'). Longer: ask the user for the code; once they approve, {python} -m dev_lab.ops.consent grant <request.json> --code <code> (a longer bound names the request).\ndetails: docs-src/dev/refusals.md#background-shell-is-bounded (dev-lab)",
+    "reason": "BACKGROUND-SHELL-IS-BOUNDED: a background shell outlives its purpose and its session; the reaper stops one at 50m unless the user granted more.\nStart the line with timeout 50m <command> (compound: timeout 50m bash -c '<line>'; forking with &: via lab_commons.launch, see refusals.md). Longer: ask the user to approve it; after the approval, given its code, run {python} -m dev_lab.ops.consent grant <request.json> --code <code>.\ndetails: docs-src/dev/refusals.md#background-shell-is-bounded (dev-lab)",
     "when": "background"
+  },
+  {
+    "name": "SLEEP-POLL",
+    "pattern": "(?=[^\\n]*\\b(?:sleep|Start-Sleep)\\b)(?=[^\\n]*(?:dev_lab\\.dev\\.forge(?![\\w])|\\bgh\\s+(?:pr|issue|api|run)\\b|\\btea\\s|/api/v1/repos/|api\\.github\\.com/))",
+    "matches": "line",
+    "reason": "SLEEP-POLL: polling the forge with sleep (D319) spends a read per lap, hears an event a lap late, and wakes nobody when the turn ends.\nWait on the one machine hearer instead, as a bounded background command: {python} -m dev_lab.dev.forgefeed await --session <id> --timeout \"25 min\" (it prints every new comment on each changed thread and moves your read receipt).\ndetails: docs-src/dev/refusals.md#sleep-poll (dev-lab)"
   },
   {
     "name": "TRACKED-CITES-NO-EPHEMERAL",
@@ -266,7 +272,7 @@
     "name": "HOOKS-ARE-WIRED",
     "pattern": "(?:\"?\\S*python[\\w.]*(?:\\.exe)?\"?\\s+-m\\s+dev_lab\\.dev\\.netverb(?:\\s+--)?\\s+)?(?:(?:\"[^\"]*[/\\\\])?\"?\\S*?\\bgit(?:\\.exe)?\"?(?:\\s+-[Cc]\\s*(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s\"';&|()]+))*)\\s+(?:commit|merge|push|cherry-pick|rebase)(?=\\s|$|[;&|)])",
     "matches": "command",
-    "reason": "HOOKS-ARE-WIRED: its declared git hook stages are not live, so this verb would run none of the family checks.\n{python} -m dev_lab.dev.dep --bootstrap <tree>, then {python} -m dev_lab.dev.hook_install --repo <tree> --install.\ndetails: docs-src/dev/refusals.md#hooks-are-wired (dev-lab)",
+    "reason": "HOOKS-ARE-WIRED: its declared git hook stages are not live, so this verb would run none of the family checks.\n{python} -m dev_lab.dev.hook_install --repo <tree> --install (any interpreter that imports dev_lab; it builds no environment).\ndetails: docs-src/dev/refusals.md#hooks-are-wired (dev-lab)",
     "asks": "dev_lab.dev.hook_install"
   }
 ]
