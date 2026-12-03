@@ -116,7 +116,7 @@ from lab_commons.box.devices import KINDS, NAMES, assign, oversized
 from lab_commons.box.disk import TREE
 from lab_commons.box.disk import verdict as disk_verdict
 from lab_commons.box.machine import withheld
-from lab_commons.box.order import blocks
+from lab_commons.box.order import RESERVE_S, blocks, reserves, unreachable
 from lab_commons.box.outside import memory_account
 from lab_commons.box.providers import Read, measured, size
 from lab_commons.box.supply import Reading
@@ -399,8 +399,16 @@ def _try(
     pid = os.getpid()
     if all(h.pid != pid for h in held):  # a holder is never ordered behind a waiter (the 2026-10-19 deadlock)
         jumper = Holding(what, pid, cores(demand), mem_bytes(demand), seats(demand), now + wall_s)
-        ahead = con.execute('SELECT what, cpu, mem_bytes, seats FROM tickets WHERE id < ? ORDER BY id', (ticket,))
-        for earlier, *asked in ahead.fetchall():
+        ahead = con.execute(
+            'SELECT what, gives_up, cpu, mem_bytes, seats FROM tickets WHERE id < ? ORDER BY id', (ticket,)
+        )
+        for earlier, ends, *asked in ahead.fetchall():
+            room = {'capacity': capacity, 'held': held, 'reading': reading, 'now': now}
+            if reserves((asked[0], asked[1], asked[2]), jumper, gives_up=ends, **room):
+                return (
+                    f'queued behind {earlier!r}, which came first and reserves its room within '
+                    f'{RESERVE_S:.0f} s of giving up'
+                )
             if blocks((asked[0], asked[1], asked[2]), jumper, capacity=capacity, held=held, reading=reading, now=now):
                 return f'queued behind {earlier!r}, which came first: holding this would delay its earliest start'
     devices = assign(demand, reading.devices, held)
@@ -633,7 +641,7 @@ def _wait(
     poll_s: float,
     roots: Lineage = (),
 ) -> Claim:
-    warned = False
+    warned = out_of_reach = False
     while True:
         if (lost := gone_from(roots)) is not None:
             msg = (
@@ -650,6 +658,9 @@ def _wait(
             outcome = _try(con, ticket, capacity, demand, wall_s=wall_s, what=what, reading=reading, tag=tag, dead=dead)
         if isinstance(outcome, Claim):
             return outcome
+        if not out_of_reach and (why := unreachable(capacity, _read(con), reading, demand)) is not None:
+            out_of_reach = True
+            emit(f'box: OUT OF REACH -- {what} {why}', err=True)
         if not warned and stuck_at_head(outcome, _read(con), gives_up):
             warned = True
             emit(

@@ -21,6 +21,8 @@ from _box_fake import quiet
 
 from lab_commons.box import BOX_ENV, Capacity, NotAdmitted, hold, holdings
 from lab_commons.box.demand import cores, mem_bytes, seats
+from lab_commons.box.order import RESERVE_S, unreachable
+from lab_commons.box.supply import Reading
 from lab_commons.compute.model import Demand
 
 _CAP = Capacity(cpu=4.0, mem_bytes=8 * 2**30, seats={'jmag': 1})
@@ -62,11 +64,11 @@ def _claim(path: Path, pid: int, mem_gb: float, ends_in: float) -> int:
         )
 
 
-def _ticket(path: Path, pid: int, demand: Demand, what: str = 'big') -> None:
+def _ticket(path: Path, pid: int, demand: Demand, what: str = 'big', gives_up_in: float = 600.0) -> None:
     with sqlite3.connect(path) as con:
         con.execute(
             'INSERT INTO tickets (pid, created, gives_up, what, cpu, mem_bytes, seats) VALUES (?, NULL, ?, ?, ?, ?, ?)',
-            (pid, time.time() + 600, what, cores(demand), mem_bytes(demand), json.dumps(seats(demand))),
+            (pid, time.time() + gives_up_in, what, cores(demand), mem_bytes(demand), json.dumps(seats(demand))),
         )
 
 
@@ -151,3 +153,27 @@ def test_a_seat_only_ticket_is_untouched_by_memory_contention(box: Path, other: 
         hold(*seat, 'slot-late', queue_s=0.2, **_ON),
     ):
         pass
+
+
+def test_a_ticket_near_its_give_up_reserves_its_room_from_smaller_jumpers(box: Path, other: int) -> None:
+    """FAIRNESS BOUND (v1 #1869): within RESERVE_S of giving up, an earlier ticket is not passed by a contender."""
+    _claim(box, other, mem_gb=5.0, ends_in=_HOLDER_S)
+    _ticket(box, other, _demand(mem_gb=4.0)[0], gives_up_in=RESERVE_S / 2)
+    with (
+        pytest.raises(NotAdmitted, match=r"queued behind 'big'.*reserves"),
+        hold(*_demand(mem_gb=1.5, wall_s=60), 'read', queue_s=0.2, **_ON),
+    ):
+        pass
+
+
+def test_a_ticket_that_cannot_fit_on_an_empty_ledger_names_the_outside_memory_and_its_doors() -> None:
+    """v1 #1869: an 8 GB ask on a box whose unledgered use left <= 7 GB free waited for hours, silent."""
+    reading = Reading(cores=4.0, idle_cores=4.0, total_bytes=16 * 2**30, available_bytes=7 * 2**30)
+    big = Demand({'cpu': 1, 'mem_gb': 8.0})
+    why = unreachable(_CAP, [], reading, big)
+    assert why is not None
+    assert 'needs 8.0 GB' in why
+    assert 'at most 7.0 GB free outside the ledger' in why
+    for door in ('smaller declared cost', 'another host', 'free the unboxed memory'):
+        assert door in why
+    assert unreachable(_CAP, [], reading, Demand({'cpu': 1, 'mem_gb': 2.0})) is None

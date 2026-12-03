@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Final
 
 from lab_commons.box.demand import GB, Capacity, Holding
 from lab_commons.box.demand import seats as seats_of
@@ -38,7 +39,11 @@ from lab_commons.box.supply import Reading, Usage
 from lab_commons.compute.model import Demand, Resources
 from lab_commons.resources.engine import admits
 
-__all__ = ['Asked', 'blocks', 'contends', 'earliest', 'fits']
+__all__ = ['RESERVE_S', 'Asked', 'blocks', 'contends', 'earliest', 'fits', 'reserves', 'unreachable']
+
+#: Seconds before an earlier ticket gives up from which it RESERVES its room: no contending jumper is admitted
+#: that leaves it unable to fit (v1 #1869: an 8 GB build was passed by smaller claims for hours).
+RESERVE_S: Final = 300.0
 
 #: An earlier ticket's ask as its row stores it: cores, memory bytes, the seats JSON of every other amount by name;
 #: NULL on a pre-demand row.
@@ -110,3 +115,45 @@ def blocks(
     ahead = Demand(_vector(cpu, mem_bytes, json.loads(seats)))
     before = earliest(capacity, held, reading, ahead, now)
     return earliest(capacity, [*held, jumper], reading, ahead, now) > before
+
+
+def reserves(
+    asked: Asked,
+    jumper: Holding,
+    *,
+    capacity: Capacity,
+    held: Sequence[Holding],
+    reading: Reading,
+    now: float,
+    gives_up: float,
+) -> bool:
+    """Whether an earlier ticket asking *asked*, within :data:`RESERVE_S` of *gives_up*, holds its room from *jumper*.
+
+    THE FAIRNESS BOUND: backfill protects only a ticket with a finite earliest start; one kept out by memory used
+    outside the ledger has none, so near its give-up it reserves -- a contending *jumper* that would leave it unable
+    to fit waits. No smaller claim passes it indefinitely.
+    """
+    if now <= gives_up - RESERVE_S or not contends(jumper, asked):
+        return False
+    cpu, mem_bytes, seats = asked
+    if cpu is None or mem_bytes is None or seats is None:
+        return True
+    return not fits(capacity, [*held, jumper], reading, Demand(_vector(cpu, mem_bytes, json.loads(seats))))
+
+
+def unreachable(capacity: Capacity, held: Sequence[Holding], reading: Reading, demand: Demand) -> str | None:
+    """Why *demand* cannot fit even once every claim ended -- memory used outside the ledger -- with its doors.
+
+    ``None`` when it has an earliest start, or what keeps it out is not memory.
+    """
+    if earliest(capacity, held, reading, demand, 0.0) != float('inf'):
+        return None
+    need = float(demand.get('mem_gb', 0.0))
+    most = _released(reading, held).available_bytes / GB
+    if need <= most and fits(capacity, [], _released(reading, held), Demand({**demand, 'mem_gb': 0.0})):
+        return None
+    return (
+        f'needs {need:.1f} GB; this box has at most {most:.1f} GB free outside the ledger, so it cannot start even '
+        'once every claim ends -- declare a smaller declared cost, run it on another host, or free the unboxed '
+        'memory (`python -m lab_commons.box claims` shows the ledger)'
+    )
