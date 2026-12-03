@@ -197,6 +197,12 @@ def _open(snapshot: Snapshot, cluster: Cluster) -> tuple[list[tuple[str, str, in
             refusals.append(f'{name}: not up')
             continue
         qos = cluster.qos.get(name) or cluster.account_qos or snapshot.quota.default_qos
+        held = snapshot.quota.qos_allowed
+        if held and qos not in held:  # #292: sbatch refuses a qos the account holds no association for
+            refusals.append(
+                f'{name}: qos {qos!r} not held by account {snapshot.quota.account!r} (holds {",".join(held)})'
+            )
+            continue
         if part.allow_qos and qos not in part.allow_qos:
             refusals.append(f'{name}: qos {qos!r} not allowed')
             continue
