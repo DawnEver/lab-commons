@@ -544,7 +544,12 @@ def _reach(raw: Mapping[str, Any], source: str) -> frozenset[str]:
 def _hint(raw: Mapping[str, Any], role: str) -> str:
     """How a session comes to reach *role*, when a session role adds it."""
     adders = sorted(name for name, roles in raw.get('session_reach', {}).items() if role in roles)
-    return f' (a session reaches it by holding the {" or ".join(adders)} session role)' if adders else ''
+    if not adders:
+        return ''
+    # The door is the declared verifier's own: it says which credential grants the role and how to get one.
+    module = str(raw.get('session_verifier', '')).partition(':')[0]
+    door = f'; ask its verifier: python -m {module} status' if module else ''
+    return f' (a session reaches it by holding the {" or ".join(adders)} session role{door})'
 
 
 def _table(table: dict[str, Any] | None) -> tuple[str, dict[str, Any]]:
