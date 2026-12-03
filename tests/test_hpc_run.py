@@ -35,7 +35,7 @@ from lab_commons.hpc import cluster as cluster_module
 from lab_commons.hpc import records as record_module
 from lab_commons.hpc import run as run_module
 from lab_commons.hpc import shell, watch
-from lab_commons.hpc.builds import Builds, ItemWall, cargo_target
+from lab_commons.hpc.builds import Builds, ItemWall, PrepAsk, cargo_target
 from lab_commons.hpc.cluster import SUBMIT_LIMIT, Unreachable
 from lab_commons.hpc.config import Config, Cost, Limits, Policy
 from lab_commons.hpc.gather import gather_run, grown_after
@@ -756,11 +756,12 @@ def _launch(
     return load_state(spec.sha, spec.part, machine, {g.account: connect(g) for g in machine.grants})[0]
 
 
-def _submit(fake: FakeRunCluster, **kw: object) -> dict:
+def _submit(fake: FakeRunCluster, prep: PrepAsk | None = None, **kw: object) -> dict:
+    """*prep*: the declared prep ask, the family default unless the test's grant can only hold a smaller one."""
     spec = RunSpec(
         sha=SHA,
         repo_url='https://g/r.git',
-        builds=Builds(install='true', env_key='k1'),
+        builds=Builds(install='true', env_key='k1', prep=prep or PrepAsk()),
         vocabulary=Vocabulary(('win',)),
     )
     return _launch(spec, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0', **kw)
@@ -770,9 +771,9 @@ def _gather(fake: FakeRunCluster) -> dict | None:
     return gather_run(SHA, BASE, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
 
 
-def _run(fake: FakeRunCluster, **kw: object) -> dict:
+def _run(fake: FakeRunCluster, prep: PrepAsk | None = None, **kw: object) -> dict:
     """Submit, then gather until the record comes back -- each gather one short call, as a caller makes them."""
-    _submit(fake, **kw)
+    _submit(fake, prep, **kw)
     for _ in range(2 + RETRIES):
         record = _gather(fake)
         if record is not None:
@@ -839,7 +840,7 @@ def test_an_out_of_memory_round_splits_a_multi_id_item_at_the_same_ask() -> None
 def test_an_oom_item_is_bisected_at_the_grantable_ceiling_and_its_lone_hog_is_out_of_memory_by_id() -> None:
     """Ada 2026-10-14: an item OOM-killed at 62.7 GB was re-asked at 366.77 GB of a 360 GB quota and never ran again."""
     fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling='3G')
-    record = _run(fake)
+    record = _run(fake, PrepAsk(mem_gb=2.0, cpus=1))  # a 3 GiB account declares a prep it can hold
     assert [r['mem_mb'] for r in record['rounds']] == [1024, 3072], 'grown once (1024 x 1.5 x 2), held to the quota'
     assert [i['ids'] for i in fake.manifests[1]['items']] == [['tests/b.py::t4'], ['tests/b.py::t5']]
     words = _words(record['cells'])
