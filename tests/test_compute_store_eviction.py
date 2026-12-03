@@ -68,20 +68,16 @@ def test_free_above_the_floor_evicts_nothing(volume: Volume) -> None:
     assert live(store) == {0, 1, 2, 3}
 
 
-def test_below_the_floor_the_least_recently_hit_result_goes_first(tmp_path: Path, volume: Volume) -> None:
-    store = ResultStore(
-        volume.sized(int(PAYLOAD * 5.5)), Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 2.5))
-    )
+def test_below_the_floor_the_least_recently_hit_result_goes_first(volume: Volume) -> None:
+    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)))
     for n in range(3):
         put(store, n)
     assert live(store) == {1, 2}
 
 
-def test_a_hit_refreshes_recency(tmp_path: Path, volume: Volume) -> None:
+def test_a_hit_refreshes_recency(volume: Volume) -> None:
     """PLANTED: without the refresh, 0 (the oldest put) would be the one evicted."""
-    store = ResultStore(
-        volume.sized(int(PAYLOAD * 5.5)), Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 2.5))
-    )
+    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)))
     put(store, 0)
     put(store, 1)
     assert isinstance(store.get(unit(0)), Result)
@@ -89,8 +85,8 @@ def test_a_hit_refreshes_recency(tmp_path: Path, volume: Volume) -> None:
     assert live(store) == {0, 2}
 
 
-def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(tmp_path: Path, volume: Volume) -> None:
-    store = ResultStore(volume.sized(100 * PAYLOAD), Shared(tmp_path / 'shared'), free_floor=Floor(3 * PAYLOAD))
+def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(volume: Volume) -> None:
+    store = ResultStore(volume.sized(100 * PAYLOAD), free_floor=Floor(3 * PAYLOAD))
     put(store, 0)
     volume.sized(int(PAYLOAD * 3.5))  # the disk fills from elsewhere: one result alone now breaks the floor
     with pytest.raises(floor.BelowFloor, match=r'floor 3000 bytes.*free -?\d+ bytes'):
@@ -99,16 +95,13 @@ def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(tmp_path: Path, v
     assert not any((volume.root / '.staging').iterdir())
 
 
-def test_an_evicted_result_is_a_miss_never_a_tombstone_and_graves_are_kept(tmp_path: Path, volume: Volume) -> None:
-    store = ResultStore(volume.sized(10 * PAYLOAD), Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 6.5)))
+def test_an_evicted_result_is_a_miss_never_a_tombstone_and_graves_are_kept(volume: Volume) -> None:
+    store = ResultStore(volume.sized(10 * PAYLOAD), free_floor=Floor(int(PAYLOAD * 6.5)))
     put(store, 0)
     grave = store.invalidate(unit(0), 'wrong deck', host='h1')
     put(store, 0)
     put(store, 1)
-    assert live(store) == {1}
-    back = store.get(unit(0))  # evicted live result: never the older tombstone -- the shared copy comes back
-    assert isinstance(back, Result)
-    assert back != grave
+    assert store.get(unit(0)) == grave  # evicted live result: the latest tombstone answers, as before it was put
     assert len(store.history(unit(0))) == 1
     assert store.get(unit(1)) is not None
     assert not any((volume.root / '.staging').iterdir())  # eviction leaves nothing behind
@@ -160,28 +153,53 @@ def test_the_door_never_evicts_the_kept_entry_and_refuses_when_out_of_candidates
     assert gone == []
 
 
-def test_a_local_only_result_is_never_evicted(tmp_path: Path, volume: Volume) -> None:
-    """PLANTED: 0 is the least recently hit, but its only copy is here, so the shareable 1 goes instead."""
+def test_a_local_only_reference_is_never_evicted(tmp_path: Path, volume: Volume) -> None:
+    """PLANTED: 0 is the least recently hit, but it is a pinned reference held only here, so 1 goes instead."""
     shared = Shared(tmp_path / 'shared')
-    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), shared, free_floor=Floor(int(PAYLOAD * 2.5)))
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)), shared, free_floor=Floor(int(PAYLOAD * 2.5)), references={unit(0)}
+    )
     put(store, 0, local_only=True)
     put(store, 1)
     put(store, 2)
     assert live(store) == {0, 2}
 
 
-def test_without_a_shared_tier_every_result_is_the_only_copy(volume: Volume) -> None:
-    store = ResultStore(volume.sized(int(PAYLOAD * 3.5)), free_floor=Floor(int(PAYLOAD * 1.5)))
+def test_a_local_only_result_that_is_no_reference_stays_evictable(volume: Volume) -> None:
+    """A reproducible run result is a cache entry: held only here, it still goes first."""
+    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)), references={unit(1)})
+    put(store, 0, local_only=True)
+    put(store, 1)
+    put(store, 2)
+    assert live(store) == {1, 2}
+
+
+def test_a_reference_held_by_the_shared_tier_stays_evictable(tmp_path: Path, volume: Volume) -> None:
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)),
+        Shared(tmp_path / 'shared'),
+        free_floor=Floor(int(PAYLOAD * 2.5)),
+        references={unit(0)},
+    )
+    for n in range(3):
+        put(store, n)
+    assert live(store) == {1, 2}
+
+
+def test_a_floor_that_needs_a_reference_evicted_refuses_naming_it(volume: Volume) -> None:
+    store = ResultStore(volume.sized(int(PAYLOAD * 3.5)), free_floor=Floor(int(PAYLOAD * 1.5)), references={unit(0)})
     put(store, 0)
     with pytest.raises(floor.BelowFloor, match=r'(?s)only copy.*' + unit(0)[:16] + r'.*publish'):
         put(store, 1)
-    assert live(store) == {0}  # the protected result stays; the refused install is undone
+    assert live(store) == {0}  # the reference stays; the refused install is undone
 
 
-def test_a_result_over_the_shared_limit_is_the_only_copy(tmp_path: Path, volume: Volume) -> None:
+def test_a_reference_over_the_shared_limit_is_the_only_copy(tmp_path: Path, volume: Volume) -> None:
     """A TooLarge result was never posted, so no other tier holds it."""
     shared = Shared(tmp_path / 'shared', max_bytes=10)
-    store = ResultStore(volume.sized(int(PAYLOAD * 3.5)), shared, free_floor=Floor(int(PAYLOAD * 1.5)))
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 3.5)), shared, free_floor=Floor(int(PAYLOAD * 1.5)), references={unit(0)}
+    )
     with pytest.raises(TooLarge):
         put(store, 0)
     with pytest.raises(floor.BelowFloor, match=unit(0)[:16]):
