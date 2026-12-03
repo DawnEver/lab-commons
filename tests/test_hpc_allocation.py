@@ -215,3 +215,17 @@ def test_a_tasks_stream_is_its_tag_else_forge_for_a_run_name_else_untagged() -> 
     assert held[FORGE_SESSION].cpus == 8, 'the pre-fix forge array is the forge stream'
     assert held[UNTAGGED].cpus == 4
     assert held['a'].cpus == 2
+
+
+def test_the_record_assigns_research_accounts_to_tasks_until_it_expires() -> None:
+    now = datetime(2026, 12, 3, 12, tzinfo=UTC)
+    held = allocation.Allocation(now + timedelta(hours=1), {}, accounts=allocation.parse_assigns(['rsa1=toolchain']))
+    record = allocation.render(held)
+    assert allocation.parse(record).accounts == {'rsa1': 'toolchain'}
+    assert allocation.assignment(record, 'rsa1', now=now) == ('toolchain', '')
+    assert allocation.assignment(record, 'rsa2', now=now) == ('', 'unassigned')
+    assert allocation.assignment(record, 'rsa1', now=now + timedelta(hours=2)) == ('', 'expired')
+    assert allocation.assignment(None, 'rsa1', now=now) == ('', 'unassigned')
+    assert 'accounts' not in allocation.render(allocation.Allocation(now, {})), 'PLANTED CONTROL: none, none written'
+    with pytest.raises(ValueError, match='account>=<task'):
+        allocation.parse_assigns(['rsa1'])
