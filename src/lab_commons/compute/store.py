@@ -30,9 +30,13 @@ applies the tier's graves this host has not seen -- an invalidation on one host 
 
 THE LOCAL TIER IS A CACHE BOUNDED BY ITS VOLUME'S FREE-SPACE FLOOR (``free_floor``; ``None``: unbounded;
 D54). Every hit -- a local get, an arrival from the shared tier, a put -- stamps the result's recency; after each
-install :func:`lab_commons.compute.floor.keep` evicts the least recently hit results, never the one just installed,
-until the volume keeps the floor free -- and if it cannot, the install is undone and refused
-(:class:`~lab_commons.compute.floor.BelowFloor`). Eviction removes a live copy only (renamed out of place first, so
+install :func:`lab_commons.compute.floor.keep` evicts the least recently hit results, never the one just installed
+and never a REFERENCE whose only copy is here -- a unit hash the caller pins (``references``: the rows of its
+``references.lock`` / ``baselines.lock``) that the shared tier does not hold (local-only, no shared tier, or over its
+``max_bytes`` so never posted) -- until the volume keeps the floor free. Any other result, local-only included, is
+reproducible and stays evictable. If the floor cannot hold, the install is undone and refused
+(:class:`~lab_commons.compute.floor.BelowFloor`), naming the protected references and their door: free space, or
+publish them. Eviction removes a live copy only (renamed out of place first, so
 a crash never leaves half a result): an evicted unit is a miss here and a shareable one comes back from the shared
 tier; graves are never evicted. The floor is the caller's -- the machine's ``[storage] free_floor``
 (:func:`lab_commons.storage.free_floor`, quota included) -- never a value in this module. ``cap_bytes`` is retired.
@@ -59,7 +63,7 @@ import os
 import shutil
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -237,12 +241,14 @@ class ResultStore:
         shared: SharedTier | None = None,
         *,
         free_floor: Floor | None = None,
+        references: Collection[str] = (),
         **retired: object,
     ) -> None:
         """Results under *root*; *shared* is asked for a miss and handed every shareable put.
 
         *free_floor* is what the store's volume (and quota) keeps free (``None``: unbounded); under it, the least
-        recently hit results go.
+        recently hit results go -- never a unit hash in *references* (pinned by the caller's lock) whose only copy
+        is here.
         """
         if retired:
             name = min(retired)
@@ -259,6 +265,7 @@ class ResultStore:
                 )
             raise TypeError(msg)
         self.root, self.shared, self.free_floor = root, shared, free_floor
+        self.references = frozenset(references)
         self._clock = 0
 
     def path(self, unit_hash: str) -> Path:
@@ -495,29 +502,38 @@ class ResultStore:
             if held.parent.name == held.name[:2] and not held.name.endswith('.graves'):
                 yield Result(held, Record.read(record))
 
-    def _live(self) -> list[tuple[int, Path, int]]:
-        """Every live result here: (last hit, directory, bytes), from :meth:`records`."""
-        return [
-            (
-                (one.path / RECORD).stat().st_mtime_ns,
-                one.path,
-                sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file()),
-            )
-            for one in self.records()
-        ]
+    def _live(self) -> tuple[list[tuple[int, Path, int]], set[Path]]:
+        """Every live result as (last hit, directory, bytes), from :meth:`records`; and its references only here."""
+        live: list[tuple[int, Path, int]] = []
+        only: set[Path] = set()
+        for one in self.records():
+            size = sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file())
+            live.append(((one.path / RECORD).stat().st_mtime_ns, one.path, size))
+            if one.record.unit_hash in self.references and not self._held_elsewhere(one.record, size):
+                only.add(one.path)
+        return live, only
+
+    def _held_elsewhere(self, record: Record, size: int) -> bool:
+        """Whether the shared tier holds *record*'s result: shareable and within its ``max_bytes`` (so posted)."""
+        if self.shared is None or record.local_only:
+            return False
+        limit = self.shared.max_bytes
+        return limit is None or size <= limit
 
     def _kept(self, result: Result) -> Result:
         """Stamp *result* hit, then evict the least recently hit others until the volume keeps the floor.
 
         Raises:
-            BelowFloor: the floor does not hold with every other result evicted; *result* is evicted too.
+            BelowFloor: the floor does not hold with every other result evicted but those whose only copy is here
+                (references only here, named); *result* is evicted too.
 
         """
         self._hit(result)
         if self.free_floor is None:
             return result
         try:
-            floor.keep(self.root, self._live(), self.free_floor, evict=self._evict, keep=result.path)
+            live, only = self._live()
+            floor.keep(self.root, live, self.free_floor, evict=self._evict, keep=result.path, spare=only)
         except floor.BelowFloor:
             self._evict(result.path)
             raise

@@ -3,8 +3,10 @@
 A cache is bounded by what its DISK can spare, not by a fixed size: the same 200 GB is nothing on a 4 TB volume
 and everything on a 256 GB one. So after each write a cache calls :func:`keep`, which measures the free space of
 the volume holding it (:func:`free_bytes`, ``shutil.disk_usage``) and, while it is under the floor, evicts the
-least recently hit entry -- oldest stamp first, never the entry just written -- re-measuring after each. If every
-other entry is gone and the floor still does not hold, the write is refused by name (:class:`BelowFloor`).
+least recently hit entry -- oldest stamp first, never the entry just written -- re-measuring after each. An entry the
+caller SPARES (one whose only copy is here, so evicting it would lose it) is never a candidate. If every candidate is
+gone and the floor still does not hold, the write is refused by name (:class:`BelowFloor`), naming the spared
+entries and their door: free space, or publish them so a copy exists elsewhere.
 
 Where the machine declares a QUOTA (:class:`lab_commons.headroom.Quota`), the free space is the smaller of the
 volume's and the quota's, and a quota that limits files must also keep the floor's files (1% of that limit when the
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 import math
 import shutil
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 
 from lab_commons.headroom import Floor, read
@@ -28,15 +30,31 @@ __all__ = ['BelowFloor', 'free_bytes', 'keep', 'measure']
 
 
 class BelowFloor(OSError):
-    """A write refused: its volume cannot keep the free-space floor even with every other entry evicted."""
+    """A write refused: its volume cannot keep the free-space floor even with every candidate entry evicted."""
 
-    def __init__(self, volume: Path, floor: int, free: int, files: tuple[int, int] | None = None) -> None:
-        """Name *volume*, its *floor* and *free* bytes, and *files* ``(floor, left)`` where a quota limits files."""
-        self.volume, self.floor, self.free, self.files = volume, floor, free, files
+    def __init__(
+        self,
+        volume: Path,
+        floor: int,
+        free: int,
+        files: tuple[int, int] | None = None,
+        protected: tuple[Path, ...] = (),
+    ) -> None:
+        """Name *volume*, its *floor* and *free* bytes, *files* ``(floor, left)`` where a quota limits files.
+
+        *protected* are the entries spared because their only copy is here.
+        """
+        self.volume, self.floor, self.free, self.files, self.protected = volume, floor, free, files, protected
         counted = f' and keeps {files[0]} files free but has {files[1]} left' if files else ''
+        spared = (
+            f'; spared because each is the only copy (never evicted): {", ".join(one.name for one in protected)} '
+            '-- free space, or publish them so a copy exists elsewhere'
+            if protected
+            else ''
+        )
         msg = (
             f'{volume}: the cache keeps a free-space floor {floor} bytes but has free {free} bytes{counted} with '
-            'every other cache entry evicted -- free space there (volume or quota), or lower [storage] '
+            f'every candidate cache entry evicted{spared} -- free space there (volume or quota), or lower [storage] '
             'free_floor / free_floor_files in the machine file (lab_commons.storage)'
         )
         super().__init__(msg)
@@ -72,26 +90,30 @@ def keep(
     *,
     evict: Callable[[Path], object],
     keep: Path | None = None,
+    spare: Collection[Path] = (),
 ) -> list[Path]:
     """Evict *live* entries, least recently hit first, until *volume* keeps *floor*; return the evicted.
 
-    *live* holds ``(stamp, path, bytes)``; *keep* (the entry just written) is never evicted.
+    *live* holds ``(stamp, path, bytes)``; *keep* (the entry just written) is never evicted, nor is any entry in
+    *spare* (its only copy is here).
 
     Raises:
-        BelowFloor: the floor still does not hold with every candidate evicted.
+        BelowFloor: the floor still does not hold with every candidate evicted; it names the spared entries.
         QuotaUnreadable: the floor's declared quota could not be read.
 
     """
     gone: list[Path] = []
     free, files = measure(volume, floor)
-    for _, path, _ in sorted(live, key=lambda entry: entry[0]):
+    entries = sorted(live, key=lambda entry: entry[0])
+    for _, path, _ in entries:
         if _holds(floor, free, files):
             return gone
-        if path == keep:
+        if path == keep or path in spare:
             continue
         evict(path)
         gone.append(path)
         free, files = measure(volume, floor)
     if not _holds(floor, free, files):
-        raise BelowFloor(volume, floor.bytes, free, files)
+        protected = tuple(path for _, path, _ in entries if path in spare and path != keep)
+        raise BelowFloor(volume, floor.bytes, free, files, protected)
     return gone

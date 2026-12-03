@@ -8,7 +8,7 @@ import pytest
 from test_compute_store import Shared
 
 from lab_commons.compute import floor
-from lab_commons.compute.store import Record, Result, ResultStore, Tombstone
+from lab_commons.compute.store import Record, Result, ResultStore, Tombstone, TooLarge
 from lab_commons.headroom import Floor
 
 PAYLOAD = 1000  # bytes per result's one file; the record adds a little
@@ -22,8 +22,8 @@ def record_for(n: int, *, local_only: bool = False) -> Record:
     return Record(unit(n), 'ours.solve', 'v', 'env', 'h1', 't0', 't1', '', local_only)
 
 
-def put(store: ResultStore, n: int) -> Result:
-    return store.put_files({'out.bin': bytes([n]) * PAYLOAD}, record_for(n))
+def put(store: ResultStore, n: int, *, local_only: bool = False) -> Result:
+    return store.put_files({'out.bin': bytes([n]) * PAYLOAD}, record_for(n, local_only=local_only))
 
 
 def live(store: ResultStore) -> set[int]:
@@ -151,3 +151,76 @@ def test_the_door_never_evicts_the_kept_entry_and_refuses_when_out_of_candidates
     with pytest.raises(floor.BelowFloor, match='floor 50 bytes'):
         floor.keep(tmp_path, [(1, tmp_path / 'only', 10)], Floor(50), evict=gone.append, keep=tmp_path / 'only')
     assert gone == []
+
+
+def test_a_local_only_reference_is_never_evicted(tmp_path: Path, volume: Volume) -> None:
+    """PLANTED: 0 is the least recently hit, but it is a pinned reference held only here, so 1 goes instead."""
+    shared = Shared(tmp_path / 'shared')
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)), shared, free_floor=Floor(int(PAYLOAD * 2.5)), references={unit(0)}
+    )
+    put(store, 0, local_only=True)
+    put(store, 1)
+    put(store, 2)
+    assert live(store) == {0, 2}
+
+
+def test_a_local_only_result_that_is_no_reference_stays_evictable(volume: Volume) -> None:
+    """A reproducible run result is a cache entry: held only here, it still goes first."""
+    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)), references={unit(1)})
+    put(store, 0, local_only=True)
+    put(store, 1)
+    put(store, 2)
+    assert live(store) == {1, 2}
+
+
+def test_a_reference_held_by_the_shared_tier_stays_evictable(tmp_path: Path, volume: Volume) -> None:
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)),
+        Shared(tmp_path / 'shared'),
+        free_floor=Floor(int(PAYLOAD * 2.5)),
+        references={unit(0)},
+    )
+    for n in range(3):
+        put(store, n)
+    assert live(store) == {1, 2}
+
+
+def test_a_floor_that_needs_a_reference_evicted_refuses_naming_it(volume: Volume) -> None:
+    store = ResultStore(volume.sized(int(PAYLOAD * 3.5)), free_floor=Floor(int(PAYLOAD * 1.5)), references={unit(0)})
+    put(store, 0)
+    with pytest.raises(floor.BelowFloor, match=r'(?s)only copy.*' + unit(0)[:16] + r'.*publish'):
+        put(store, 1)
+    assert live(store) == {0}  # the reference stays; the refused install is undone
+
+
+def test_a_reference_over_the_shared_limit_is_the_only_copy(tmp_path: Path, volume: Volume) -> None:
+    """A TooLarge result was never posted, so no other tier holds it."""
+    shared = Shared(tmp_path / 'shared', max_bytes=10)
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 3.5)), shared, free_floor=Floor(int(PAYLOAD * 1.5)), references={unit(0)}
+    )
+    with pytest.raises(TooLarge):
+        put(store, 0)
+    with pytest.raises(floor.BelowFloor, match=unit(0)[:16]):
+        put(store, 1)
+    assert live(store) == {0}
+
+
+def test_the_door_never_evicts_a_spared_entry_and_names_it_when_refusing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entries = {tmp_path / name: size for name, size in (('a', 40), ('b', 30), ('c', 20))}
+    monkeypatch.setattr(floor, 'free_bytes', lambda _v: 100 - sum(entries.values()))
+    gone: list[str] = []
+
+    def evict(path: Path) -> None:
+        gone.append(path.name)
+        del entries[path]
+
+    held = [(1, tmp_path / 'a', 40), (2, tmp_path / 'b', 30), (3, tmp_path / 'c', 20)]
+    with pytest.raises(floor.BelowFloor) as refused:
+        floor.keep(tmp_path, held, Floor(60), evict=evict, keep=tmp_path / 'c', spare={tmp_path / 'a'})
+    assert gone == ['b']
+    assert refused.value.protected == (tmp_path / 'a',)
+    assert 'publish' in str(refused.value)
