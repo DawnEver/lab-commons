@@ -287,3 +287,15 @@ def test_a_large_object_store_is_refused_by_name_run_output_stays_local(tmp_path
     with pytest.raises(TypeError, match=r'objects is retired .* stays on the box that made it'):
         ResultStore(tmp_path / 'store', objects=object())
     assert ResultStore(tmp_path / 'store').root == tmp_path / 'store'
+
+
+def test_records_lists_every_live_result_never_a_grave_or_staging(tmp_path: Path) -> None:
+    store = ResultStore(tmp_path / 'store')
+    other = 'cd' + 'e' * 62
+    kept = store.put_files({'solved.ans': b'kept'}, replace(record_for(), unit_hash=other))
+    store.put_files({'solved.ans': b'old'}, record_for())
+    store.invalidate(UNIT, 'mesh was too coarse', host='h1')
+    store.staging()
+    assert list(store.records()) == [kept]
+    again = store.put_files({'solved.ans': b'new'}, record_for())
+    assert {one.record.unit_hash: one for one in store.records()} == {other: kept, UNIT: again}
