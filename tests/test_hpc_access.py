@@ -77,8 +77,9 @@ def test_a_machine_reaching_nothing_is_refused_every_account(session_roles: set[
 def test_a_research_machine_is_refused_a_verification_account_by_rule_and_remedy() -> None:
     machine = load_grants(_declared(['research']))
     assert [g.user for g in machine.grants] == ['res', 'pay']
-    with pytest.raises(AccessRefused, match=rf"'verification' account.*{ACCESS_RULE}.*lead session role"):
+    with pytest.raises(AccessRefused, match=rf"'verification' account.*{ACCESS_RULE}.*lead session role") as refused:
         machine.grant('ver')
+    assert f'python -m {_VERIFIER} status' in str(refused.value), 'the door: the declared verifier says how'
     assert machine.grant('res').owner == 'A', 'planted control: a reached account is handed out'
     with pytest.raises(LookupError, match=r'no \[\[hpc\.grant\]\] declares'):
         machine.grant('nobody')
