@@ -177,3 +177,30 @@ def test_a_ticket_that_cannot_fit_on_an_empty_ledger_names_the_outside_memory_an
     for door in ('smaller declared cost', 'another host', 'free the unboxed memory'):
         assert door in why
     assert unreachable(_CAP, [], reading, Demand({'cpu': 1, 'mem_gb': 2.0})) is None
+
+
+@pytest.mark.usefixtures('box')
+def test_a_ticket_out_of_reach_is_refused_at_once_not_waited_out() -> None:
+    """dev-lab #1381: OUT OF REACH warned, then waited out its whole queue limit; the caller read a crash.
+
+    It must refuse at once as :class:`NotAdmitted` naming the outside memory, so ``box run`` records a Refused
+    outcome and exits non-zero.
+    """
+    cap = Capacity(cpu=4.0, mem_bytes=16 * 2**30, seats={})
+    short = Reading(cores=4.0, idle_cores=4.0, total_bytes=16 * 2**30, available_bytes=5 * 2**30)
+    started = time.monotonic()
+    with (
+        pytest.raises(NotAdmitted, match=r'OUT OF REACH.*needs 8\.0 GB'),
+        hold(*_demand(mem_gb=8.0), 'cargo', queue_s=30, key='c', capacity=cap, read=lambda _pids: short),
+    ):
+        pass
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.usefixtures('box')
+def test_a_ticket_in_reach_still_admitted() -> None:
+    """PLANTED CONTROL: room enough outside the ledger -- the same ask is admitted, not refused."""
+    cap = Capacity(cpu=4.0, mem_bytes=16 * 2**30, seats={})
+    roomy = Reading(cores=4.0, idle_cores=4.0, total_bytes=16 * 2**30, available_bytes=12 * 2**30)
+    with hold(*_demand(mem_gb=8.0), 'cargo', queue_s=1, key='c', capacity=cap, read=lambda _pids: roomy):
+        pass

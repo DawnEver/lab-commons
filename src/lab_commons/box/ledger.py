@@ -641,7 +641,7 @@ def _wait(
     poll_s: float,
     roots: Lineage = (),
 ) -> Claim:
-    warned = out_of_reach = False
+    warned = False
     while True:
         if (lost := gone_from(roots)) is not None:
             msg = (
@@ -658,9 +658,10 @@ def _wait(
             outcome = _try(con, ticket, capacity, demand, wall_s=wall_s, what=what, reading=reading, tag=tag, dead=dead)
         if isinstance(outcome, Claim):
             return outcome
-        if not out_of_reach and (why := unreachable(capacity, _read(con), reading, demand)) is not None:
-            out_of_reach = True
-            emit(f'box: OUT OF REACH -- {what} {why}', err=True)
+        if (why := unreachable(capacity, _read(con), reading, demand)) is not None:
+            # dev-lab #1381: waiting out the queue limit hid this refusal until a kill read as "crashed"
+            msg = f'{what}: {NOT_ADMITTED} -- OUT OF REACH -- {why}'
+            raise NotAdmitted(msg)
         if not warned and stuck_at_head(outcome, _read(con), gives_up):
             warned = True
             emit(
