@@ -259,6 +259,8 @@ class Quota:
     qos_max_submit: dict[str, int | None] = field(default_factory=dict)
     qos_max_jobs: dict[str, int | None] = field(default_factory=dict)
     queued: dict[str, int] = field(default_factory=dict)
+    #: The QOS the account's associations hold (``sacctmgr show assoc`` qos); ``()`` is unread, and bounds nothing.
+    qos_allowed: tuple[str, ...] = ()
 
     def submit_room(self, qos: str) -> int | None:
         """How many more jobs -- each ARRAY TASK counts as one -- *qos* accepts from the caller now.
@@ -359,7 +361,8 @@ def _counts(text: str) -> dict[str, int]:
 
 def _quota(sections: dict[str, str], account: str) -> Quota:
     """The association ceiling, narrowed by its default QOS's per-user ceiling, minus running jobs."""
-    assoc = {row[0]: row for row in _rows(sections.get('assoc', ''))}
+    rows = _rows(sections.get('assoc', ''))
+    assoc = {row[0]: row for row in rows}
     account = account or next(iter(_rows(sections.get('account', ''))), [''])[0] or next(iter(assoc), '')
     row = assoc.get(account, [account, '', '', '', '', '', ''])
     grp, cap = parse_tres(row[4]), parse_tres(row[5])
@@ -389,6 +392,7 @@ def _quota(sections: dict[str, str], account: str) -> Quota:
         qos_max_submit={name: int(r[5]) if r[5] else None for name, r in qos_rows.items()},
         qos_max_jobs={name: int(r[4]) if r[4] else None for name, r in qos_rows.items()},
         queued=_counts(sections.get('queued', '')),
+        qos_allowed=tuple(dict.fromkeys(q for r in rows if r[0] == account for q in r[2].split(',') if q)),
     )
 
 

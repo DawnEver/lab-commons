@@ -391,3 +391,17 @@ def test_every_job_file_example_the_package_documents_loads(tmp_path: Path) -> N
     path.write_text(example.replace('mem = "2 GiB"', 'mem_gb = 2'), encoding='utf-8')
     with pytest.raises(ValueError, match=re.escape('write mem = "2 GiB"')):
         load_config(path)
+
+
+def test_a_qos_the_account_does_not_hold_is_never_planned() -> None:
+    """#292: a costed account asked shortq under qos 'free' it does not hold; sbatch refused the pair."""
+    costed = IDLE_CALLER.replace('@@@ qos\n', 'acct-paid||costed|costed|cpu=96,mem=360G||\n@@@ qos\n')
+    snap = parse_snapshot(costed, account='acct-paid')
+    assert snap.quota.qos_allowed == ('costed',)
+    cluster = Cluster(partitions=('devq', 'shortq'), qos={'devq': 'dev'}, account_qos='free')
+    with pytest.raises(Exception, match=r"qos 'free' not held by account 'acct-paid'"):
+        make_plan(10, Cost(seconds=60), snap, cluster=cluster, policy=Policy(), limits=Limits())
+    legal = make_plan(10, Cost(seconds=60), snap, cluster=replace(cluster, account_qos=''), policy=Policy(),
+                      limits=Limits())  # fmt: skip
+    assert legal.qos == 'costed'
+    assert 'devq' not in legal.partitions, 'dev is not held by acct-paid either'
