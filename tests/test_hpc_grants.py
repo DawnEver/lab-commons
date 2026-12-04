@@ -20,7 +20,7 @@ from lab_commons.hpc import cluster as cluster_module
 from lab_commons.hpc.builds import Builds
 from lab_commons.hpc.cluster import Unreachable, failover_runner, render_script
 from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
-from lab_commons.hpc.grants import Grant, Machine, Session, load_grants
+from lab_commons.hpc.grants import DEFAULT_VERIFICATION_CONCURRENT_CORES, Grant, Machine, Session, load_grants
 from lab_commons.hpc.jobs import built_config, plan_job
 from lab_commons.hpc.needsets import Vocabulary
 from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan, spend
@@ -128,6 +128,8 @@ def _grant(**extra: object) -> str:
         (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [47]'), r'\] exclude_nodes lists'),
         (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = ["a,b"]'), r'\] exclude_nodes lists'),
         (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = ["c[1-2]"]'), r'\] exclude_nodes lists'),
+        (_grant(concurrent_cores='0'), 'concurrent_cores is a whole number of cores >= 1'),
+        (_grant(concurrent_cores='"16"'), 'concurrent_cores is a whole number of cores >= 1'),
         ({'grant': [], 'reach': []}, r'no \[\[hpc\.grant\]\]'),
     ],
 )
@@ -245,6 +247,27 @@ def test_headroom_is_the_quota_less_every_job_held_with_no_share_carved_out() ->
     assert headroom(_snap('48 lc:session=ws-b\n24 lc:session=ws-a\n')) == 24, 'every box holds against the quota alike'
     assert headroom(_snap('90 (null)\n')) == 6, 'an untagged job counts too'
     assert headroom(_snap('100 lc:session=ws-a\n')) == 0
+
+
+def test_headroom_is_held_to_the_grants_concurrent_core_ceiling_pending_and_running_alike() -> None:
+    assert headroom(_snap(), ceiling=16) == 16, 'the ceiling, not the quota of 96, bounds what runs at once'
+    assert headroom(_snap('10 lc:session=ws-a\n'), ceiling=16) == 6, 'every held task counts against the ceiling'
+    assert headroom(_snap('20 (null)\n'), ceiling=16) == 0, 'over the ceiling is no room, never negative'
+    assert headroom(_snap('90 (null)\n'), ceiling=100) == 6, 'the quota still binds below the ceiling'
+    assert headroom(_snap()) == 96, 'PLANTED CONTROL: no ceiling, the quota alone'
+
+
+def _verification(**extra: object) -> str:
+    return _grant(**extra).replace('"r"', '"verification"')
+
+
+def test_only_a_verification_grant_is_capped_by_default_and_a_declared_ceiling_wins() -> None:
+    """U-HPC-CONCURRENT (2026-12-04): 16 at once because verification's main job is testing; research has no cap."""
+    verifier = load_grants(tomllib.loads(_verification())).grants[0]
+    assert verifier.concurrent_cores == DEFAULT_VERIFICATION_CONCURRENT_CORES == 16
+    assert load_grants(tomllib.loads(_grant())).grants[0].concurrent_cores is None, 'research: quota only'
+    assert load_grants(tomllib.loads(_grant(concurrent_cores='48'))).grants[0].concurrent_cores == 48
+    assert load_grants(tomllib.loads(_verification(concurrent_cores='32'))).grants[0].concurrent_cores == 32
 
 
 # -- allocation ------------------------------------------------------------------------------------------
