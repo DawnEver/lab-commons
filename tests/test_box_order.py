@@ -21,7 +21,7 @@ from _box_fake import quiet
 
 from lab_commons.box import BOX_ENV, Capacity, NotAdmitted, hold, holdings
 from lab_commons.box.demand import cores, mem_bytes, seats
-from lab_commons.box.order import RESERVE_S, unreachable
+from lab_commons.box.order import RESERVE_S, earliest, unreachable
 from lab_commons.box.supply import Reading
 from lab_commons.compute.model import Demand
 
@@ -177,6 +177,14 @@ def test_a_ticket_that_cannot_fit_on_an_empty_ledger_names_the_outside_memory_an
     for door in ('smaller declared cost', 'another host', 'free the unboxed memory'):
         assert door in why
     assert unreachable(_CAP, [], reading, Demand({'cpu': 1, 'mem_gb': 2.0})) is None
+
+
+def test_transient_cpu_pressure_does_not_report_a_memory_shortfall() -> None:
+    capacity = Capacity(cpu=3.0, mem_bytes=16 * 2**30, seats={})
+    reading = Reading(cores=4.0, idle_cores=2.998, total_bytes=16 * 2**30, available_bytes=14 * 2**30)
+    ask = Demand({'cpu': 3, 'mem_gb': 8.0})
+    assert earliest(capacity, [], reading, ask, 0.0) == float('inf')
+    assert unreachable(capacity, [], reading, ask) is None
 
 
 @pytest.mark.usefixtures('box')
