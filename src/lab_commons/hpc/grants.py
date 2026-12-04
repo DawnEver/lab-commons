@@ -59,6 +59,7 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     role = "research"                    # matched against [hpc] reach
     owner = "A. Person"                  # optional: who holds the account
     priority = 0                         # optional; breaks a tie between equally fast grants
+    concurrent_cores = 16                # optional (default 16): the most cores its pending + running jobs hold
 
     [hpc.paging]                         # optional; undeclared, placement ignores size and region
     page_cpus = 8                        # one page: a SMALL task fits it
@@ -116,6 +117,10 @@ COMMENT_PREFIX: Final = 'lc:session='
 
 #: The session this process submits for; the one source of the tag.
 SESSION_ENV: Final = 'LC_HPC_SESSION'
+
+#: The cores a grant's pending and running jobs may hold AT ONCE when its ``[[hpc.grant]]`` declares no
+#: ``concurrent_cores`` (U-HPC-CONCURRENT, user ruling 2026-12-03: "at most 16 cores at once", never a day's total).
+DEFAULT_CONCURRENT_CORES: Final = 16
 
 #: The rule a refusal of an unreached account names.
 ACCESS_RULE: Final = 'HPC-ACCESS-BY-ROLE'
@@ -272,6 +277,11 @@ class Grant:
     owner: str = ''
     #: The cluster's nodes no job of this account may use (``#SBATCH --exclude``); ``()``: none.
     exclude_nodes: tuple[str, ...] = ()
+    #: The most cores this account's pending and running jobs may hold at once; admission and every throttle
+    #: are held to it (:func:`lab_commons.hpc.plan.headroom`), the cluster's own quota still binding below it.
+    #: A declared grant carries :data:`DEFAULT_CONCURRENT_CORES` unless it says otherwise; ``None`` (a grant built
+    #: in code) is no ceiling beyond the quota.
+    concurrent_cores: int | None = None
     #: The QOS this Slurm account asks wherever :attr:`qos` maps no partition (``uon-free`` holds only ``free``).
     account_qos: str = ''
 
@@ -377,7 +387,7 @@ class Machine:
 
 
 #: The keys a ``[[hpc.grant]]`` table may carry: who, which cluster and account, its role. The rest is the cluster's.
-_GRANT_KEYS: Final = frozenset({'user', 'cluster', 'slurm_account', 'role', 'owner', 'priority'})
+_GRANT_KEYS: Final = frozenset({'user', 'cluster', 'slurm_account', 'role', 'owner', 'priority', 'concurrent_cores'})
 #: The keys of one ``[hpc.clusters.<name>]``.
 _CLUSTER_KEYS: Final = frozenset(
     {'hosts', 'partitions', 'qos', 'setup', 'exclude_nodes', 'architecture', 'root', 'slurm_accounts'}
@@ -482,6 +492,10 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
         )
         raise ValueError(msg)
     billed, budget, account_qos = cluster['slurm_accounts'][account]
+    cores = raw.get('concurrent_cores', DEFAULT_CONCURRENT_CORES)
+    if not isinstance(cores, int) or isinstance(cores, bool) or cores < 1:
+        msg = f'{source}: [[hpc.grant]] {user!r} concurrent_cores is a whole number of cores >= 1, got {cores!r}'
+        raise ValueError(msg)
     return Grant(
         user=user,
         hosts=tuple(cluster['hosts']),
@@ -499,6 +513,7 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
         cluster_name=name,
         root=cluster.get('root', '').replace('{user}', user),
         owner=raw.get('owner', ''),
+        concurrent_cores=cores,
     )
 
 
