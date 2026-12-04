@@ -124,7 +124,12 @@ def orphaned(pid: int, *, rows: Rows | None = None, clock: CreationClock = creat
 
 
 def lineage(pid: int, *, rows: Rows | None = None, clock: CreationClock = creation_stamp) -> Lineage:
-    """*pid*'s ancestors now, nearest first, up to the first whose parent is already gone or recycled.
+    """*pid*'s ancestors now, nearest first, up to the first whose parent is gone, recycled or unreadable.
+
+    Each ancestor is recorded as (pid, creation stamp) and judged later by both. One whose stamp cannot be read
+    (a service such as ``WmiPrvSE.exe`` that an unprivileged caller cannot open) cannot be judged by identity:
+    ``pid_alive`` cannot open it either and would call it gone, refusing every wait (WS5, 2026-12-04), so the
+    walk ends below it.
 
     Recorded when a process starts to wait, so :func:`gone_from` can later tell that a process which started it
     has ended: its tree lost its root, and nobody awaits what it was waiting to run.
@@ -137,7 +142,7 @@ def lineage(pid: int, *, rows: Rows | None = None, clock: CreationClock = creati
         if parent <= 1 or parent not in rows or any(parent == seen for seen, _ in chain):
             break
         born = clock(parent)
-        if _younger(born, stamp):
+        if born is None or _younger(born, stamp):
             break
         chain.append((parent, born))
         child, stamp = parent, born

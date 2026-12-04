@@ -172,3 +172,13 @@ def test_the_lineage_is_refuted_by_creation_time_not_by_pid() -> None:
     assert gone_from(line, alive=lambda pid: pid != 5, clock=stamps.get) == 5
     assert gone_from(line, alive=lambda _p: True, clock=lambda _p: None) is None, 'an unreadable stamp proves nothing'
     assert json.dumps(line)
+
+
+def test_the_lineage_ends_at_an_ancestor_whose_stamp_cannot_be_read() -> None:
+    # WS5 2026-12-04: a session launched over WMI has WmiPrvSE.exe (7972) as its root; an unprivileged caller can
+    # neither open it nor read its stamp, so pid_alive said "gone" and every wait refused as orphaned.
+    rows = {10: ('python.exe', 5), 5: ('claude.exe', 7972), 7972: ('WmiPrvSE.exe', 2036), 2036: ('svchost.exe', 0)}
+    stamps = {10: 300, 5: 100}
+    line = lineage(10, rows=rows, clock=stamps.get)
+    assert line == ((5, 100),), 'an ancestor that cannot be judged by identity is not recorded'
+    assert gone_from(line, alive=lambda pid: pid in stamps, clock=stamps.get) is None

@@ -64,6 +64,10 @@ __all__ = [
 _KILL_SIGNAL = signal.SIGTERM if os.name == 'nt' else signal.SIGKILL
 
 _STILL_ACTIVE = 259
+#: ``OpenProcess`` refused: the process EXISTS but is protected from this caller (a service such as WmiPrvSE.exe).
+_ERROR_ACCESS_DENIED = 5
+#: ``OpenProcess`` on a pid that names no process.
+_ERROR_INVALID_PARAMETER = 87
 
 #: How long :func:`kill_process_tree` waits for a signaled pid to be GONE before reporting it as a
 #: survivor. A kill is ASYNCHRONOUS on POSIX: MEASURED 2026-10-19 on an Ada compute node, a SIGKILLed
@@ -241,6 +245,11 @@ def working_set_bytes(pid: int) -> int | None:
 # --------------------------------------------------------------------------------------------
 
 
+def _last_error() -> int:
+    """The calling thread's Win32 last-error code, read right after the failing call."""
+    return int(ctypes.GetLastError())  # type: ignore[attr-defined] -- Windows only, reached only there
+
+
 def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform branch, each naming its own answer
     """Whether *pid* is a RUNNING process. THE ONLY STALENESS TEST -- never a clock.
 
@@ -249,7 +258,9 @@ def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform bra
 
     On POSIX a signal-0 probe is exact. On Windows ``os.kill(pid, 0)`` is NOT -- it answers
     affirmatively for a pid that has already exited -- so ``OpenProcess`` + ``GetExitCodeProcess``
-    is used, and only ``STILL_ACTIVE`` (259) counts.
+    is used, and only ``STILL_ACTIVE`` (259) counts. An ``OpenProcess`` refused ACCESS DENIED names a
+    live process this caller may not open, so it is alive; a recycled number is refuted by the creation
+    stamp (:func:`lab_commons.liveness.still_the_same_process`), never here.
     """
     if pid <= 0:
         return False
@@ -259,7 +270,7 @@ def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform bra
             return False
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)  # noqa: FBT003 -- bInheritHandle, positional per the Win32 signature
         if not handle:
-            return False
+            return _last_error() == _ERROR_ACCESS_DENIED  # WS5 2026-12-04: a protected LIVE ancestor read as dead
         try:
             code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
