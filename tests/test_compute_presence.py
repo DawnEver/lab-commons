@@ -488,6 +488,8 @@ def test_heavy_compute_is_the_vendor_solvers_and_nothing_else() -> None:
         'lsdyna',
         'mapdl',
         'matlab',
+        'openfoam',
+        'plecs',
         'simba',
     }
-    assert {name for name, check in CHECKS.items() if not check.heavy} == {'ngspice', 'node'}
+    assert {name for name, check in CHECKS.items() if not check.heavy} == {'freecad', 'gmsh', 'ngspice', 'node'}
