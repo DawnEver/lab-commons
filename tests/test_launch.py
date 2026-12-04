@@ -86,3 +86,49 @@ def test_a_windowless_parents_child_and_its_plain_grandchild_have_no_window(tmp_
     parent.write_text(_PARENT, encoding='utf-8')
     launch.run([str(pythonw), str(parent), sys.executable, str(reporter), str(out)], check=True, timeout=120)
     assert json.loads(out.read_text(encoding='utf-8')) == {'child': False, 'grandchild': False}
+
+
+def _fluent_parent() -> dict[str, str]:
+    return {'SLURM_JOB_ID': '7', 'SLURM_NTASKS': '4', 'SLURMD_NODENAME': 'n1', 'PATH': '/bin', 'TEMP': 'parent-temp'}
+
+
+def test_child_env_removes_prefixes_and_names_overlays_values_and_copies() -> None:
+    """dev-lab-wide #2399: the Ada Fluent child -- every ``SLURM_*`` gone, the bootstrap forced, the rest inherited."""
+    parent = _fluent_parent()
+    child = launch.child_env(
+        parent, env_set={'I_MPI_HYDRA_BOOTSTRAP': 'fork', 'TEMP': 'job-temp'}, env_unset_prefixes=('SLURM_',),
+        env_unset=('PATH',),
+    )  # fmt: skip
+    assert child == {'SLURMD_NODENAME': 'n1', 'TEMP': 'job-temp', 'I_MPI_HYDRA_BOOTSTRAP': 'fork'}
+    assert parent == _fluent_parent(), 'the base is never changed'
+
+
+def test_child_env_refuses_an_empty_prefix_that_would_clear_everything() -> None:
+    with pytest.raises(ValueError, match='env_unset_prefixes'):
+        launch.child_env({'A': '1'}, env_unset_prefixes=('',))
+
+
+@pytest.mark.parametrize('call', ['run', 'popen'])
+def test_the_overlay_reaches_the_child_only(monkeypatch: pytest.MonkeyPatch, call: str) -> None:
+    """A fake subprocess sees the composed env; this process's environment is unchanged; no overlay, no ``env``."""
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(subprocess, 'run' if call == 'run' else 'Popen', lambda *_a, **kw: seen.update(kw))
+    for name, value in _fluent_parent().items():
+        monkeypatch.setenv(name, value)
+    spawn = launch.run if call == 'run' else launch.popen
+    spawn(['fluent'], env_set={'I_MPI_HYDRA_BOOTSTRAP': 'fork'}, env_unset_prefixes=('SLURM_',))
+    env = seen['env']
+    assert isinstance(env, dict)
+    assert not any(k.startswith('SLURM_') for k in env)
+    assert env['I_MPI_HYDRA_BOOTSTRAP'] == 'fork'
+    assert env['SLURMD_NODENAME'] == 'n1'
+    import os  # noqa: PLC0415 -- the test reads the parent environment to prove it unchanged
+
+    assert os.environ['SLURM_JOB_ID'] == '7'
+    assert 'I_MPI_HYDRA_BOOTSTRAP' not in os.environ or os.environ['I_MPI_HYDRA_BOOTSTRAP'] != 'fork'
+    seen.clear()
+    spawn(['x'], env={'SLURM_X': '1', 'K': 'v'}, env_unset_prefixes=('SLURM_',))
+    assert seen['env'] == {'K': 'v'}, "a caller's own env is the base when given"
+    seen.clear()
+    spawn(['x'])
+    assert 'env' not in seen, 'no overlay: the child inherits as before'

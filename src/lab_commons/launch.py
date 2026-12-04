@@ -26,6 +26,13 @@ A SHELL LINE RUNS AS AN OWNED TREE THROUGH ``python -m lab_commons.launch -- <co
 for hours past the bound. Started through this door, the command is the door's child: when ``timeout`` ends the
 door at the bound, or the command ends leaving a forked child behind, the whole tree goes with it.
 
+A CHILD'S ENVIRONMENT IS COMPOSED FOR THE CHILD ALONE (#2399, the Ada Fluent recipe: every ``SLURM_*`` removed and
+``I_MPI_HYDRA_BOOTSTRAP=fork`` set, or Intel MPI asks Slurm for a step and hangs). :func:`run` and :func:`popen` take
+``env_set`` (values set or overridden), ``env_unset`` (names removed) and ``env_unset_prefixes`` (every name starting
+with one removed); :func:`child_env` composes them over the caller's ``env`` or, without one, a copy of the inherited
+environment (:func:`lab_commons.hostenv.inherited`, the ENV-IS-READ-ONCE entry). The parent's environment is never
+changed; with none of the three the child inherits exactly as before.
+
 A PROCESS ENDS ITSELF AT ITS DEADLINE: :func:`deadline` arms a watchdog that, at the declared time, prints one line
 naming why, stops this process's descendants and exits -- so a hook never waits unbounded on stdin, a lock or a
 network call. Stdlib only; ``subprocess`` is resolved at call time, so a test patching ``subprocess.run`` sees it.
@@ -41,9 +48,12 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-__all__ = ['USAGE', 'Deadline', 'console_attached', 'deadline', 'main', 'popen', 'run']
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+__all__ = ['USAGE', 'Deadline', 'child_env', 'console_attached', 'deadline', 'main', 'popen', 'run']
 
 #: ``subprocess.CREATE_NO_WINDOW``, spelled so the module imports where that name does not exist.
 CREATE_NO_WINDOW: Final = 0x08000000
@@ -138,19 +148,63 @@ def _prepared(kwargs: dict[str, Any], *, outlive: bool, waited: bool) -> bool:
     return True
 
 
-def run(*args: Any, outlive: bool = False, **kwargs: Any) -> subprocess.CompletedProcess[Any]:  # noqa: ANN401 -- subprocess.run's own signature
+def child_env(
+    base: Mapping[str, str], *, env_set: Mapping[str, str] | None = None, env_unset: Iterable[str] = (),
+    env_unset_prefixes: Iterable[str] = (),
+) -> dict[str, str]:  # fmt: skip
+    """A new environment composed from *base*, which is never changed.
+
+    Drops each *env_unset* name and every name starting with an *env_unset_prefixes* entry, then sets *env_set* over
+    the rest. An empty prefix (it would clear everything) is refused.
+    """
+    prefixes = tuple(env_unset_prefixes)
+    if '' in prefixes:
+        msg = 'env_unset_prefixes holds an empty prefix, which would remove every variable; name the prefix'
+        raise ValueError(msg)
+    names = set(env_unset)
+    kept = {k: v for k, v in base.items() if k not in names and not k.startswith(prefixes)}
+    return kept | dict(env_set or {})
+
+
+def _composed(
+    kwargs: dict[str, Any], env_set: Mapping[str, str] | None, env_unset: Iterable[str], prefixes: Iterable[str],
+) -> None:  # fmt: skip
+    """Put the child's composed ``env`` in *kwargs* when an overlay or removal is declared; else leave it."""
+    env_unset, prefixes = tuple(env_unset), tuple(prefixes)
+    if env_set is None and not env_unset and not prefixes:
+        return
+    from lab_commons.hostenv import inherited  # noqa: PLC0415 -- read only when a child's env is composed
+
+    base = kwargs.get('env')
+    kwargs['env'] = child_env(inherited() if base is None else base, env_set=env_set, env_unset=env_unset,
+                              env_unset_prefixes=prefixes)  # fmt: skip
+
+
+def run(
+    *args: Any,  # noqa: ANN401 -- subprocess.run's own signature
+    outlive: bool = False, env_set: Mapping[str, str] | None = None, env_unset: Iterable[str] = (),
+    env_unset_prefixes: Iterable[str] = (),
+    **kwargs: Any,  # noqa: ANN401 -- the subprocess keywords
+) -> subprocess.CompletedProcess[Any]:  # fmt: skip
     """:func:`subprocess.run` through the door: a waited child that opens no window and dies with this process."""
+    _composed(kwargs, env_set, env_unset, env_unset_prefixes)
     _prepared(kwargs, outlive=outlive, waited=True)
     return subprocess.run(*args, **kwargs)  # noqa: PLW1510 -- the caller decides check
 
 
-def popen(*args: Any, outlive: bool = False, **kwargs: Any) -> subprocess.Popen[Any]:  # noqa: ANN401 -- Popen's own signature
+def popen(
+    *args: Any,  # noqa: ANN401 -- Popen's own signature
+    outlive: bool = False, env_set: Mapping[str, str] | None = None, env_unset: Iterable[str] = (),
+    env_unset_prefixes: Iterable[str] = (),
+    **kwargs: Any,  # noqa: ANN401 -- the subprocess keywords
+) -> subprocess.Popen[Any]:  # fmt: skip
     """:class:`subprocess.Popen` through the door: a managed child that opens no window and dies with this process.
 
     ``outlive=True``: the child is meant to outlive this process (a detached runner, a held session) and leaves its
     tree. Every other child is killed with this process: however it ends (Windows), at its exit or at
     ``SIGTERM``/``SIGHUP`` (POSIX).
     """
+    _composed(kwargs, env_set, env_unset, env_unset_prefixes)
     owned = _prepared(kwargs, outlive=outlive, waited=False)
     child = subprocess.Popen(*args, **kwargs)
     if owned:

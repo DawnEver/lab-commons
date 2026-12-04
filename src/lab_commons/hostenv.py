@@ -11,6 +11,10 @@ configuration itself lives, so no configuration can hold it, and a test relocate
 process it spawns, which only the environment reaches (the family's test fixtures set it; no host and no CI
 workflow does). A value that changes a result or a behavior (class A) is configuration, and a test switch (class C)
 a pytest option; neither is added here, because this module would then be the laundering door the rule closes.
+
+THE INHERITED ENVIRONMENT (:func:`inherited`) is read here too, as a COPY, for the one consumer that must pass it on
+whole: a child the launch door composes an environment for (:func:`lab_commons.launch.child_env`, #2399). It is
+forwarded, never interpreted, so no fact enters lab-commons through it.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = ['HEAVY_APPROVED_ENV', 'HOME_ENV', 'XDG_CONFIG_ENV', 'Host', 'context']
+__all__ = ['HEAVY_APPROVED_ENV', 'HOME_ENV', 'XDG_CONFIG_ENV', 'Host', 'context', 'inherited']
 
 #: Relocates the machine home (``~/.motronics``): a test's own, or a copy the operator points a run at.
 HOME_ENV: Final = 'MOTRONICS_HOME'
@@ -62,3 +66,8 @@ def context(env: Mapping[str, str] | None = None) -> Host:
         uv_cache_dir=env.get('UV_CACHE_DIR', ''),
         xdg_cache_home=env.get('XDG_CACHE_HOME', ''),
     )
+
+
+def inherited() -> dict[str, str]:
+    """A copy of this process's environment, read now: the base a child's composed environment starts from."""
+    return dict(os.environ)
