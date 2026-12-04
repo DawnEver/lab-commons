@@ -261,7 +261,14 @@ def test_the_family_catalogue_loads_and_names_the_measured_femm_release() -> Non
     assert Path(table['femm'].releases[NEW]['linux'].binary).name == toolchecks.FEMM_HEADLESS['linux']
     assert set(table) <= set(toolchecks.CHECKS), 'a catalogued tool is verified by its probe'
     users = {name for name, tool in table.items() if tool.mode == 'user-installed'}
-    assert users == {'jmag', 'matlab', 'aedt', 'fluent', 'mapdl', 'lsdyna'}
+    assert users == {'jmag', 'matlab', 'aedt', 'fluent', 'mapdl', 'lsdyna'} | {
+        'plecs',
+        'simba',
+        'openfoam',
+        'ngspice',
+        'freecad',
+        'gmsh',
+    }, 'D524: every third-party program the family runs is catalogued, the one vendor-program list'
     assert all(toolchecks.CHECKS[name].within for name in users), 'a user-installed tool is probed under its home'
     assert {table[name].vendor for name in ('aedt', 'fluent', 'mapdl', 'lsdyna')} == {'ansys'}
 
@@ -270,7 +277,7 @@ def test_the_family_catalogue_loads_and_names_the_measured_femm_release() -> Non
     ('text', 'refusal'),
     [
         ('[femm]\nmode = "bundled"', 'mode'),
-        ('[plecs]\nmode = "user-installed"', 'no lab-commons probe for plecs'),
+        ('[solverx]\nmode = "user-installed"', 'no lab-commons probe for solverx'),
         ('[jmag]\nmode = "user-installed"\n[jmag.releases."25.2".windows]\nkind = "zip"', 'no releases'),
         ('[femm]\nmode = "managed"', 'states its releases'),
         ('[femm]\nmode = "managed"\nvendor = "x"\n[femm.releases."5.0".windows]\nkind = "zip"', 'vendor'),
