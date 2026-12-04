@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import stat
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -24,6 +26,7 @@ from lab_commons.home import home, part
 __all__ = [
     'BOX_ENV',
     'SCHEMA_VERSION',
+    'LedgerFull',
     'LedgerVersionRefused',
     'box_path',
     'checkout_of',
@@ -146,7 +149,7 @@ def connect() -> sqlite3.Connection:
         _refuse_untrusted(one)
     con = sqlite3.connect(path, timeout=_LOCK_S, isolation_level=None)
     try:
-        with _FIRST_OPEN:  # threads of one process queue here; other processes are met by the retry below
+        with _FIRST_OPEN, _named_when_full():  # threads of one process queue here; other processes: the retry below
             _set_up(con)
     except BaseException:
         con.close()
@@ -274,13 +277,60 @@ _ADDED: Final = {
 @contextmanager
 def immediate(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """One ``BEGIN IMMEDIATE`` transaction: committed on exit, rolled back on any exception."""
-    con.execute('BEGIN IMMEDIATE')
+    with _named_when_full():
+        con.execute('BEGIN IMMEDIATE')
+        try:
+            yield con
+        except BaseException:
+            if con.in_transaction:
+                con.execute('ROLLBACK')
+            raise
+        con.execute('COMMIT')
+
+
+#: SQLite's text for SQLITE_FULL, the one shape :class:`LedgerFull` names.
+_FULL: Final = 'database or disk is full'
+
+
+class LedgerFull(Refused):
+    """SQLITE_FULL on the ledger: named with its file, both volumes it may have filled, and the door.
+
+    SQLite raises it when the file's volume is full, when its TEMP volume is (sorts and statement journals spill
+    there; ``TEMP``/``TMP`` on Windows, often C: while the free space is elsewhere), or at ``max_page_count``. A bare
+    "database or disk is full" names none of them (a downstream sync, 2026-12-04: 232 GB free, no cause, no door).
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        temp = Path(tempfile.gettempdir())
+        super().__init__(
+            f'box ledger {path} is full (SQLITE_FULL): its volume has {_free(path)} free, the SQLite temp directory '
+            f'{temp} has {_free(temp)} free, and a per-user disk quota or the page cap can also say it. Door: free '
+            f'whichever volume is short (or point TEMP/TMP at one with room); if both have room, read '
+            f'`PRAGMA page_count; PRAGMA max_page_count; PRAGMA freelist_count; PRAGMA integrity_check` on {path} '
+            f'(and the size of its -wal) -- a corrupt one is moved aside, and the next open writes it afresh: a ledger '
+            f'holds only live claims'
+        )
+
+
+def _free(path: Path) -> str:
+    """The free space on *path*'s volume (its nearest existing parent's), in GiB, or why it could not be read."""
+    where = next((one for one in (path, *path.parents) if one.exists()), path)
     try:
-        yield con
-    except BaseException:
-        con.execute('ROLLBACK')
-        raise
-    con.execute('COMMIT')
+        return f'{shutil.disk_usage(where).free / 1024**3:.2f} GiB'
+    except OSError as exc:
+        return f'an unreadable amount ({exc})'
+
+
+@contextmanager
+def _named_when_full() -> Iterator[None]:
+    """Re-raise SQLITE_FULL as :class:`LedgerFull`; every other error passes unchanged."""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if _FULL not in str(exc):
+            raise
+        raise LedgerFull(box_path()) from exc
 
 
 def read(con: sqlite3.Connection) -> list[Holding]:
