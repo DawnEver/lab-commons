@@ -997,7 +997,7 @@ def test_the_live_throttle_is_the_ceilings_free_room_bounded_by_the_tasks_and_th
 
 
 def test_the_live_throttle_never_lifts_the_account_past_its_concurrent_core_ceiling() -> None:
-    """U-HPC-CONCURRENT (2026-12-03): at most the grant's ``concurrent_cores`` run at once, whatever the quota frees."""
+    """U-HPC-CONCURRENT (2026-12-03/04): at most the grant's ``concurrent_cores`` run at once, whatever is free."""
     snapshot = parse_snapshot(IDLE + 'acct-free|1|1|1G|N/A\n' * 10)  # 10 one-core tasks running on the account
     small = Cost(cpus=1, mem_gb=1)
     assert live_throttle(snapshot, small, running=2, unfinished=100, ceiling=16) == 2 + 6, '16 - 10 running'

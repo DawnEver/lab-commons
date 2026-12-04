@@ -25,8 +25,8 @@ THREE NUMBERS ARE DECIDED, IN THIS ORDER.
    one ``--qos``, so a candidate needing another QOS is never merged in.
 3. **Throttle** -- concurrent tasks = the account's HEADROOM now (its ceiling less what every job of the
    caller's on it holds, whatever submitted it) divided by one task's cost, at least one. The ceiling is the
-   cluster's quota held to the grant's declared ``concurrent_cores`` (U-HPC-CONCURRENT, user ruling 2026-12-03:
-   what runs AT ONCE is capped, never a day's total). Measured
+   cluster's quota held to the grant's ``concurrent_cores`` (U-HPC-CONCURRENT, user rulings 2026-12-03/04:
+   what runs AT ONCE is capped, never a day's total; 16 by default on a verification grant, none on research). Measured
    2026-10-16: a 52-task array asked 352 GB a task of a 360 GB ceiling, came out ``%1`` from the ceiling,
    and pended an hour on ``AssocGrpMemLimit`` behind 232 GB held by the account's other jobs. The plan
    records that headroom as ``room``; a FIRST round with ``room`` 0 is not submitted

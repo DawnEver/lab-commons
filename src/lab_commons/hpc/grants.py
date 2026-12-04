@@ -59,7 +59,8 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     role = "research"                    # matched against [hpc] reach
     owner = "A. Person"                  # optional: who holds the account
     priority = 0                         # optional; breaks a tie between equally fast grants
-    concurrent_cores = 16                # optional (default 16): the most cores its pending + running jobs hold
+    concurrent_cores = 16                # optional: the most cores its pending + running jobs hold at once;
+                                         # default 16 on a "verification" grant, none (quota only) on any other
 
     [hpc.paging]                         # optional; undeclared, placement ignores size and region
     page_cpus = 8                        # one page: a SMALL task fits it
@@ -118,9 +119,13 @@ COMMENT_PREFIX: Final = 'lc:session='
 #: The session this process submits for; the one source of the tag.
 SESSION_ENV: Final = 'LC_HPC_SESSION'
 
-#: The cores a grant's pending and running jobs may hold AT ONCE when its ``[[hpc.grant]]`` declares no
-#: ``concurrent_cores`` (U-HPC-CONCURRENT, user ruling 2026-12-03: "at most 16 cores at once", never a day's total).
-DEFAULT_CONCURRENT_CORES: Final = 16
+#: The role of a grant that serves the forge's tests: its concurrency is capped by default.
+VERIFICATION_ROLE: Final = 'verification'
+#: The cores a VERIFICATION grant's pending and running jobs may hold AT ONCE when its ``[[hpc.grant]]`` declares
+#: no ``concurrent_cores`` (U-HPC-CONCURRENT: 2026-12-03 "at most 16 cores at once", never a day's total;
+#: 2026-12-04 "16 cores because verification's main job is testing -- research accounts get no cap"). A grant of
+#: any other role has no ceiling unless it declares one.
+DEFAULT_VERIFICATION_CONCURRENT_CORES: Final = 16
 
 #: The rule a refusal of an unreached account names.
 ACCESS_RULE: Final = 'HPC-ACCESS-BY-ROLE'
@@ -279,8 +284,8 @@ class Grant:
     exclude_nodes: tuple[str, ...] = ()
     #: The most cores this account's pending and running jobs may hold at once; admission and every throttle
     #: are held to it (:func:`lab_commons.hpc.plan.headroom`), the cluster's own quota still binding below it.
-    #: A declared grant carries :data:`DEFAULT_CONCURRENT_CORES` unless it says otherwise; ``None`` (a grant built
-    #: in code) is no ceiling beyond the quota.
+    #: A declared ``verification`` grant carries :data:`DEFAULT_VERIFICATION_CONCURRENT_CORES` unless it says
+    #: otherwise; ``None`` -- any other role undeclared, or a grant built in code -- is no ceiling beyond the quota.
     concurrent_cores: int | None = None
     #: The QOS this Slurm account asks wherever :attr:`qos` maps no partition (``uon-free`` holds only ``free``).
     account_qos: str = ''
@@ -492,8 +497,9 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
         )
         raise ValueError(msg)
     billed, budget, account_qos = cluster['slurm_accounts'][account]
-    cores = raw.get('concurrent_cores', DEFAULT_CONCURRENT_CORES)
-    if not isinstance(cores, int) or isinstance(cores, bool) or cores < 1:
+    capped = DEFAULT_VERIFICATION_CONCURRENT_CORES if raw['role'] == VERIFICATION_ROLE else None
+    cores = raw.get('concurrent_cores', capped)
+    if cores is not None and (not isinstance(cores, int) or isinstance(cores, bool) or cores < 1):
         msg = f'{source}: [[hpc.grant]] {user!r} concurrent_cores is a whole number of cores >= 1, got {cores!r}'
         raise ValueError(msg)
     return Grant(

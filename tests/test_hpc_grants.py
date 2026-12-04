@@ -20,7 +20,7 @@ from lab_commons.hpc import cluster as cluster_module
 from lab_commons.hpc.builds import Builds
 from lab_commons.hpc.cluster import Unreachable, failover_runner, render_script
 from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
-from lab_commons.hpc.grants import DEFAULT_CONCURRENT_CORES, Grant, Machine, Session, load_grants
+from lab_commons.hpc.grants import DEFAULT_VERIFICATION_CONCURRENT_CORES, Grant, Machine, Session, load_grants
 from lab_commons.hpc.jobs import built_config, plan_job
 from lab_commons.hpc.needsets import Vocabulary
 from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan, spend
@@ -257,9 +257,17 @@ def test_headroom_is_held_to_the_grants_concurrent_core_ceiling_pending_and_runn
     assert headroom(_snap()) == 96, 'PLANTED CONTROL: no ceiling, the quota alone'
 
 
-def test_a_grant_declares_its_concurrent_cores_and_defaults_to_sixteen() -> None:
-    assert load_grants(tomllib.loads(_grant())).grants[0].concurrent_cores == DEFAULT_CONCURRENT_CORES == 16
+def _verification(**extra: object) -> str:
+    return _grant(**extra).replace('"r"', '"verification"')
+
+
+def test_only_a_verification_grant_is_capped_by_default_and_a_declared_ceiling_wins() -> None:
+    """U-HPC-CONCURRENT (2026-12-04): 16 at once because verification's main job is testing; research has no cap."""
+    verifier = load_grants(tomllib.loads(_verification())).grants[0]
+    assert verifier.concurrent_cores == DEFAULT_VERIFICATION_CONCURRENT_CORES == 16
+    assert load_grants(tomllib.loads(_grant())).grants[0].concurrent_cores is None, 'research: quota only'
     assert load_grants(tomllib.loads(_grant(concurrent_cores='48'))).grants[0].concurrent_cores == 48
+    assert load_grants(tomllib.loads(_verification(concurrent_cores='32'))).grants[0].concurrent_cores == 32
 
 
 # -- allocation ------------------------------------------------------------------------------------------
