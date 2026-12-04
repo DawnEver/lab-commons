@@ -13,7 +13,6 @@ the host declares. ``tests/test_compute_toolchecks_launch_nothing.py`` holds eve
 
 from __future__ import annotations
 
-import contextlib
 import importlib.machinery
 import importlib.metadata
 import importlib.util
@@ -365,11 +364,15 @@ def simba_within(home: Path) -> tuple[str, Path] | None:
     return ('declared home', init) if init.is_file() else None
 
 
-def simba_version(_path: Path) -> tuple[str, str] | None:
-    """The installed ``aesim.simba`` distribution's version."""
-    with contextlib.suppress(importlib.metadata.PackageNotFoundError):
-        return 'package metadata', importlib.metadata.version('aesim.simba')
-    return None
+def simba_version(path: Path) -> tuple[str, str] | None:
+    """The version of the ``aesim.simba`` distribution installed where *path* (``<site>/aesim/simba/__init__.py``) is.
+
+    Read off that site-packages' own dist-info, never through this interpreter's import path: a declared home
+    stamps ITS release, not the running venv's.
+    """
+    site = path.parent.parent.parent  # <site>/aesim/simba/__init__.py
+    found = next(iter(importlib.metadata.distributions(name='aesim.simba', path=[str(site)])), None)
+    return ('package metadata', found.version) if found is not None else None
 
 
 def simba_smoke(path: Path) -> tuple[bool, str]:
@@ -444,10 +447,19 @@ def _binary_in(places: Iterable[Path], binary: str) -> Path | None:
     return next((exe for place in places for exe in (place / binary, place / f'{binary}.exe') if exe.is_file()), None)
 
 
+_RUNS: Final = re.compile(r'(\d+)')
+
+
+def _release_order(path: Path) -> tuple[tuple[int, int, str], ...]:
+    """*path* as runs of text and numbers, each number compared as a number: ``openfoam11`` above ``openfoam9``."""
+    runs = _RUNS.split(path.as_posix().lower())
+    return tuple((1, int(run), '') if run.isdecimal() else (0, 0, run) for run in runs)
+
+
 def _newest_first(pattern: Path) -> list[Path]:
-    """Every directory an absolute glob *pattern* matches, the last-sorted (the newest release) first."""
+    """Every directory an absolute glob *pattern* matches, the newest release (by its numbers) first."""
     anchor = Path(pattern.anchor)
-    return sorted(anchor.glob(pattern.relative_to(anchor).as_posix()), reverse=True)
+    return sorted(anchor.glob(pattern.relative_to(anchor).as_posix()), key=_release_order, reverse=True)
 
 
 def _binary(tool: str, platform: str) -> str:
@@ -477,7 +489,9 @@ def plain_within(tool: str, *, platform: str = sys.platform) -> Callable[[Path],
         places = [
             place
             for rel in relative
-            for place in (sorted(home.glob(rel), reverse=True) if _GLOB & set(rel) else [home / rel])
+            for place in (
+                sorted(home.glob(rel), key=_release_order, reverse=True) if _GLOB & set(rel) else [home / rel]
+            )
         ]
         exe = _binary_in(places, _binary(tool, platform))
         return ('declared home', exe) if exe else None

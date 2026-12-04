@@ -76,3 +76,41 @@ def test_the_free_programs_are_light_and_the_solvers_heavy() -> None:
     assert CHECKS['openfoam'].heavy, 'a CFD solver is heavy compute though it needs no license'
     assert not CHECKS['freecad'].heavy
     assert not CHECKS['gmsh'].heavy
+
+
+@pytest.mark.parametrize(('older', 'newer'), [('openfoam9', 'openfoam11'), ('PLECS 2.9', 'PLECS 2.10')])
+def test_the_newest_release_is_ordered_by_number_never_by_letter(
+    older: str, newer: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lexical sort ranks ``openfoam9`` above ``openfoam11``; a release's numbers are compared as numbers."""
+    monkeypatch.setattr(toolchecks.shutil, 'which', lambda _binary: None)
+    monkeypatch.setitem(toolchecks._INSTALL_DIRS, 'plecs', {'windows': (f'{tmp_path.as_posix()}/*',)})
+    _plant(tmp_path, f'{older}/PLECS.exe')
+    exe = _plant(tmp_path, f'{newer}/PLECS.exe')
+    assert plain_find('plecs', platform='win32')() == ('install dir', exe)
+
+
+def _simba_home(root: Path, version: str) -> Path:
+    init = _plant(root, 'aesim/simba/__init__.py')
+    meta = root / f'aesim_simba-{version}.dist-info' / 'METADATA'
+    meta.parent.mkdir(parents=True)
+    meta.write_text(f'Metadata-Version: 2.1\nName: aesim.simba\nVersion: {version}\n', encoding='utf-8')
+    return init
+
+
+def test_simba_reads_the_version_of_the_site_packages_it_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each declared home stamps ITS OWN distribution's version, read off its dist-info -- never this interpreter's."""
+    monkeypatch.setattr(toolchecks.importlib.metadata, 'version', _never_imported)
+    one, two = _simba_home(tmp_path / 'one', '2024.1'), _simba_home(tmp_path / 'two', '2025.3')
+    assert CHECKS['simba'].version(one) == ('package metadata', '2024.1')
+    assert CHECKS['simba'].version(two) == ('package metadata', '2025.3')
+    assert CHECKS['simba'].version(_plant(tmp_path / 'bare', 'aesim/simba/__init__.py')) is None, (
+        'PLANTED CONTROL: a package with no dist-info beside it states no version'
+    )
+
+
+def _never_imported(_name: str) -> str:
+    msg = 'the running interpreter was asked for its simba version'
+    raise AssertionError(msg)
