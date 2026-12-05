@@ -150,7 +150,7 @@ def unreachable(capacity: Capacity, held: Sequence[Holding], reading: Reading, d
         return None
     need = float(demand.get('mem_gb', 0.0))
     most = _released(reading, held).available_bytes / GB
-    if need <= most and fits(capacity, [], _released(reading, held), Demand({**demand, 'mem_gb': 0.0})):
+    if need <= most:  # the memory fits: what keeps it out (idle cores, a seat) frees in time, so it waits
         return None
     return (
         f'needs {need:.1f} GB; this box has at most {most:.1f} GB free outside the ledger, so it cannot start even '
