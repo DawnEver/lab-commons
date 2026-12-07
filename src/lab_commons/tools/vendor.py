@@ -19,11 +19,17 @@ AN UNRECORDED INSTALL IS NAMED, NEVER SILENT. A tool installed under the family 
 inside msys64 and ngspice 47 were, on one workstation, and an agent nearly reinstalled OpenFOAM. :func:`unrecorded`
 walks the root for installs each tool's own ``within`` reader verifies, and :func:`unrecorded_row` names the
 host-file row to add through a hosts-config pull request.
+
+A STALE RENDER IS NAMED. The machine file records the hosts-config commit it was rendered from (``[devhost]
+source_sha``, written by dev-lab's ``devhost render``); :func:`stale_render` compares it with the clone's
+``origin/main`` -- a bounded local git read, no network, silent on any failure -- so a host-file row merged after the
+render is not mistaken for one this machine has.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -42,10 +48,12 @@ from lab_commons.tools.managed import STAGING
 __all__ = [
     'HOST_TABLE',
     'SCAN_DEPTH',
+    'SOURCE_SHA',
     'UNFILLED',
     'Declared',
     'declared_home',
     'record',
+    'stale_render',
     'unrecorded',
     'unrecorded_row',
 ]
@@ -57,9 +65,15 @@ HOST_TABLE: Final = 'devhost'
 #: lab-commons never imports dev-lab.
 UNFILLED: Final = 'FILL-ON-THIS-MACHINE'
 
+#: The ``[devhost]`` key holding the hosts-config commit the machine file was rendered from (dev-lab writes it).
+SOURCE_SHA: Final = 'source_sha'
+
 #: How many directories deep under the tool root a tool's binary may sit: OpenFOAM inside msys64 is
 #: ``msys64/home/<user>/OpenFOAM/OpenFOAM-v2606/platforms/<arch>/bin/blockMesh.exe`` (8).
 SCAN_DEPTH: Final = 10
+
+#: The bound on each local git read of the stale-render check, in seconds.
+GIT_TIMEOUT_S: Final = 5.0
 
 #: Directories an install keeps its binary in, walked first so a found install prunes the rest of its tree.
 _BINARY_DIRS: Final = frozenset({'bin', 'platforms'})
@@ -226,3 +240,42 @@ def unrecorded_row(tool: Tool, install: Path, *, machine: Mapping[str, Any] | No
         f'-- add [dev.vendors.{tool.vendor}] home = "{install.as_posix()}" to hosts/{_host(machine)}.toml through a '
         'hosts-config pull request, then render the machine file'
     )
+
+
+def _git(clone: Path, *args: str) -> str | None:
+    """``git -C clone <args>``'s answer, bounded; ``None`` on any failure (the caller fails open)."""
+    try:
+        done = subprocess.run(
+            ['git', '-C', str(clone), *args],  # noqa: S607
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            check=False,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def stale_render(machine: Mapping[str, Any] | None = None) -> str | None:
+    """``STALE: rendered from <sha>, main is <sha> -- re-render: <command>`` when the render lags hosts-config main.
+
+    ``None`` when it does not, or when the answer cannot be read cheaply (no ``source_sha``, no clone, no
+    ``origin/main``): a bounded local read, never the network.
+    """
+    own = (config.machine() if machine is None else machine).get(HOST_TABLE, {})
+    sha, source = own.get(SOURCE_SHA), own.get('source')
+    if not sha or not source or not Path(source).is_dir():
+        return None
+    main = _git(Path(source), 'rev-parse', '--verify', '-q', 'origin/main^{commit}')
+    if main is None or main == sha:
+        return None
+    common = _git(Path(source), 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    clone = Path(common).parent if common else Path(source)
+    door = (
+        f'python -m dev_lab.dev.devhost render --host {own.get("host") or "<machine>"} '
+        f'--from {clone.resolve().as_posix()} --write (after git -C {clone.resolve().as_posix()} switch main && '
+        'git pull --ff-only)'
+    )
+    return f'STALE: rendered from {sha[:12]}, main is {main[:12]} -- re-render: {door}'

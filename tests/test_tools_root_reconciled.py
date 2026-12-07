@@ -7,6 +7,8 @@ to every probe, and an agent nearly reinstalled OpenFOAM. The scan walks the too
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Final
@@ -87,3 +89,31 @@ def test_tools_list_and_check_never_say_none_silently_over_a_verified_install(
     assert f'[dev.vendors.openfoam] home = "{foam.as_posix()}"' in line
     main(['check', 'openfoam', '--repo', str(tmp_path)])
     assert f'[dev.vendors.openfoam] home = "{foam.as_posix()}"' in capsys.readouterr().out
+
+
+def _git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(
+        [shutil.which('git') or 'git', *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=60
+    )
+    return done.stdout.strip()
+
+
+def test_a_render_older_than_hosts_config_main_is_stale_naming_the_re_render(tmp_path: Path) -> None:
+    source = tmp_path / 'hosts-config'
+    machine = _rendered(tmp_path)
+    _git(source, 'init', '-q', '-b', 'main')
+    ident = ('-c', 'user.name=t', '-c', 'user.email=t@example')
+    _git(source, 'add', '.')
+    _git(source, *ident, 'commit', '-q', '-m', 'one')
+    old = _git(source, 'rev-parse', 'HEAD')
+    _git(source, *ident, 'commit', '-q', '--allow-empty', '-m', 'two')
+    new = _git(source, 'rev-parse', 'HEAD')
+    _git(source, 'update-ref', 'refs/remotes/origin/main', new)
+    machine['devhost']['source_sha'] = old  # type: ignore[index]
+    said = vendor.stale_render(machine)
+    assert said is not None
+    assert said.startswith(f'STALE: rendered from {old[:12]}, main is {new[:12]} -- re-render: ')
+    assert f'--host T --from {source.resolve().as_posix()} --write' in said
+    machine['devhost']['source_sha'] = new  # type: ignore[index]
+    assert vendor.stale_render(machine) is None, 'PLANTED CONTROL: a render of main is fresh'
+    assert vendor.stale_render(_rendered(tmp_path / 'no-git', sha=old)) is None, 'fail-open: no clone, no claim'

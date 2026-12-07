@@ -152,9 +152,12 @@ def _list(args: argparse.Namespace) -> int:
         }
         for name, tool in sorted(table.items())
     }
+    stale = vendor.stale_render()
     if args.json:
-        emit(json.dumps({'root': str(home.tools()), 'tools': rows}, indent=1))
+        emit(json.dumps({'root': str(home.tools()), 'stale': stale, 'tools': rows}, indent=1))
         return 0
+    if stale:
+        emit(stale)
     emit(f'managed tool root: {home.tools()}')
     for name, row in rows.items():
         emit(f'{name} ({row["mode"]}): {row["here"]}')
@@ -169,6 +172,8 @@ def _check(args: argparse.Namespace) -> int:
         emit(f'tools check refused: no probe for {unknown}; probed: {sorted(CHECKS)}', err=True)
         return 2
     declared, source = _requirements(args.repo)
+    if stale := vendor.stale_render():
+        emit(stale)
     emit(f'requirements: {source}')
     table = _table()
     unrecorded = vendor.unrecorded(table[tool] for tool in tools if tool in table)
