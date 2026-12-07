@@ -8,8 +8,9 @@ quota, the reaped leases and every stray directory -- exactly what the forge tic
 THE GUARD (:func:`guard`), before ``tree acquire`` and ``run submit``: the quota is read
 (:data:`lab_commons.hpc.home.QUOTA_SCRIPT`); at :data:`~lab_commons.hpc.home.QUOTA` ``soft`` the expired leases are
 reaped FIRST and the quota re-read, then a warning names the usage; at ``hard`` the verb is REFUSED by name,
-``HOME-QUOTA-HARD``, with the usage and the home's top consumers. An unreadable quota is warned and never read
-as zero.
+``HOME-QUOTA-HARD``, with the usage and the home's top consumers. Only a MEASURED figure alarms: a failed
+``mmlsquota`` falls back to ``quota -w`` then the home's ``df`` (:func:`lab_commons.hpc.home.parse_usage`), and when
+every reader fails the usage is warned as unmeasured, naming each exit -- never read as zero, never as hard.
 
 WHERE IT RUNS. On a login node (``sbatch`` on PATH) it uses that node's shell; elsewhere it reaches the cluster over
 ``ssh`` -- ``--at user@host`` names the target directly and needs no machine file, else ``--grant <user>`` picks a
@@ -33,6 +34,7 @@ from lab_commons.hpc.home import (
     QUOTA,
     QUOTA_SCRIPT,
     Consumer,
+    Reading,
     Usage,
     census_script,
     parse_census,
@@ -60,8 +62,8 @@ def _warn(text: str) -> None:
     emit(text, err=True)
 
 
-def read_usage(run: Runner) -> Usage | None:
-    """The home quota as the cluster reports it; ``None`` when nothing answered."""
+def read_usage(run: Runner) -> Reading:
+    """The home quota as the cluster reports it: the usage measured, else why it is unmeasured."""
     return parse_usage(run(QUOTA_SCRIPT, None))
 
 
@@ -76,13 +78,14 @@ def _top(consumers: Iterable[Consumer], n: int = 6) -> str:
 
 def guard(run: Runner, act: str, *, now: float, say: Say = _warn) -> Usage | None:
     """Reap at ``soft``, refuse *act* at ``hard`` (:class:`QuotaRefused`); the usage it judged, ``None`` unread."""
-    usage = read_usage(run)
+    reading = read_usage(run)
+    usage = reading.usage
     if usage is None:
-        say(f'HOME-QUOTA: the home quota is unreadable; {act} proceeds unguarded')
+        say(f'HOME-QUOTA: the home usage is {reading.cause}; {act} proceeds unguarded')
         return None
     if usage.fraction() >= QUOTA.soft:
         gone = [r for r in reap(run, now=now) if r.gone]
-        usage = read_usage(run) or usage
+        usage = read_usage(run).usage or usage
         say(
             f'HOME-QUOTA-SOFT: the home is at {usage.fraction():.0%} of its {usage.binding()} quota '
             f'(>= {QUOTA.soft:.0%}): {usage.text()}; reaped {len(gone)} expired leased tree(s) first. '
@@ -103,21 +106,26 @@ def guard(run: Runner, act: str, *, now: float, say: Say = _warn) -> Usage | Non
 class HomeReport:
     """One home pass: the usage, the trees reaped (or kept), and the stray directories found."""
 
-    usage: Usage | None
+    reading: Reading
     reaped: list[Reaped] = field(default_factory=list)
     strays: list[Consumer] = field(default_factory=list)
 
     @property
+    def usage(self) -> Usage | None:
+        """The usage measured; ``None`` when every reader failed."""
+        return self.reading.usage
+
+    @property
     def level(self) -> str:
-        """``ok``, ``soft``, ``hard`` or ``unread`` -- the quota threshold the home is past."""
+        """``ok``, ``soft``, ``hard`` or ``unmeasured`` -- the quota threshold the home is past."""
         if self.usage is None:
-            return 'unread'
+            return 'unmeasured'
         f = self.usage.fraction()
         return 'hard' if f >= QUOTA.hard else 'soft' if f >= QUOTA.soft else 'ok'
 
     def lines(self) -> list[str]:
         """What the tick logs: the usage and level, each reap, each stray with its remedy."""
-        quota = self.usage.text() if self.usage else 'unreadable'
+        quota = f'{self.usage.text()} (by {self.reading.source})' if self.usage else self.reading.cause
         out = [f'[home] quota {quota}: {self.level}']
         out += [f'[home] {r.text()}' for r in self.reaped]
         out += [f'[home] {line}' for line in stray_text(self.strays)]
@@ -131,8 +139,7 @@ def home_pass(run: Runner, *, now: float, managed: Iterable[str] = ()) -> HomeRe
     ever removed; a stray is named, never touched.
     """
     reaped = reap(run, now=now)
-    usage = read_usage(run)
-    return HomeReport(usage, reaped, strays(census(run), managed))
+    return HomeReport(read_usage(run), reaped, strays(census(run), managed))
 
 
 def reach(at: str | None, grant: str | None) -> tuple[Runner, str]:

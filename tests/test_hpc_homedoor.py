@@ -95,7 +95,35 @@ def test_a_reap_that_frees_enough_lets_the_act_through() -> None:
 def test_an_unreadable_quota_is_warned_and_never_read_as_zero() -> None:
     said: list[str] = []
     assert homedoor.guard(Home(), 'x', now=0, say=said.append) is None
-    assert 'unreadable' in said[0]
+    assert 'unmeasured' in said[0]
+
+
+def test_a_failed_mmlsquota_beside_a_full_row_is_never_hard() -> None:
+    """Ada 2026-12-07: mmlsquota exit 19 beside a row at the limit; df reads 16%: the act proceeds, no alarm."""
+    df = (
+        '@@@ df\nFilesystem 1024-blocks Used Available Capacity Mounted on\n'
+        'dss2fs01 1048576000 167981875 880594125 17% /home\n'
+        'Filesystem Inodes IUsed IFree IUse% Mounted on\ndss2fs01 2000000 305722 1694278 16% /home\n@@@ df exit 0\n'
+    )
+    full = _quota(LIMIT).replace('@@@ quota-w\n', '@@@ mmlsquota exit 19\n@@@ quota-w\n')
+    failed = f'{full}@@@ quota-w exit 1\n{df}'
+    said: list[str] = []
+    usage = homedoor.guard(lambda c, _s=None: failed if c == QUOTA_SCRIPT else '', 'x', now=0, say=said.append)
+    assert usage is not None
+    assert usage.files == 305_722
+    assert said == []
+
+
+def test_every_read_failing_says_unmeasured_with_the_exits_never_hard() -> None:
+    failed = '@@@ fs d\n@@@ mmlsquota exit 19\n@@@ quota-w\n@@@ quota-w exit 1\n@@@ df\n@@@ df exit 1\n'
+    said: list[str] = []
+    assert homedoor.guard(lambda c, _s=None: failed if c == QUOTA_SCRIPT else '', 'x', now=0, say=said.append) is None
+    (line,) = said
+    assert 'mmlsquota exit 19' in line
+    assert 'HARD' not in line
+    report = homedoor.home_pass(lambda c, _s=None: failed if c == QUOTA_SCRIPT else '', now=0)
+    assert report.level == 'unmeasured'
+    assert 'mmlsquota exit 19' in report.lines()[0]
 
 
 def test_the_home_pass_reaps_reads_and_names_strays_but_never_a_managed_root() -> None:
