@@ -13,25 +13,42 @@ pull request -- so a home the door verifies but the host file does not name is r
 record.
 
 Each refusal names its door: ``install <tool> <version> with the vendor installer, then record it``.
+
+AN UNRECORDED INSTALL IS NAMED, NEVER SILENT. A tool installed under the family tool root
+(:func:`lab_commons.home.tools`) that the host file does not record is invisible to every probe -- OpenFOAM v2606
+inside msys64 and ngspice 47 were, on one workstation, and an agent nearly reinstalled OpenFOAM. :func:`unrecorded`
+walks the root for installs each tool's own ``within`` reader verifies, and :func:`unrecorded_row` names the
+host-file row to add through a hosts-config pull request.
 """
 
 from __future__ import annotations
 
+import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
-from lab_commons import config
+from lab_commons import config, home
 from lab_commons.compute.presence import Requirement, probe
-from lab_commons.compute.toolchecks import CHECKS, Check
+from lab_commons.compute.toolchecks import CHECKS, Check, plain_binary
 from lab_commons.home import canonical
-from lab_commons.tools.catalogue import Tool
+from lab_commons.tools.catalogue import USER_INSTALLED, Tool
 from lab_commons.tools.install import ToolReport
+from lab_commons.tools.managed import STAGING
 
-__all__ = ['HOST_TABLE', 'UNFILLED', 'Declared', 'declared_home', 'record']
+__all__ = [
+    'HOST_TABLE',
+    'SCAN_DEPTH',
+    'UNFILLED',
+    'Declared',
+    'declared_home',
+    'record',
+    'unrecorded',
+    'unrecorded_row',
+]
 
 #: The machine-file table naming this machine's host and its config-source clone (dev-lab ``devhost`` renders it).
 HOST_TABLE: Final = 'devhost'
@@ -39,6 +56,13 @@ HOST_TABLE: Final = 'devhost'
 #: dev-lab's placeholder for a home a machine has yet to fill (``dev_lab.dev.devschema.UNFILLED``), restated:
 #: lab-commons never imports dev-lab.
 UNFILLED: Final = 'FILL-ON-THIS-MACHINE'
+
+#: How many directories deep under the tool root a tool's binary may sit: OpenFOAM inside msys64 is
+#: ``msys64/home/<user>/OpenFOAM/OpenFOAM-v2606/platforms/<arch>/bin/blockMesh.exe`` (8).
+SCAN_DEPTH: Final = 10
+
+#: Directories an install keeps its binary in, walked first so a found install prunes the rest of its tree.
+_BINARY_DIRS: Final = frozenset({'bin', 'platforms'})
 
 
 @dataclass(frozen=True)
@@ -116,3 +140,89 @@ def record(
         )
         return ToolReport('refused', msg)
     return ToolReport('recorded', f'{tool.name} {version} at {found[1]} verifies; recorded in {declared.where} home')
+
+
+def _host(machine: Mapping[str, Any] | None) -> str:
+    return str((config.machine() if machine is None else machine).get(HOST_TABLE, {}).get('host') or '<machine>')
+
+
+def _install_home(found: Path, root: Path, within: Callable[[Path], tuple[str, Path] | None]) -> Path | None:
+    """The highest directory below *root* above binary *found* whose ``within`` reader finds exactly *found*."""
+    homes = [d for d in found.parents if d != root and d.is_relative_to(root) and (w := within(d)) and w[1] == found]
+    return homes[-1] if homes else None
+
+
+def _walk(root: Path, depth: int, pruned: list[Path]) -> Iterable[Path]:
+    """Every file under *root* at most *depth* directories down; binary directories first, nothing hidden or staged.
+
+    Nothing under a directory the caller appends to *pruned* (a found install) is walked any further.
+    """
+    stack: list[tuple[Path, int]] = [(root, 0)]
+    while stack:
+        here, level = stack.pop()
+        if any(here.is_relative_to(done) for done in pruned):
+            continue
+        try:
+            entries = list(os.scandir(here))
+        except OSError:
+            continue
+        dirs = []
+        for entry in entries:
+            if entry.name.startswith('.') or entry.name == STAGING:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                dirs.append(entry.name)
+            elif entry.is_file(follow_symlinks=False):
+                yield here / entry.name
+        if level < depth:
+            dirs.sort(key=lambda name: name.lower() in _BINARY_DIRS)  # the stack pops the last first
+            stack += [(here / name, level + 1) for name in dirs]
+
+
+def unrecorded(
+    tools: Iterable[Tool],
+    *,
+    root: Path | None = None,
+    checks: Mapping[str, Check] = CHECKS,
+    machine: Mapping[str, Any] | None = None,
+    depth: int = SCAN_DEPTH,
+) -> dict[str, Path]:
+    """``{tool: install home}`` for each user-installed tool verified under *root* that the host file does not record.
+
+    *root*: default the family tool root. A tool is looked for by the binary its probe names
+    (:func:`~lab_commons.compute.toolchecks.plain_binary`), and an install counts only where the tool's own
+    ``within`` reader finds that binary under the home (OpenFOAM: ``platforms/*/bin``) -- what :func:`record`
+    verifies before it records a home.
+    """
+    root = home.tools() if root is None else root
+    wanted: dict[str, Tool] = {}
+    for tool in tools:
+        binary = plain_binary(tool.name)
+        if tool.mode == USER_INSTALLED and binary and checks[tool.name].within is not None:
+            wanted |= {binary.lower(): tool, f'{binary.lower()}.exe': tool}
+    found: dict[str, Path] = {}
+    pruned: list[Path] = []
+    if not root.is_dir():
+        return found
+    for file in _walk(root, depth, pruned):
+        tool = wanted.get(file.name.lower())
+        within = checks[tool.name].within if tool is not None and tool.name not in found else None
+        if tool is not None and within is not None and (install := _install_home(file, root, within)) is not None:
+            found[tool.name] = install
+            pruned.append(install)
+    tools_by_name = {tool.name: tool for tool in wanted.values()}
+    return {
+        name: install
+        for name, install in sorted(found.items())
+        if (declared := declared_home(tools_by_name[name].vendor, machine=machine).home) is None
+        or canonical(declared) != canonical(install)
+    }
+
+
+def unrecorded_row(tool: Tool, install: Path, *, machine: Mapping[str, Any] | None = None) -> str:
+    """The sentence naming verified-but-unrecorded *install* and the exact host-file row to add."""
+    return (
+        f'UNRECORDED: {tool.name} at {install.as_posix()} verifies under the tool root, but no host file records it '
+        f'-- add [dev.vendors.{tool.vendor}] home = "{install.as_posix()}" to hosts/{_host(machine)}.toml through a '
+        'hosts-config pull request, then render the machine file'
+    )

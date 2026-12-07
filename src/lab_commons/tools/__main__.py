@@ -14,6 +14,10 @@
 * ``list [--json]`` -- every catalogued tool, its mode, its releases and what this machine has. Exit 0.
 * ``check [<tool>...] [--repo DIR]`` -- the lab-commons probe of each tool (default: every catalogued one)
   against the repo's requirement, with its evidence. Exit 0 when every one is present, else 1.
+
+Both scan the tool root and name every verified install no host file records, with the row to add
+(:func:`lab_commons.tools.vendor.unrecorded`), and say ``STALE`` when the machine file was rendered from a
+hosts-config commit other than its main (:func:`lab_commons.tools.vendor.stale_render`).
 """
 
 from __future__ import annotations
@@ -119,11 +123,17 @@ def _install(args: argparse.Namespace) -> int:
     return 1 if outcome.state == 'refused' else 0
 
 
-def _has(tool: catalogue.Tool) -> dict[str, str] | str:
-    """What this machine has of *tool*: the managed record, or the declared home of a user-installed one."""
+def _has(tool: catalogue.Tool, unrecorded: dict[str, Path]) -> dict[str, str] | str:
+    """What this machine has of *tool*: the managed record, or the declared home of a user-installed one.
+
+    A verified install under the tool root that no host file records is named with its row (*unrecorded*).
+    """
     if tool.mode == catalogue.USER_INSTALLED:
         declared = vendor.declared_home(tool.vendor)
-        return {'home': str(declared.home) if declared.home else 'none', 'declared in': declared.where}
+        row = {'home': str(declared.home) if declared.home else 'none', 'declared in': declared.where}
+        if tool.name in unrecorded:
+            row['unrecorded'] = vendor.unrecorded_row(tool, unrecorded[tool.name])
+        return row
     try:
         one = managed.installed(tool.name)
     except ValueError as unread:
@@ -132,13 +142,15 @@ def _has(tool: catalogue.Tool) -> dict[str, str] | str:
 
 
 def _list(args: argparse.Namespace) -> int:
+    table = _table()
+    unrecorded = vendor.unrecorded(table.values())
     rows = {
         name: {
             'mode': tool.mode,
             'releases': {v: {s: r.kind for s, r in by_os.items()} for v, by_os in tool.releases.items()},
-            'here': _has(tool),
+            'here': _has(tool, unrecorded),
         }
-        for name, tool in sorted(_table().items())
+        for name, tool in sorted(table.items())
     }
     if args.json:
         emit(json.dumps({'root': str(home.tools()), 'tools': rows}, indent=1))
@@ -158,6 +170,8 @@ def _check(args: argparse.Namespace) -> int:
         return 2
     declared, source = _requirements(args.repo)
     emit(f'requirements: {source}')
+    table = _table()
+    unrecorded = vendor.unrecorded(table[tool] for tool in tools if tool in table)
     now, absent = datetime.now(UTC), 0
     for tool in tools:
         one = probe(tool, CHECKS[tool], declared.get(tool), now=now)
@@ -165,6 +179,8 @@ def _check(args: argparse.Namespace) -> int:
         emit(f'{tool}: {"present" if one.present else "ABSENT"}')
         for reading in one.evidence:
             emit(f'  {reading.source}: {reading.value}')
+        if tool in unrecorded:
+            emit(f'  {vendor.unrecorded_row(table[tool], unrecorded[tool])}')
     return 1 if absent else 0
 
 

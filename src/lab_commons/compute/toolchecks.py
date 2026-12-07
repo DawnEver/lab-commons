@@ -63,6 +63,7 @@ __all__ = [
     'matlab_version',
     'matlab_within',
     'openfoam_version',
+    'plain_binary',
     'plain_find',
     'plain_within',
     'simba_find',
@@ -464,6 +465,11 @@ def _newest_first(pattern: Path) -> list[Path]:
 
 def _binary(tool: str, platform: str) -> str:
     return _BINARIES[tool].get(_SYSTEMS.get(platform, ''), tool)
+
+
+def plain_binary(tool: str, platform: str = sys.platform) -> str | None:
+    """The console binary a plain tool's probe looks for on *platform* (no ``.exe``); ``None`` for another tool."""
+    return _binary(tool, platform) if tool in _BINARIES else None
 
 
 def plain_find(tool: str, *, platform: str = sys.platform) -> Callable[[], tuple[str, Path] | None]:
