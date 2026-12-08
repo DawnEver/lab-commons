@@ -232,7 +232,7 @@ def probe(tool: str, check: Check, declared: Requirement | None, *, now: datetim
     except Unmanaged as refused:
         return Presence(tool, present=False, evidence=(Evidence('find', str(refused), at),))
     if found is None:
-        return Presence(tool, present=False, evidence=(Evidence('find', 'not found', at),))
+        return Presence(tool, present=False, evidence=(Evidence('find', check.absent, at),))
     source, path = found
     seen = [Evidence(f'find: {source}', str(path), at)]
     try:

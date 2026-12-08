@@ -306,6 +306,18 @@ def test_simba_is_found_where_its_python_api_imports() -> None:
     assert simba_find(find=missing_parent) is None, 'no aesim package at all is absent, never an error'
 
 
+def test_an_absent_import_names_its_cause_and_the_extra_that_syncs_it() -> None:
+    """SIMBA's find is an import: its absence names the venv, the repo's `simba` extra and the home door."""
+    check = replace(CHECKS['simba'], find=lambda: None)
+    evidence = probe('simba', check, None, now=NOW).evidence[-1].value
+    assert "SIMBA's Python API `aesim.simba` is not importable in this venv" in evidence
+    assert 'python -m dev_lab.dev.dep --sync --extra simba' in evidence
+    assert '[dev.vendors.simba] home = <site-packages holding aesim/simba>' in evidence
+    # PLANTED CONTROL: a check with no stated absence still reads as plainly not found
+    plain = replace(CHECKS['gmsh'], find=lambda: None)
+    assert probe('gmsh', plain, None, now=NOW).evidence[-1].value == 'not found'
+
+
 def test_jmag_is_present_at_the_designer_executables_file_version(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

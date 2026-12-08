@@ -82,7 +82,9 @@ class Check:
     solver and its license seat -- HEAVY COMPUTE, which a light workstation withholds; a plain tool
     (ngspice, node) is not heavy merely because it is probed. *within*: the executable under an install home a
     machine DECLARES (a user-installed tool's ``[dev.vendors.<vendor>] home``, :mod:`lab_commons.tools.vendor`),
-    ``(source, path)`` or ``None`` -- the same layout *find* searches, rooted where the machine says.
+    ``(source, path)`` or ``None`` -- the same layout *find* searches, rooted where the machine says. *absent*:
+    what an empty *find* reads as -- its real cause and door (a find that is an import names the venv and the
+    extra that installs it), else plainly ``not found``.
     """
 
     find: Callable[[], tuple[str, Path] | None]
@@ -90,6 +92,7 @@ class Check:
     smoke: Callable[[Path], tuple[bool, str]]
     heavy: bool
     within: Callable[[Path], tuple[str, Path] | None] | None = None
+    absent: str = 'not found'
 
 
 # --- the readers ---------------------------------------------------------------------------------------
@@ -675,7 +678,18 @@ CHECKS: Final[Mapping[str, Check]] = {
     'femm': Check(femm_find, femm_version, installed_smoke, heavy=True),
     'jmag': Check(jmag_find, jmag_version, installed_smoke, heavy=True, within=jmag_within),
     'matlab': Check(matlab_find, matlab_version, installed_smoke, heavy=True, within=matlab_within()),
-    'simba': Check(simba_find, simba_version, simba_smoke, heavy=True, within=simba_within),
+    'simba': Check(
+        simba_find,
+        simba_version,
+        simba_smoke,
+        heavy=True,
+        within=simba_within,
+        absent=(
+            "SIMBA's Python API `aesim.simba` is not importable in this venv -- sync the repo's `simba` extra: "
+            'python -m dev_lab.dev.dep --sync --extra simba '
+            '(or declare [dev.vendors.simba] home = <site-packages holding aesim/simba>)'
+        ),
+    ),
     'ngspice': Check(
         plain_find('ngspice'), ngspice_version, installed_smoke, heavy=False, within=plain_within('ngspice')
     ),
