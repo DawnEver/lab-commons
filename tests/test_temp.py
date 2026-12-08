@@ -21,3 +21,12 @@ def test_every_temp_entry_carries_the_family_prefix() -> None:
 
 def test_an_unprefixed_temp_call_is_found(tmp_path: Path) -> None:
     tempprefix.assert_the_scan_finds_a_planted_call(tmp_path=tmp_path)
+
+
+def test_the_shared_root_is_the_machines_temp_directory() -> None:
+    import tempfile  # noqa: PLC0415 -- the reference the root must equal
+
+    from lab_commons import temp  # noqa: PLC0415
+
+    assert temp.root() == Path(tempfile.gettempdir())
+    assert temp.root().is_dir()

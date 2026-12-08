@@ -9,9 +9,20 @@ The constant lives HERE, in the stdlib-only base install, because the runtime co
 lab-commons never imports dev-lab; dev-lab imports it from here. ``dev_lab.dev.famtests.tempprefix`` is the scan.
 """
 
+import tempfile
+from pathlib import Path
 from typing import Final
 
-__all__ = ['TEMP_PREFIX']
+__all__ = ['TEMP_PREFIX', 'root']
 
 #: The prefix of every shared-temp entry the family's code creates: what marks an entry OURS to sweep.
 TEMP_PREFIX: Final = 'dev-lab-'
+
+
+def root() -> Path:
+    """The machine's shared temp root, for a repo whose own code may not read ``tempfile`` or the environment.
+
+    A short path outside any checkout (a vendor program's path limit, a junction beside a deep job tree): an entry
+    made here is named with :data:`TEMP_PREFIX`, so the sweep knows it as ours.
+    """
+    return Path(tempfile.gettempdir())
