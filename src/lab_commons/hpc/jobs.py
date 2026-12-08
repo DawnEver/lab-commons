@@ -52,6 +52,7 @@ from lab_commons.hpc.cluster import (
 )
 from lab_commons.hpc.config import Config, Cost
 from lab_commons.hpc.grants import Grant, Machine
+from lab_commons.hpc.layout import expanded
 from lab_commons.hpc.plan import Plan, Unplaceable, plan_on
 from lab_commons.hpc.run import ACTIVE
 from lab_commons.hpc.sacct import job_states, shard_states
@@ -108,7 +109,7 @@ def built_config(config: Config) -> Config:
     if job.workdir != '~':
         msg = f'[job] sha runs the job in its artifact; drop [job] workdir = {job.workdir!r}'
         raise ValueError(msg)
-    return replace(config, job=replace(job, setup=(*enter_lines(job.sha, job.artifact), *job.setup)))
+    return replace(config, job=replace(job, setup=(*enter_lines(job.sha, job.artifact, job.python), *job.setup)))
 
 
 def _answering(grants: tuple[Grant, ...], reach: Reach) -> list[tuple[Grant, Any]]:
@@ -601,6 +602,7 @@ def gather_job(record: dict[str, Any], machine: Machine, reach: Reach, *, budget
         try:
             results = gather(run, where)
             files, upgraded, tails = files_of(run, where)
+            where = expanded(where, grant.root)  # printed: the absolute path, never the remote shell's $LAB_ROOT
         except Unreachable:
             silent.append(placement['grant'])
             continue

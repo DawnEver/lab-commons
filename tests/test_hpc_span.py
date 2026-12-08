@@ -716,3 +716,43 @@ def test_a_fresh_submission_is_not_settled_but_unknown_is_not_active_for_retry_a
     assert not jobs.settled([(NEAR.name, {'UNKNOWN': 1})])
     assert jobs.settled([(NEAR.name, {'COMPLETED': 1, 'FAILED': 1})]), 'PLANTED CONTROL: terminal is settled'
     assert 'UNKNOWN' not in jobs.ACTIVE
+
+
+@pytest.mark.parametrize('pinned', ['', f'sha = "{"a" * 40}"\n'])
+def test_submit_flags_feed_the_sha_and_repo_url_pairing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], pinned: str
+) -> None:
+    """MEASURED: ``submit -c <job> --sha S --repo-url U`` on a job file naming no repo_url died in a traceback."""
+    job, got = _submit_cli(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        cli, 'submit_job', lambda c, *_a, **_k: got.update(sha=c.job.sha, url=c.job.repo_url) or {'placements': []}
+    )
+    job.write_text(f'[job]\nname = "sweep"\nentry = "m:f"\nitems = "items.json"\n{pinned}', encoding='utf-8')
+    assert cli.main(['submit', '-c', str(job), '--sha', 'b' * 40, '--repo-url', 'https://x/r.git']) == 0
+    assert (got['sha'], got['url']) == ('b' * 40, 'https://x/r.git')
+    with pytest.raises(SystemExit):
+        cli.main(['submit', '-c', str(job), '--sha', 'b' * 40])
+    err = capsys.readouterr().err
+    assert '--repo-url' in err
+    assert '[job] repo_url' in err
+    assert 'Traceback' not in err
+
+
+def test_repo_url_belongs_to_submit_and_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    job, _got = _submit_cli(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(['status', '-c', str(job), '--repo-url', 'https://x/r.git'])
+    assert '--repo-url belongs to submit' in capsys.readouterr().err
+
+
+def test_gather_names_a_failed_tail_by_its_expanded_absolute_path() -> None:
+    """v1 #705: gather printed ``"$LAB_ROOT"/jobs/...``, which ``hpc log`` read literally as "does not exist"."""
+    rooted = Grant(user='me', hosts=('near',), slurm_account='acct-free', partitions=('defq',), root='/work/me')
+    machine, logins = Machine(session=None, grants=(rooted,)), {'near': _Login('near')}
+    placement = {**_placement(rooted, '7', 4), 'run_dir': '"$LAB_ROOT"/jobs/abc/t0'}
+    logins['near'].files = '4\nfailed:2\n'
+    (line,) = gather_job({'placements': [placement]}, machine, _reach(logins), budget=10).failed
+    assert '/work/me/jobs/abc/t0/failed-2.log' in line
+    assert 'LAB_ROOT' not in line

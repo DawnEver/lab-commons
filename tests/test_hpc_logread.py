@@ -77,3 +77,12 @@ def test_a_log_that_does_not_exist_yet_is_a_named_refusal(capsys: pytest.Capture
     assert f'|| {{ echo {logread.MISSING}; exit 0; }}' in sent[0], 'the remote side names a missing path'
     err = capsys.readouterr().err
     assert "'jobs/abc/slurm-0.log' does not exist (yet)" in err
+
+
+@pytest.mark.parametrize('path', ['"$LAB_ROOT"/jobs/abc/failed-2.log', '$LAB_ROOT/jobs/abc/failed-2.log',
+                                  '${LAB_ROOT}/jobs/abc/failed-2.log'])  # fmt: skip
+def test_a_lab_root_path_is_read_relative_to_the_account_root(path: str) -> None:
+    """v1 #705: the path gather printed was quoted literally, ``$LAB_ROOT`` never expanded: "does not exist"."""
+    code, sent = _run(['--at', DEST, path])
+    assert code == 0
+    assert 'realpath -e -- jobs/abc/failed-2.log' in sent[0]

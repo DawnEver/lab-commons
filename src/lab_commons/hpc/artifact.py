@@ -196,8 +196,12 @@ def reuse_lines() -> tuple[str, ...]:
     )
 
 
-def enter_lines(sha: str, fmt: str = TARBALL) -> tuple[str, ...]:
+def enter_lines(sha: str, fmt: str = TARBALL, python: str = 'python') -> tuple[str, ...]:
     """The task-script lines that unpack *sha*'s artifact into node-local scratch and enter it.
+
+    The env's *python* is resolved to its ABSOLUTE path into ``$LAB_PYTHON`` right after ``activate.sh``, before
+    the job's own ``setup`` runs: a ``module load`` there can put another Python first on ``PATH`` (v1 #705, job
+    8671525: EasyBuild's 3.11, "No module named lab_commons" in every shard). A missing one fails fast, by name.
 
     The scratch's removal JOINS the task script's exit cleanup (:data:`~lab_commons.hpc.cluster.EXIT_CLEANUP`)
     instead of setting a trap: a trap here would replace the one that keeps a failed task's tail.
@@ -208,5 +212,9 @@ def enter_lines(sha: str, fmt: str = TARBALL) -> tuple[str, ...]:
         f'mkdir -p "$ART" && tar -xzf {artifact_path(sha, fmt)} -C "$ART"',
         f'{check_manifest(_ART)} || {{ echo "artifact {sha} does not match its MANIFEST: $bad" >&2; exit 3; }}',
         '. "$ART/activate.sh"',
+        (
+            f'LAB_PYTHON="$(command -v {shlex.quote(python)})" || {{ echo "{python} is not on the artifact env\'s '
+            'PATH after activate.sh: set [job] python to the env\'s interpreter name" >&2; exit 3; }'
+        ),
         'cd "$ART/tree"',
     )

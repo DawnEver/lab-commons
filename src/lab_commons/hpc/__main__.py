@@ -303,14 +303,11 @@ def _jobs(
     repo: Path,
     output: Path | None,
     wait: bool = False,
-    sha: str = '',
     only: str | None = None,
     watch_minutes: float = 60.0,
 ) -> int:
     """The job-file verbs: plan, submit, gather, retry -- every grant the batch spans."""
-    if verb == 'submit':
-        config = _at_sha(config, sha)
-    elif verb == 'retry':
+    if verb == 'retry':
         config = _at_sha(config, _record(config).get('sha', ''))  # a retry re-runs the commit it submitted
     config = built_config(config)
     if verb == 'plan':
@@ -565,7 +562,14 @@ def _job_configs(parser: argparse.ArgumentParser, args: argparse.Namespace) -> l
     for path in args.config:
         if not path.is_file():
             parser.error(f'no job file at {path}; pass -c <job file> naming an existing one')
-    return [load_config(path) for path in args.config]
+    flags = {'sha': args.sha, 'repo_url': args.repo_url}
+    pinned = {key: value for key, value in flags.items() if value}  # submit's flags win over the job file's keys
+    try:
+        return [load_config(path, job=pinned) for path in args.config]
+    except ValueError as refused:
+        unset = str(refused).rsplit(' ', 1)[-1]
+        door = f' in the job file, or pass --{unset.replace("_", "-")}' if unset in flags else ''
+        parser.error(f'{refused}{door}')
 
 
 def _refuse_retired(parser: argparse.ArgumentParser, argv: list[str]) -> None:
@@ -608,6 +612,8 @@ def _refuse_misplaced(parser: argparse.ArgumentParser, args: argparse.Namespace)
         parser.error('--watch belongs to status')
     if (args.sha or args.only is not None) and args.verb != 'submit':
         parser.error('--sha and --only belong to submit (-c) and run')
+    if args.repo_url and args.verb != 'submit':
+        parser.error('--repo-url belongs to submit (-c) and run')
 
 
 def _dispatch(argv: list[str] | None) -> int:
@@ -655,7 +661,6 @@ def _dispatch(argv: list[str] | None) -> int:
         repo=args.repo,
         output=args.output,
         wait=args.wait,
-        sha=args.sha or '',
         only=only,
         watch_minutes=args.watch_minutes,
     )

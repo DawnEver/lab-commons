@@ -310,7 +310,10 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         # Relative: ``sbatch`` runs in the run directory, and a directive expands no ``$LAB_ROOT``.
         f'--output={slurm_log_name("%a")}',
     ]
-    worker = f'{config.job.python} -m lab_commons.hpc.worker'
+    # A commit's job runs the artifact env's interpreter by the absolute path resolved before its setup
+    # (:func:`lab_commons.hpc.artifact.enter_lines`); any other job's env is its setup's own, found after it.
+    python = '"$LAB_PYTHON"' if config.job.sha else config.job.python
+    worker = f'{python} -m lab_commons.hpc.worker'
     lane = plan.cpus // plan.lanes
     lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -eo pipefail']
     lines += [

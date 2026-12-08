@@ -749,3 +749,45 @@ def test_a_sha_task_keeps_a_failed_artifact_activation_tail(tmp_path: Path) -> N
     code, run_dir = _ran(tmp_path, (), python='false', sha=SHA)
     assert code == 37, "the planted activation's own exit code"
     assert failure in (run_dir / cluster_module.failed_tail_name(3)).read_text(encoding='utf-8')
+
+
+def _built_artifact(tmp_path: Path, activation: str) -> None:
+    """Pack *SHA*'s artifact under *tmp_path*/root, its ``activate.sh`` *activation*, its MANIFEST matching."""
+    (tmp_path / 'activate.sh').write_bytes(activation.encode())
+    artifacts = tmp_path / 'root' / 'artifacts'
+    artifacts.mkdir(parents=True)
+    tree = tmp_path / 'tree'
+    tree.mkdir()
+    (tree / 'case.toml').write_bytes(b'poles = 8\n')
+    (tmp_path / 'MANIFEST').write_bytes(f'{hashlib.sha256(b"poles = 8\n").hexdigest()}  ./case.toml\n'.encode())
+    with tarfile.open(artifacts / f'{SHA}.tar.gz', 'w:gz') as packed:
+        for name in ('activate.sh', 'tree', 'MANIFEST'):
+            packed.add(tmp_path / name, arcname=name)
+
+
+def _interpreter(where: Path, code: int) -> str:
+    """A fake ``envpython`` in *where* that exits *code*; its directory, as bash reads it."""
+    where.mkdir()
+    (where / 'envpython').write_bytes(f'#!/bin/bash\nexit {code}\n'.encode())
+    (where / 'envpython').chmod(0o755)
+    return _msys(where.as_posix())
+
+
+def test_a_setup_module_load_never_shadows_the_artifact_envs_interpreter(tmp_path: Path) -> None:
+    """v1 #705 (job 8671525): a setup ``module load`` put another Python first on PATH, and the worker ran it.
+
+    Every shard died "No module named lab_commons". PLANTED: the job's setup shadows the env's interpreter.
+    """
+    env = _interpreter(tmp_path / 'env', 0)
+    shadow = _interpreter(tmp_path / 'module', 99)
+    _built_artifact(tmp_path, f'export PATH="{env}:$PATH"\n')
+    code, _ = _ran(tmp_path, (f'export PATH="{shadow}:$PATH"',), python='envpython', sha=SHA)
+    assert code == 0, "the worker ran the env's own interpreter, resolved before setup"
+
+
+def test_a_missing_env_interpreter_fails_fast_by_name(tmp_path: Path) -> None:
+    _built_artifact(tmp_path, ':\n')
+    code, run_dir = _ran(tmp_path, (), python='no-such-envpython', sha=SHA)
+    assert code == 3
+    kept = (run_dir / cluster_module.failed_tail_name(3)).read_text(encoding='utf-8')
+    assert "no-such-envpython is not on the artifact env's PATH" in kept

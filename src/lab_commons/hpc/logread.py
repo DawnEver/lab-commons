@@ -3,8 +3,9 @@
 User ruling 2026-11-11: every agent publishes, GATHERS and cleans Ada work through the key-only doors; a forge
 status naming ``log=<path>`` had no door that could read it. This is that door, and it is READ-ONLY and CONFINED:
 
-- *path* is relative to the account root (``$LAB_ROOT``) or absolute under it; ``..`` and anything else are
-  refused before any ssh. The remote side resolves the real path and refuses one outside the account root (a symlink).
+- *path* is relative to the account root (``$LAB_ROOT``, which may lead it) or absolute under it; ``..`` and anything
+  else are refused before any ssh. The remote side resolves the real path and refuses one outside the account root
+  (a symlink).
 - at most :data:`MAX_LINES` lines, the file's tail; one ssh session through the gated runner
   (:func:`lab_commons.hpc.cluster.ssh_runner`: shared connection, rate-limited).
 
@@ -21,7 +22,7 @@ from typing import Final
 
 from lab_commons.hpc.cluster import Runner, Unreachable, ssh_runner
 from lab_commons.hpc.grants import AccessRefused, check_target
-from lab_commons.hpc.layout import REQUIRE_ROOT, ROOT
+from lab_commons.hpc.layout import REQUIRE_ROOT, ROOT, root_relative
 from lab_commons.log import emit
 
 __all__ = ['MAX_LINES', 'MISSING', 'OUTSIDE', 'main']
@@ -47,7 +48,11 @@ def _lines(lines: int) -> int:
 
 
 def _relative(path: str) -> str:
-    """*path* checked locally: no ``..``; the remote side refuses anything resolving outside the account root."""
+    """*path* checked locally: no ``..``; the remote side refuses anything resolving outside the account root.
+
+    A leading ``$LAB_ROOT`` (as gather may print it) is the account root itself, which the read starts in.
+    """
+    path = root_relative(path) or path
     if not path or '..' in path.split('/'):
         msg = f'{path!r} must name a file under the account root with no ".."'
         raise _Refused(msg)

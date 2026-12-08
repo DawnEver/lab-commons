@@ -54,8 +54,10 @@ __all__ = [
     'AccountPaths',
     'RootUndeclared',
     'account_paths',
+    'expanded',
     'export_line',
     'local_root',
+    'root_relative',
     'run_tree',
 ]
 
@@ -64,6 +66,24 @@ ROOT_VAR: Final = 'LAB_ROOT'
 
 #: The root as remote scripts spell it (expanded by the remote shell).
 ROOT: Final = f'"${ROOT_VAR}"'
+
+#: Every way a printed path spells the root at its start: as :data:`ROOT`, bare, or braced.
+_ROOT_SPELLINGS: Final = (f'{ROOT}/', f'${ROOT_VAR}/', f'${{{ROOT_VAR}}}/')
+
+
+def root_relative(path: str) -> str | None:
+    """*path* below a leading ``$LAB_ROOT`` (any spelling), relative to the root; ``None`` when it has none."""
+    return next((path[len(spelt) :] for spelt in _ROOT_SPELLINGS if path.startswith(spelt)), None)
+
+
+def expanded(path: str, root: str) -> str:
+    """*path* with a leading ``$LAB_ROOT`` spelled as the declared *root*: the absolute path a reader can use.
+
+    An undeclared *root* (``''``) or a path naming no root is returned as is.
+    """
+    rest = root_relative(path)
+    return posixpath.join(root, rest) if root and rest is not None else path
+
 
 #: First line of a remote script that touches the layout: an unset root is a deploy never run, named with its door.
 REQUIRE_ROOT: Final = (
