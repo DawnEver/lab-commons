@@ -65,6 +65,7 @@ __all__ = [
     'openfoam_version',
     'plain_find',
     'plain_within',
+    'searched',
     'simba_find',
     'simba_within',
     'unmanaged',
@@ -348,14 +349,18 @@ def matlab_version(path: Path) -> tuple[str, str] | None:
 def simba_find(
     *, find: Callable[[str], importlib.machinery.ModuleSpec | None] = importlib.util.find_spec
 ) -> tuple[str, Path] | None:
-    """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it."""
+    """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it.
+
+    The location is the package's ``__init__.py``, the file :func:`simba_version` and :func:`simba_smoke` read; a
+    spec with no origin file (a namespace package, no distribution behind it) is absent, never the interpreter.
+    """
     try:
         spec = find('aesim.simba')
     except ImportError, ValueError:
         return None
-    if spec is None:
+    if spec is None or not spec.origin:
         return None
-    return 'import', Path(spec.origin or sys.executable)
+    return 'import', Path(spec.origin)
 
 
 def simba_within(home: Path) -> tuple[str, Path] | None:
@@ -437,7 +442,8 @@ _INSTALL_DIRS: Final = {
 }
 
 #: Where a plain tool's binary sits under a declared install home (globs relative to it); default: the home or ``bin``.
-_IN_HOME: Final = {'openfoam': ('platforms/*/bin',)}
+#: ngspice's official Windows archive (``ngspice-<N>_64.7z``) unpacks to ``Spice64/bin``, its installer's layout.
+_IN_HOME: Final = {'ngspice': ('', 'bin', 'Spice64/bin'), 'openfoam': ('platforms/*/bin',)}
 _HOME_DEFAULT: Final = ('', 'bin')
 _GLOB: Final = frozenset('*?[')
 
@@ -466,6 +472,29 @@ def _binary(tool: str, platform: str) -> str:
     return _BINARIES[tool].get(_SYSTEMS.get(platform, ''), tool)
 
 
+def searched(tool: str, *, home: Path | None = None, platform: str = sys.platform) -> tuple[Path, ...]:
+    """Every place a plain tool's binary is looked for, globs unexpanded, so a refusal can name them all.
+
+    Under a declared *home*: its layout there (:func:`plain_within`); else each ``PATH`` directory, then the standard
+    install directories (:func:`plain_find`).
+
+    Raises:
+        ValueError: *tool* is not a plain tool -- its check searches no fixed directories.
+
+    """
+    if tool not in _BINARIES:
+        msg = f'{tool} is not a plain tool ({", ".join(sorted(_BINARIES))}): its check searches no fixed directories'
+        raise ValueError(msg)
+    if home is not None:
+        return tuple(home / rel for rel in _IN_HOME.get(tool, _HOME_DEFAULT))
+    on_path = tuple(Path(entry) for entry in os.environ.get('PATH', '').split(os.pathsep) if entry)
+    return on_path + tuple(Path(pattern) for pattern in _install_dirs(tool, platform))
+
+
+def _install_dirs(tool: str, platform: str) -> tuple[str, ...]:
+    return _INSTALL_DIRS.get(tool, {}).get(_SYSTEMS.get(platform, ''), ())
+
+
 def plain_find(tool: str, *, platform: str = sys.platform) -> Callable[[], tuple[str, Path] | None]:
     """A plain tool's console binary: on ``PATH``, else in a standard install directory (newest first)."""
 
@@ -473,8 +502,7 @@ def plain_find(tool: str, *, platform: str = sys.platform) -> Callable[[], tuple
         binary = _binary(tool, platform)
         if on_path := shutil.which(binary):
             return 'PATH', Path(on_path)
-        patterns = _INSTALL_DIRS.get(tool, {}).get(_SYSTEMS.get(platform, ''), ())
-        places = [place for pattern in patterns for place in _newest_first(Path(pattern))]
+        places = [place for pattern in _install_dirs(tool, platform) for place in _newest_first(Path(pattern))]
         exe = _binary_in(places, binary)
         return ('install dir', exe) if exe else None
 
@@ -485,12 +513,13 @@ def plain_within(tool: str, *, platform: str = sys.platform) -> Callable[[Path],
     """A plain tool's console binary under a declared install home, where its installer lays it out."""
 
     def within(home: Path) -> tuple[str, Path] | None:
-        relative = _IN_HOME.get(tool, _HOME_DEFAULT)
         places = [
             place
-            for rel in relative
+            for pattern in searched(tool, home=home, platform=platform)
             for place in (
-                sorted(home.glob(rel), key=_release_order, reverse=True) if _GLOB & set(rel) else [home / rel]
+                sorted(home.glob(pattern.relative_to(home).as_posix()), key=_release_order, reverse=True)
+                if _GLOB & set(pattern.as_posix())
+                else [pattern]
             )
         ]
         exe = _binary_in(places, _binary(tool, platform))

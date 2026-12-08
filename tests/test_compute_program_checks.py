@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from lab_commons.compute import toolchecks
-from lab_commons.compute.toolchecks import CHECKS, openfoam_version, plain_find
+from lab_commons.compute.toolchecks import CHECKS, openfoam_version, plain_find, searched
 
 #: Each program's binary under a declared home, as its installer lays it out (Windows layout where the tool has one).
 _HOMES = [
@@ -20,6 +20,7 @@ _HOMES = [
     ('freecad', 'bin/FreeCADCmd.exe'),
     ('gmsh', 'gmsh.exe'),
     ('ngspice', 'bin/ngspice_con.exe'),
+    ('ngspice', 'Spice64/bin/ngspice_con.exe'),
     ('openfoam', 'platforms/linux64GccDPInt32Opt/bin/blockMesh'),
 ]
 
@@ -114,3 +115,20 @@ def test_simba_reads_the_version_of_the_site_packages_it_resolved(
 def _never_imported(_name: str) -> str:
     msg = 'the running interpreter was asked for its simba version'
     raise AssertionError(msg)
+
+
+def test_searched_names_every_place_a_declared_home_is_searched(tmp_path: Path) -> None:
+    """A refusal names where it looked: the home's own layout for the program (ngspice's official archive: Spice64)."""
+    assert searched('ngspice', home=tmp_path, platform='win32') == (
+        tmp_path,
+        tmp_path / 'bin',
+        tmp_path / 'Spice64/bin',
+    )
+    assert searched('openfoam', home=tmp_path, platform='linux') == (tmp_path / 'platforms/*/bin',)
+
+
+def test_searched_names_path_and_the_standard_install_directories(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('PATH', 'C:/one')
+    assert searched('ngspice', platform='win32') == (Path('C:/one'), Path('C:/Spice64/bin'))
+    with pytest.raises(ValueError, match='simba'):
+        searched('simba')
