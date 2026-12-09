@@ -42,23 +42,24 @@ def _allocated() -> Iterator[Actual]:
 
 @dataclass(frozen=True)
 class SlurmAccount:
-    """An account over EVERY grant: ``(snapshot, qos)`` each, summed; *files* is the home's file headroom.
+    """An account over EVERY grant: ``(snapshot, qos, concurrent_cores)`` each, summed; *files* the home's headroom.
 
-    ``cpu`` per grant is :func:`lab_commons.hpc.plan.headroom` (quota less what is held); ``mem_gb`` the quota's
+    ``cpu`` per grant is :func:`lab_commons.hpc.plan.headroom` (quota less what is held, never past the grant's
+    concurrent-core ceiling less what is held; ``None``: no ceiling); ``mem_gb`` the quota's
     remaining memory less every pending task's, else -- uncapped -- the free memory of the schedulable nodes. At
     the file limit *files* is 0 and every run -- each creates files -- is refused naming ``files``; infinite only
     where no file quota exists.
     """
 
-    snapshots: Sequence[tuple[Snapshot, str]]
+    snapshots: Sequence[tuple[Snapshot, str, int | None]]
     files: float = math.inf
     names: frozenset[str] = NAMES
 
     def measure(self, scope: str) -> Supply:
         """The account now, from its snapshots."""
         cpu = mem = submits = 0.0
-        for snapshot, qos in self.snapshots:
-            cpu += headroom(snapshot)
+        for snapshot, qos, ceiling in self.snapshots:
+            cpu += headroom(snapshot, ceiling=ceiling)
             left = snapshot.quota.remaining()['mem']
             if left is not None:  # the ceiling less running, less what pends: a pending task is held, as its cpus are
                 left = max(0.0, left - sum(task.mem_mb for task in snapshot.pending))

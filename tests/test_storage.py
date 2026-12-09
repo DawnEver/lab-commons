@@ -31,6 +31,14 @@ def test_a_bound_kind_lands_under_its_machine_root_with_the_repo_filled(tmp_path
     assert root('venvs', 'repo-a', TREE, storage=bound) == TREE / '.venvs', 'an unbound kind is unaffected'
 
 
+def test_vendor_jobs_defaults_to_the_in_tree_log_root_and_binds_to_a_machine_root(tmp_path: Path) -> None:
+    """Vendor job folders (S1 Q5, D657) keep ``output/logs`` unless the machine binds ``vendor_jobs``."""
+    assert root('vendor_jobs', 'repo-a', TREE, storage=declared({}, {})) == TREE / 'output' / 'logs'
+    bound = _bound(vendor_jobs=str(tmp_path / 'vj' / '{repo}'))
+    assert root('vendor_jobs', 'repo-a', TREE, storage=bound) == tmp_path / 'vj' / 'repo-a'
+    assert root('output', 'repo-a', TREE, storage=bound) == TREE / 'output', 'output is unaffected'
+
+
 def test_an_unknown_kind_is_refused_by_name() -> None:
     with pytest.raises(StorageError, match="'outputs' is not a storage kind"):
         root('outputs', 'repo-a', TREE, storage=declared({}, {}))

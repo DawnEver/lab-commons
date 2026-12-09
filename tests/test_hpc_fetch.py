@@ -110,3 +110,15 @@ def test_an_only_submission_maps_the_item_to_its_batch_place_and_binds_its_run_d
     assert reached == ['u1']
     assert 'cd /r/b/2' in seen[0]
     assert door.main(['-c', str(job), '--item', '3', '--path', 'x'], reach=reach) == 2, 'item 3 was not submitted'
+
+
+def test_an_out_under_the_lab_root_is_expanded_by_the_remote_shell(tmp_path: Path) -> None:
+    """#1739: a bound `{run_dir}` out is `"$LAB_ROOT"/jobs/...`; quoting it whole made the remote `cd` a literal."""
+    said: list[str] = []
+
+    def run(command: str, _stdin: str | None = None) -> str:
+        said.append(command)
+        return ''
+
+    door.fetch(run, '"$LAB_ROOT"/jobs/abc/0', '*', tmp_path, budget=10)
+    assert said[0].startswith('cd "$LAB_ROOT"/jobs/abc/0 && '), said[0]

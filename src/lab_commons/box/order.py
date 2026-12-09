@@ -146,11 +146,11 @@ def unreachable(capacity: Capacity, held: Sequence[Holding], reading: Reading, d
 
     ``None`` when it has an earliest start, or what keeps it out is not memory.
     """
+    if earliest(capacity, held, reading, demand, 0.0) != float('inf'):
+        return None
     need = float(demand.get('mem_gb', 0.0))
-    # An infinite earliest start can also be caused by current CPU load or an occupied seat.
-    # Compare only the memory dimension here; the queue retains the other admission diagnoses.
-    most = measured(capacity, [], _released(reading, held), seats=()).resources.get('mem_gb', 0.0)
-    if need <= most:
+    most = _released(reading, held).available_bytes / GB
+    if need <= most:  # the memory fits: what keeps it out (idle cores, a seat) frees in time, so it waits
         return None
     return (
         f'needs {need:.1f} GB; this box has at most {most:.1f} GB free outside the ledger, so it cannot start even '

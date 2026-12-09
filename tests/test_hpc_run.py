@@ -996,6 +996,15 @@ def test_the_live_throttle_is_the_ceilings_free_room_bounded_by_the_tasks_and_th
     assert live_throttle(full, task, running=0, unfinished=9) == 1, 'never zero: a throttle of one still queues'
 
 
+def test_the_live_throttle_never_lifts_the_account_past_its_concurrent_core_ceiling() -> None:
+    """U-HPC-CONCURRENT (2026-12-03/04): at most the grant's ``concurrent_cores`` run at once, whatever is free."""
+    snapshot = parse_snapshot(IDLE + 'acct-free|1|1|1G|N/A\n' * 10)  # 10 one-core tasks running on the account
+    small = Cost(cpus=1, mem_gb=1)
+    assert live_throttle(snapshot, small, running=2, unfinished=100, ceiling=16) == 2 + 6, '16 - 10 running'
+    assert live_throttle(snapshot, small, running=2, unfinished=100, ceiling=8) == 2, 'over the ceiling: what runs'
+    assert live_throttle(snapshot, small, running=2, unfinished=100) == 2 + 86, 'PLANTED CONTROL: the quota alone'
+
+
 def test_a_gather_raises_the_throttle_when_the_accounts_other_jobs_end() -> None:
     """Submitted ``%1`` beside 352 GB held; the held jobs end while the array pends: the next gather lifts it."""
     learned.learn_peaks('https://g/r.git', {'tests/a.py': 8 * 1024 / 1.5, 'tests/b.py': 8 * 1024 / 1.5}, ended='exit')

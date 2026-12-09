@@ -13,7 +13,6 @@ the host declares. ``tests/test_compute_toolchecks_launch_nothing.py`` holds eve
 
 from __future__ import annotations
 
-import contextlib
 import importlib.machinery
 import importlib.metadata
 import importlib.util
@@ -63,8 +62,12 @@ __all__ = [
     'matlab_find',
     'matlab_version',
     'matlab_within',
+    'openfoam_version',
     'plain_find',
+    'plain_within',
+    'searched',
     'simba_find',
+    'simba_within',
     'unmanaged',
 ]
 
@@ -346,21 +349,35 @@ def matlab_version(path: Path) -> tuple[str, str] | None:
 def simba_find(
     *, find: Callable[[str], importlib.machinery.ModuleSpec | None] = importlib.util.find_spec
 ) -> tuple[str, Path] | None:
-    """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it."""
+    """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it.
+
+    The location is the package's ``__init__.py``, the file :func:`simba_version` and :func:`simba_smoke` read; a
+    spec with no origin file (a namespace package, no distribution behind it) is absent, never the interpreter.
+    """
     try:
         spec = find('aesim.simba')
     except ImportError, ValueError:
         return None
-    if spec is None:
+    if spec is None or not spec.origin:
         return None
-    return 'import', Path(spec.origin or sys.executable)
+    return 'import', Path(spec.origin)
 
 
-def simba_version(_path: Path) -> tuple[str, str] | None:
-    """The installed ``aesim.simba`` distribution's version."""
-    with contextlib.suppress(importlib.metadata.PackageNotFoundError):
-        return 'package metadata', importlib.metadata.version('aesim.simba')
-    return None
+def simba_within(home: Path) -> tuple[str, Path] | None:
+    """``aesim.simba`` in a declared home: the ``site-packages`` directory its distribution is installed into."""
+    init = home / 'aesim' / 'simba' / '__init__.py'
+    return ('declared home', init) if init.is_file() else None
+
+
+def simba_version(path: Path) -> tuple[str, str] | None:
+    """The version of the ``aesim.simba`` distribution installed where *path* (``<site>/aesim/simba/__init__.py``) is.
+
+    Read off that site-packages' own dist-info, never through this interpreter's import path: a declared home
+    stamps ITS release, not the running venv's.
+    """
+    site = path.parent.parent.parent  # <site>/aesim/simba/__init__.py
+    found = next(iter(importlib.metadata.distributions(name='aesim.simba', path=[str(site)])), None)
+    return ('package metadata', found.version) if found is not None else None
 
 
 def simba_smoke(path: Path) -> tuple[bool, str]:
@@ -401,33 +418,125 @@ def jmag_version(path: Path) -> tuple[str, str] | None:
     return ('file version', found) if found else None
 
 
-#: A plain tool's console binary per OS (Windows' ``ngspice.exe`` is the GUI; ``ngspice_con`` is its console).
+#: A plain tool's console binary per OS, when not the tool's own name: Windows' ``ngspice.exe`` is the GUI and
+#: ``ngspice_con`` its console; FreeCAD's console is ``FreeCADCmd`` (``freecadcmd`` as Linux packages ship it); PLECS
+#: Standalone's executable is ``PLECS``; OpenFOAM is read by ``blockMesh``, which every release of either line ships.
 _BINARIES: Final = {
     'ngspice': {'windows': 'ngspice_con'},
     'node': {},
+    'freecad': {'windows': 'FreeCADCmd', 'linux': 'freecadcmd', 'macos': 'FreeCADCmd'},
+    'gmsh': {},
+    'plecs': {'windows': 'PLECS', 'linux': 'PLECS', 'macos': 'PLECS'},
+    'openfoam': {'windows': 'blockMesh', 'linux': 'blockMesh', 'macos': 'blockMesh'},
 }
 
-#: A plain tool's standard install directories per OS, searched when ``PATH`` does not carry it.
+#: A plain tool's standard install directories per OS (globs, the newest match first), searched when ``PATH`` does
+#: not carry it. UNMEASURED on a family machine (D524, 2026-12-04): FreeCAD's and PLECS' default Windows install
+#: directories and the OpenFOAM packages' Linux roots (openfoam.org ``/opt/openfoam<N>``, openfoam.com
+#: ``/usr/lib/openfoam/openfoam<YYMM>``); a machine with another layout declares its home instead.
 _INSTALL_DIRS: Final = {
     'ngspice': {'windows': ('C:/Spice64/bin',)},
+    'freecad': {'windows': ('C:/Program Files/FreeCAD*/bin',)},
+    'plecs': {'windows': ('C:/Program Files/Plexim/PLECS*',)},
+    'openfoam': {'linux': ('/opt/openfoam*/platforms/*/bin', '/usr/lib/openfoam/openfoam*/platforms/*/bin')},
 }
+
+#: Where a plain tool's binary sits under a declared install home (globs relative to it); default: the home or ``bin``.
+#: ngspice's official Windows archive (``ngspice-<N>_64.7z``) unpacks to ``Spice64/bin``, its installer's layout.
+_IN_HOME: Final = {'ngspice': ('', 'bin', 'Spice64/bin'), 'openfoam': ('platforms/*/bin',)}
+_HOME_DEFAULT: Final = ('', 'bin')
+_GLOB: Final = frozenset('*?[')
+
+
+def _binary_in(places: Iterable[Path], binary: str) -> Path | None:
+    """The first of *places* holding *binary* (or ``<binary>.exe``)."""
+    return next((exe for place in places for exe in (place / binary, place / f'{binary}.exe') if exe.is_file()), None)
+
+
+_RUNS: Final = re.compile(r'(\d+)')
+
+
+def _release_order(path: Path) -> tuple[tuple[int, int, str], ...]:
+    """*path* as runs of text and numbers, each number compared as a number: ``openfoam11`` above ``openfoam9``."""
+    runs = _RUNS.split(path.as_posix().lower())
+    return tuple((1, int(run), '') if run.isdecimal() else (0, 0, run) for run in runs)
+
+
+def _newest_first(pattern: Path) -> list[Path]:
+    """Every directory an absolute glob *pattern* matches, the newest release (by its numbers) first."""
+    anchor = Path(pattern.anchor)
+    return sorted(anchor.glob(pattern.relative_to(anchor).as_posix()), key=_release_order, reverse=True)
+
+
+def _binary(tool: str, platform: str) -> str:
+    return _BINARIES[tool].get(_SYSTEMS.get(platform, ''), tool)
+
+
+def searched(tool: str, *, home: Path | None = None, platform: str = sys.platform) -> tuple[Path, ...]:
+    """Every place a plain tool's binary is looked for, globs unexpanded, so a refusal can name them all.
+
+    Under a declared *home*: its layout there (:func:`plain_within`); else each ``PATH`` directory, then the standard
+    install directories (:func:`plain_find`).
+
+    Raises:
+        ValueError: *tool* is not a plain tool -- its check searches no fixed directories.
+
+    """
+    if tool not in _BINARIES:
+        msg = f'{tool} is not a plain tool ({", ".join(sorted(_BINARIES))}): its check searches no fixed directories'
+        raise ValueError(msg)
+    if home is not None:
+        return tuple(home / rel for rel in _IN_HOME.get(tool, _HOME_DEFAULT))
+    on_path = tuple(Path(entry) for entry in os.environ.get('PATH', '').split(os.pathsep) if entry)
+    return on_path + tuple(Path(pattern) for pattern in _install_dirs(tool, platform))
+
+
+def _install_dirs(tool: str, platform: str) -> tuple[str, ...]:
+    return _INSTALL_DIRS.get(tool, {}).get(_SYSTEMS.get(platform, ''), ())
 
 
 def plain_find(tool: str, *, platform: str = sys.platform) -> Callable[[], tuple[str, Path] | None]:
-    """A plain (unlicensed) tool's console binary: on ``PATH``, else in a standard install directory."""
+    """A plain tool's console binary: on ``PATH``, else in a standard install directory (newest first)."""
 
     def find() -> tuple[str, Path] | None:
-        system = _SYSTEMS.get(platform, '')
-        binary = _BINARIES[tool].get(system, tool)
+        binary = _binary(tool, platform)
         if on_path := shutil.which(binary):
             return 'PATH', Path(on_path)
-        for place in _INSTALL_DIRS.get(tool, {}).get(system, ()):
-            for exe in (Path(place) / binary, Path(place) / f'{binary}.exe'):
-                if exe.is_file():
-                    return 'install dir', exe
-        return None
+        places = [place for pattern in _install_dirs(tool, platform) for place in _newest_first(Path(pattern))]
+        exe = _binary_in(places, binary)
+        return ('install dir', exe) if exe else None
 
     return find
+
+
+def plain_within(tool: str, *, platform: str = sys.platform) -> Callable[[Path], tuple[str, Path] | None]:
+    """A plain tool's console binary under a declared install home, where its installer lays it out."""
+
+    def within(home: Path) -> tuple[str, Path] | None:
+        places = [
+            place
+            for pattern in searched(tool, home=home, platform=platform)
+            for place in (
+                sorted(home.glob(pattern.relative_to(home).as_posix()), key=_release_order, reverse=True)
+                if _GLOB & set(pattern.as_posix())
+                else [pattern]
+            )
+        ]
+        exe = _binary_in(places, _binary(tool, platform))
+        return ('declared home', exe) if exe else None
+
+    return within
+
+
+#: An OpenFOAM install directory naming its release: openfoam.org ``openfoam11``/``OpenFOAM-11``, openfoam.com
+#: ``openfoam2312``/``OpenFOAM-v2406``.
+_OPENFOAM_RELEASE: Final = re.compile(r'openfoam-?v?(\d+(?:\.\d+)*)', re.IGNORECASE)
+
+
+def openfoam_version(path: Path) -> tuple[str, str]:
+    """The release the innermost OpenFOAM install directory on *path* names; else ``unread`` (present, unversioned)."""
+    found = [m.group(1) for part in path.parts if (m := _OPENFOAM_RELEASE.fullmatch(part))]
+    return ('install path', found[-1]) if found else ('install', 'unread')
 
 
 @dataclass(frozen=True)
@@ -595,8 +704,18 @@ CHECKS: Final[Mapping[str, Check]] = {
     'femm': Check(femm_find, femm_version, installed_smoke, heavy=True),
     'jmag': Check(jmag_find, jmag_version, installed_smoke, heavy=True, within=jmag_within),
     'matlab': Check(matlab_find, matlab_version, installed_smoke, heavy=True, within=matlab_within()),
-    'simba': Check(simba_find, simba_version, simba_smoke, heavy=True),
-    'ngspice': Check(plain_find('ngspice'), ngspice_version, installed_smoke, heavy=False),
+    'simba': Check(simba_find, simba_version, simba_smoke, heavy=True, within=simba_within),
+    'ngspice': Check(
+        plain_find('ngspice'), ngspice_version, installed_smoke, heavy=False, within=plain_within('ngspice')
+    ),
+    'plecs': Check(plain_find('plecs'), binary_version, installed_smoke, heavy=True, within=plain_within('plecs')),
+    'openfoam': Check(
+        plain_find('openfoam'), openfoam_version, installed_smoke, heavy=True, within=plain_within('openfoam')
+    ),
+    'freecad': Check(
+        plain_find('freecad'), binary_version, installed_smoke, heavy=False, within=plain_within('freecad')
+    ),
+    'gmsh': Check(plain_find('gmsh'), binary_version, installed_smoke, heavy=False, within=plain_within('gmsh')),
     **{
         engine: Check(
             ansys_find(engine),

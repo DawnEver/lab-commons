@@ -94,7 +94,7 @@ def gather_run(
     if any(s in ACTIVE for s in states.values()) or _awaits_accounting(state, states, home, policy, now):
         grant = next(g for g in machine.grants if g.account == account)
         snapshot, qos = probe(run, grant.slurm_account, exclude=grant.exclude_nodes), state['rounds'][-1]['qos']
-        if rethrottled(current, states, run, snapshot, cost=cost, qos=qos):
+        if rethrottled(current, states, run, snapshot, cost=cost, qos=qos, ceiling=grant.concurrent_cores):
             save_state(home, state)
         return None
     measured = Measured.of(state['measured'])
@@ -322,7 +322,14 @@ def _recorded(
 
 
 def rethrottled(
-    current: dict[str, Any], states: Mapping[int, str], run: Runner, snapshot: Snapshot, *, cost: Cost, qos: str
+    current: dict[str, Any],
+    states: Mapping[int, str],
+    run: Runner,
+    snapshot: Snapshot,
+    *,
+    cost: Cost,
+    qos: str,
+    ceiling: int | None = None,
 ) -> bool:
     """Re-set each live band's array throttle to the headroom now (:func:`live_throttle`); whether any moved.
 
@@ -338,7 +345,7 @@ def rethrottled(
         running = sum(1 for n in shards if states.get(n) == 'RUNNING')
         task = replace(cost, mem_gb=band['mem_mb'] / 1024)
         limit = snapshot.quota.qos_max_jobs.get(qos)
-        tasks = live_throttle(snapshot, task, running=running, unfinished=unfinished, max_jobs=limit)
+        tasks = live_throttle(snapshot, task, running=running, unfinished=unfinished, max_jobs=limit, ceiling=ceiling)
         extra = max(0, tasks - running)
         used = dict(snapshot.quota.used)
         used['cpu'] = used.get('cpu', 0.0) + extra * cost.cpus

@@ -16,6 +16,10 @@ THE FAMILY FLOOR. A tool whose older releases the family forbids states ``floor`
 user ruling 2026-11-26, nothing older than 5.0.20261112). It is a fact about the TOOL, so it binds every repo: a
 repo's own declaration composes with it (:func:`compose`, :func:`requirements`) and may only narrow it. A release
 row below the floor is refused by name. The door installs the NEWEST release the composed requirement admits.
+
+THE ONE PROGRAM LIST. Every catalogued tool is a third-party program, so the catalogue's names are the family's one
+list of them (user ruling D524 on D510: a vendor program never runs in a forge part); a consumer reads that set as
+``set(load(CATALOGUE.read_text(encoding='utf-8')))`` -- dev-lab's rolecheck does -- and never keeps its own copy.
 """
 
 from __future__ import annotations

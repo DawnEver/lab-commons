@@ -28,6 +28,10 @@ and the FAMILY file declares the remotes every machine shares, once and without 
     objects = "results:bucket"           # the remote:path the family's lock-named objects live under (optional)
     objects_cap = "20 GiB"               # what that remote may hold in total; an upload crossing it is refused
 
+``vendor_jobs`` is the root a vendor program's job folders live under (``<root>/<yy>/<mm>/<dd>/<action>/vendor/
+<program>/``); unbound it is the checkout's ``output/logs`` beside the run records, and a machine whose vendor
+program needs a short or local path binds it, e.g. ``vendor_jobs = "C:/vj/{repo}"`` (S1 Q5, D657).
+
 ``{repo}`` in a root is the repo's name. A bound root is absolute. Layer placement is refused by
 name: ``roots``, ``reach`` and the floor keys belong to one machine, ``remotes`` to the family; a machine file that
 declares no family layer is a render of family + host and carries the family's ``remotes`` inline. A cache is
@@ -90,6 +94,7 @@ KINDS: Final[Mapping[str, str | None]] = {
     'venvs': '.venvs',
     'worktrees': '.claude/worktrees',
     'vendor_cache': 'output/vendor_cache',
+    'vendor_jobs': 'output/logs',
     'build': 'target',
     'temp': 'output/temp',
     'uv_cache': None,

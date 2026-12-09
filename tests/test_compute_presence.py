@@ -6,7 +6,6 @@ Every OS reading is a fake :class:`Check`; the cache lives in the test's own mac
 from __future__ import annotations
 
 import json
-import sys
 import threading
 import time
 from dataclasses import replace
@@ -296,7 +295,7 @@ def test_simba_is_found_where_its_python_api_imports() -> None:
     spec = ModuleSpec('aesim.simba', None, origin='/venv/aesim/simba/__init__.py')
     assert simba_find(find=lambda name: spec if name == 'aesim.simba' else None) == ('import', Path(spec.origin))
     namespace = ModuleSpec('aesim.simba', None)  # PLANTED: a namespace package has no origin file
-    assert simba_find(find=lambda _name: namespace) == ('import', Path(sys.executable))
+    assert simba_find(find=lambda _name: namespace) is None, 'no package file is absent, never the interpreter'
     assert simba_find(find=lambda _name: None) is None
 
     def missing_parent(_name: str) -> object:
@@ -488,6 +487,8 @@ def test_heavy_compute_is_the_vendor_solvers_and_nothing_else() -> None:
         'lsdyna',
         'mapdl',
         'matlab',
+        'openfoam',
+        'plecs',
         'simba',
     }
-    assert {name for name, check in CHECKS.items() if not check.heavy} == {'ngspice', 'node'}
+    assert {name for name, check in CHECKS.items() if not check.heavy} == {'freecad', 'gmsh', 'ngspice', 'node'}

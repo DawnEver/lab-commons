@@ -141,10 +141,16 @@ class Record:
     finished: str
     result_hash: str
     local_only: bool
+    #: The vendor program that computed the result (D613); ``None``: none, and the key is omitted so a record
+    #: without one keeps its canonical bytes.
+    program: str | None = None
 
     def to_bytes(self) -> bytes:
-        """The record as canonical JSON."""
-        return canonical(asdict(self))
+        """The record as canonical JSON; an absent ``program`` is omitted, not written as null."""
+        fields = asdict(self)
+        if fields['program'] is None:
+            del fields['program']
+        return canonical(fields)
 
     @classmethod
     def read(cls, path: Path) -> Record:

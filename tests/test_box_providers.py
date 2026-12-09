@@ -117,21 +117,29 @@ def _snapshot(*, cpus: float | None, mem_mb: float | None, submit: int | None, f
 def test_an_account_sums_cpu_and_memory_over_every_grant() -> None:
     first = _snapshot(cpus=100, mem_mb=4096, submit=5)
     second = _snapshot(cpus=None, mem_mb=None, submit=None, free_mem_mb=8192)
-    supply = SlurmAccount([(first, 'normal'), (second, 'normal')]).measure('slurm:me')
+    supply = SlurmAccount([(first, 'normal', None), (second, 'normal', None)]).measure('slurm:me')
     assert supply.resources['cpu'] == 164.0  # 100 quota + 64 free on the uncapped grant's nodes: not the first alone
     assert supply.resources['mem_gb'] == pytest.approx(12.0, abs=1e-12)  # GB: 4 quota + 8 free on nodes
     assert math.isinf(supply.resources['submits'])  # the second grant's QOS has no submit cap
 
 
+def test_an_account_supplies_no_more_cpu_than_each_grants_concurrent_core_ceiling() -> None:
+    first = _snapshot(cpus=100, mem_mb=4096, submit=5)
+    second = _snapshot(cpus=None, mem_mb=None, submit=None, free_mem_mb=8192)
+    supply = SlurmAccount([(first, 'normal', 16), (second, 'normal', 16)]).measure('slurm:me')
+    assert supply.resources['cpu'] == 32.0, 'each grant gives at most its ceiling at once'
+    assert supply.resources['linux'] == 32.0
+
+
 def test_an_account_whose_qos_is_full_has_no_submits() -> None:
-    supply = SlurmAccount([(_snapshot(cpus=8, mem_mb=1024, submit=1), 'normal')]).measure('slurm:me')
+    supply = SlurmAccount([(_snapshot(cpus=8, mem_mb=1024, submit=1), 'normal', None)]).measure('slurm:me')
     assert supply.resources['submits'] == 0.0
     assert 'submits' in supply.present
 
 
 def test_an_account_supplies_its_tools_through_the_box_seat_provider() -> None:
     """A Slurm account has femm exactly where the probe finds it, through the ONE seat provider."""
-    grant = [(_snapshot(cpus=8, mem_mb=1024, submit=None), 'normal')]
+    grant = [(_snapshot(cpus=8, mem_mb=1024, submit=None), 'normal', None)]
     machine = Path(os.environ['LAB_COMMONS_CONFIG'])
     machine.parent.mkdir(parents=True, exist_ok=True)
     machine.write_text('[capabilities.femm]\nseats = 4\n', encoding='utf-8')
@@ -148,7 +156,7 @@ def test_an_unmeasured_account_admits_nothing() -> None:
 
 def test_an_account_counts_its_pending_tasks_memory_as_held_like_their_cpus() -> None:
     snapshot = dataclasses.replace(_snapshot(cpus=8, mem_mb=4096, submit=None), pending=(Held(1, 1.0, 1024.0),))
-    supply = SlurmAccount([(snapshot, 'normal')]).measure('slurm:me')
+    supply = SlurmAccount([(snapshot, 'normal', None)]).measure('slurm:me')
     assert supply.resources['mem_gb'] == pytest.approx(3.0, abs=1e-12), (
         'a pending task is a claim the scheduler honors before a new submission -- its memory as well as its cpus'
     )

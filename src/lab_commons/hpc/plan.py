@@ -24,7 +24,9 @@ THREE NUMBERS ARE DECIDED, IN THIS ORDER.
    alone and pended for hours while ``defq``, declared beside it, had idle nodes. One ``sbatch`` carries
    one ``--qos``, so a candidate needing another QOS is never merged in.
 3. **Throttle** -- concurrent tasks = the account's HEADROOM now (its ceiling less what every job of the
-   caller's on it holds, whatever submitted it) divided by one task's cost, at least one. Measured
+   caller's on it holds, whatever submitted it) divided by one task's cost, at least one. The ceiling is the
+   cluster's quota held to the grant's ``concurrent_cores`` (U-HPC-CONCURRENT, user rulings 2026-12-03/04:
+   what runs AT ONCE is capped, never a day's total; 16 by default on a verification grant, none on research). Measured
    2026-10-16: a 52-task array asked 352 GB a task of a 360 GB ceiling, came out ``%1`` from the ceiling,
    and pended an hour on ``AssocGrpMemLimit`` behind 232 GB held by the account's other jobs. The plan
    records that headroom as ``room``; a FIRST round with ``room`` 0 is not submitted
@@ -310,31 +312,45 @@ def grantable_gb(snapshots: Sequence[tuple[Grant, Snapshot]]) -> float | None:
     return max(c for c in ceilings if c is not None) / 1024
 
 
-def live_throttle(snapshot: Snapshot, cost: Cost, *, running: int, unfinished: int, max_jobs: int | None = None) -> int:
+def live_throttle(
+    snapshot: Snapshot,
+    cost: Cost,
+    *,
+    running: int,
+    unfinished: int,
+    max_jobs: int | None = None,
+    ceiling: int | None = None,
+) -> int:
     """The concurrency an array of tasks of *cost* may have NOW: its *running* tasks plus what the ceiling has free.
 
     Free is :func:`quota_slots` of what the account's running jobs leave (cpu, memory, gpu as the cluster
     reports them), never a fixed number; bounded by the *unfinished* tasks and the QOS's per-user job limit
-    *max_jobs*; at least one. An account that reports no ceiling at all frees its schedulable CPUs.
+    *max_jobs*; at least one. An account that reports no ceiling at all frees its schedulable CPUs. The grant's
+    concurrent-core *ceiling* (``None``: none) bounds the free room by what it leaves of the account's running CPUs.
     """
     try:
         free = quota_slots(snapshot, cost, Limits(), remaining=True)
     except ValueError:  # no ceiling at all: what the nodes have free
         free = headroom(snapshot) // max(1, cost.cpus)
+    if ceiling is not None:
+        left = max(0.0, ceiling - snapshot.quota.used.get('cpu', 0.0))
+        free = min(free, math.floor(left) // max(1, cost.cpus))
     return max(1, min(unfinished, running + free, max_jobs or unfinished))
 
 
-def headroom(snapshot: Snapshot) -> int:
+def headroom(snapshot: Snapshot, *, ceiling: int | None = None) -> int:
     """CPUs still free on the account: ``quota - held``, a missing quota leaving the schedulable nodes' free CPUs.
 
-    *held* is every CPU the caller's jobs on the account hold, tagged or not. No box's share is carved out in
-    advance: admission fits each job against what is free now.
+    *held* is every CPU the caller's jobs on the account hold, pending and running, tagged or not. No box's share
+    is carved out in advance: admission fits each job against what is free now. *ceiling* is the grant's
+    concurrent-core ceiling (:attr:`~lab_commons.hpc.grants.Grant.concurrent_cores`; ``None``: none): the
+    room is never more than ``ceiling - held``.
     """
     quota = snapshot.quota.cpus
-    if quota is None:
-        cap = float(sum(node.cpus for node in snapshot.nodes if node.schedulable))
-    else:
-        cap = quota - sum(held.cpus for held in snapshot.usage.values())
+    held = sum(one.cpus for one in snapshot.usage.values())
+    cap = float(sum(node.cpus for node in snapshot.nodes if node.schedulable)) if quota is None else quota - held
+    if ceiling is not None:
+        cap = min(cap, ceiling - held)
     return max(0, math.floor(cap))
 
 
@@ -358,12 +374,13 @@ def plan_on(
     Refused (``ValueError``, naming the account and why) when the account has no CPU headroom for one item, no
     partition can hold the work, or the home has fewer free inodes than the array writes (:data:`FILES_PER_RUN`).
     """
-    room = headroom(snapshot)
+    room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
         held = ', '.join(f'{tag or "untagged"}={h.cpus:g}' for tag, h in sorted(snapshot.usage.items()))
         msg = (
             f'{grant.name}: headroom {room} CPU < {cost.cpus} per item '
-            f'(quota {snapshot.quota.cpus}, held {held or "nothing"})'
+            f'(quota {snapshot.quota.cpus}, concurrent_cores {grant.concurrent_cores}, held {held or "nothing"}); '
+            "it waits for held cores to end, or the grant's concurrent_cores is raised in its [[hpc.grant]]"
         )
         raise Unplaceable(msg)
     try:

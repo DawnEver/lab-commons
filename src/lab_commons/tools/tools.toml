@@ -1,4 +1,6 @@
 # THE FAMILY'S TOOL CATALOGUE: how each external tool reaches a machine, and for a managed tool what each release IS.
+# It is the family's ONE list of third-party programs (user ruling D524, 2026-12-04, on D510: a vendor program never
+# runs in a forge part): a name here is a local need wherever a repo declares it (dev-lab's rolecheck reads it).
 # Read by `python -m lab_commons.tools` (lab_commons.tools.catalogue), which refuses any other key by name.
 #
 # WHICH version a repo needs is the serving repo's [tool.lab_commons.tools] floor or one release
@@ -66,3 +68,25 @@ vendor = "ansys"
 [lsdyna]
 mode = "user-installed"
 vendor = "ansys"
+
+# Circuit and power-electronics simulators, CFD, CAD and meshing (D524, 2026-12-04). No release of any is catalogued:
+# no installer url and sha256 has been measured for the family, so each is user-installed -- put there by its own
+# installer (SIMBA: the aesim.simba wheel in the serving repo's venv, its home that site-packages) and probed at the home
+# the machine declares, until a measured release row makes one managed.
+[plecs]
+mode = "user-installed"
+
+[simba]
+mode = "user-installed"
+
+[ngspice]
+mode = "user-installed"
+
+[openfoam]
+mode = "user-installed"
+
+[freecad]
+mode = "user-installed"
+
+[gmsh]
+mode = "user-installed"

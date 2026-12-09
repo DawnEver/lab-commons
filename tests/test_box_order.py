@@ -187,6 +187,15 @@ def test_transient_cpu_pressure_does_not_report_a_memory_shortfall() -> None:
     assert unreachable(capacity, [], reading, ask) is None
 
 
+def test_a_ticket_kept_out_only_by_busy_cores_is_not_out_of_reach() -> None:
+    """dev-lab CI 2026-12-05: 3 GB asked, 14.9 GB free, refused OUT OF REACH -- the runner's cores were busy.
+
+    Idle cores are a momentary reading that frees in time; only memory used outside the ledger is out of reach.
+    """
+    busy = Reading(cores=4.0, idle_cores=0.5, total_bytes=16 * 2**30, available_bytes=15 * 2**30)
+    assert unreachable(_CAP, [], busy, Demand({'cpu': 3, 'mem_gb': 3.0})) is None
+
+
 @pytest.mark.usefixtures('box')
 def test_a_ticket_out_of_reach_is_refused_at_once_not_waited_out() -> None:
     """dev-lab #1381: OUT OF REACH warned, then waited out its whole queue limit; the caller read a crash.
