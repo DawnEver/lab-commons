@@ -25,7 +25,7 @@ and the FAMILY file declares the remotes every machine shares, once and without 
     secret_keys = ["secret_access_key"]  # the only keys the credentials_file holds and a person is asked
 
     [storage]
-    objects = "results:bucket"           # the remote:path the family's lock-named objects live under (optional)
+    objects = "results:bucket"           # the remote:path the family's lock-named objects live under (required)
     objects_cap = "20 GiB"               # what that remote may hold in total; an upload crossing it is refused
 
 ``vendor_jobs`` is the root a vendor program's job folders live under (``<root>/<yy>/<mm>/<dd>/<action>/vendor/
@@ -69,6 +69,7 @@ from lab_commons.headroom import FORMATS, Floor, Quota
 from lab_commons.quantity import QuantityRefused, Renamed, parse, refuse_renamed
 
 __all__ = [
+    'FAMILY_KEYS',
     'FREE_FLOOR_DEFAULT',
     'KINDS',
     'TABLE',
@@ -77,6 +78,7 @@ __all__ = [
     'StorageError',
     'declared',
     'free_floor',
+    'required_family_keys',
     'root',
 ]
 
@@ -119,7 +121,11 @@ _RETIRED_KEYS: Final = {
     'cache_cap_gb': _CAP_REMEDY,
     'cap_gb': _CAP_REMEDY,
 }
-_FAMILY_KEYS: Final = frozenset({'remotes', 'objects', 'objects_cap', 'runs'})
+#: Every family-file ``[storage]`` key, flagged REQUIRED (``True``: lab-commons reads it with no fallback) or optional.
+#: The one schema: :func:`_check_layers` refuses a key outside it and FAMILY-KEY-DECLARED (a lab-commons change
+#: reading a key hosts-config's family file lacks; hosts-config retiring one still required) reads its flags.
+FAMILY_KEYS: Final[Mapping[str, bool]] = {'remotes': False, 'objects': True, 'objects_cap': True, 'runs': False}
+_FAMILY_KEYS: Final = frozenset(FAMILY_KEYS)
 
 
 class StorageError(ValueError):
@@ -400,6 +406,11 @@ def _reach(reach: object, remotes: Mapping[str, Any]) -> tuple[Remote, ...]:
         secrets = _secret_keys(str(name), remotes[name].get('secret_keys'), options, {**ask, **shape})
         found.append(Remote(str(name), options, Path(str(file)).expanduser(), ask, shape, secrets))
     return tuple(found)
+
+
+def required_family_keys() -> tuple[str, ...]:
+    """The family-file keys lab-commons reads with no fallback, dotted (``storage.objects``): FAMILY-KEY-DECLARED."""
+    return tuple(f'{TABLE}.{key}' for key, required in FAMILY_KEYS.items() if required)
 
 
 def root(kind: str, repo: str, tree: Path, *, storage: Storage | None = None) -> Path | None:

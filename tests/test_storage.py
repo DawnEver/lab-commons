@@ -294,3 +294,9 @@ def test_objects_on_an_undeclared_remote_or_in_a_machine_file_is_refused() -> No
         declared({'storage': {'objects': 'results:bucket'}}, _objects_family())
     with pytest.raises(StorageError, match='objects_cap is a family fact'):
         declared({'storage': {'objects_cap': '20 GiB'}}, _objects_family())
+
+
+def test_the_family_schema_flags_each_key_required_or_optional() -> None:
+    # FAMILY-KEY-DECLARED: the one key schema says which family keys are read with no fallback.
+    assert storage.required_family_keys() == ('storage.objects', 'storage.objects_cap')
+    assert set(storage.FAMILY_KEYS) == {'remotes', 'objects', 'objects_cap', 'runs'}
