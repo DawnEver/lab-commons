@@ -52,6 +52,7 @@ __all__ = [
     'FAILED_TAIL_LINES',
     'SUBMIT_LIMIT',
     'NotOnCluster',
+    'QuotaExceeded',
     'Runner',
     'Submission',
     'SubmitLimit',
@@ -99,6 +100,20 @@ _SSH_UNREACHABLE: Final = 255
 
 class Unreachable(RuntimeError):
     """``ssh`` could not reach a login host, or it did not answer within the bound; nothing is known to have run."""
+
+
+class QuotaExceeded(RuntimeError):
+    """A cluster command failed on ``Disk quota exceeded``: the account is over its filesystem quota (#1734)."""
+
+
+#: What a filesystem says when a write passes the account's quota (EDQUOT).
+_OVER_QUOTA: Final = 'Disk quota exceeded'
+
+#: The doors of an over-quota account: read its usage and top consumers, then free what it no longer needs.
+_QUOTA_DOOR: Final = (
+    'read the usage and the top consumers with `python -m lab_commons.hpc home`, free what is no longer needed '
+    'with `python -m lab_commons.hpc clean --root <dir> <name> --detach` (or `tree release <sha>`), then retry'
+)
 
 
 #: The door of a login host that does not answer: an outage of the host, not of the work.
@@ -162,8 +177,12 @@ def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT
     if done.returncode == _SSH_UNREACHABLE and argv[0] == 'ssh':
         msg = f'ssh could not reach {argv[-2]}: {err.strip() or out.strip()}'
         raise Unreachable(msg)
+    said = err.strip() or out.strip()
+    if done.returncode != 0 and _OVER_QUOTA in said:
+        msg = f'the account is over its filesystem quota ({argv[0]} exited {done.returncode}: {said}); {_QUOTA_DOOR}'
+        raise QuotaExceeded(msg)
     if done.returncode != 0:
-        msg = f'{argv[0]} exited {done.returncode}: {err.strip() or out.strip()}'
+        msg = f'{argv[0]} exited {done.returncode}: {said}'
         raise RuntimeError(msg)
     return out
 
