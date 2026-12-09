@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dev_lab.dev._layout_table import declared_layout
 from dev_lab.dev.layout import judge, layout_violations
+from dev_lab.dev.layout_table import declared_layout
 
 _ROOT = Path(__file__).resolve().parents[1]
 
