@@ -299,3 +299,23 @@ def test_records_lists_every_live_result_never_a_grave_or_staging(tmp_path: Path
     assert list(store.records()) == [kept]
     again = store.put_files({'solved.ans': b'new'}, record_for())
     assert {one.record.unit_hash: one for one in store.records()} == {other: kept, UNIT: again}
+
+
+def test_a_record_carries_its_vendor_program_and_round_trips(tmp_path: Path) -> None:
+    record = replace(record_for(), program='ansys.mapdl')
+    path = tmp_path / 'record.json'
+    path.write_bytes(record.to_bytes())
+    assert Record.read(path) == record
+    assert b'"program":"ansys.mapdl"' in record.to_bytes()
+
+
+def test_a_record_without_a_program_keeps_its_bytes_and_loads_with_none(tmp_path: Path) -> None:
+    old = (
+        b'{"engine":"vendor.solve","environment":"env","finished":"t1","host":"h1","local_only":false,'
+        b'"result_hash":"","started":"t0","unit_hash":"' + UNIT.encode() + b'","version":"1"}'
+    )
+    path = tmp_path / 'record.json'
+    path.write_bytes(old)
+    record = Record.read(path)
+    assert record.program is None
+    assert record.to_bytes() == old

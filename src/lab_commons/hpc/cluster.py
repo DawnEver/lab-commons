@@ -66,6 +66,7 @@ __all__ = [
     'render_script',
     'run_home',
     'runner_for',
+    'sh_path',
     'slurm_log_name',
     'ssh_runner',
     'submit',
@@ -250,7 +251,7 @@ def probe(run: Runner, account: str = '', *, exclude: Collection[str] = ()) -> S
     return replace(snapshot, nodes=tuple(node for node in snapshot.nodes if node.name not in exclude))
 
 
-def _sh_path(path: str) -> str:
+def sh_path(path: str) -> str:
     """Quote a path for the shell while keeping a leading ``~`` expandable."""
     if path == ROOT or path.startswith(f'{ROOT}/'):
         return ROOT + shlex.quote(path[len(ROOT) :]) if len(path) > len(ROOT) else ROOT
@@ -314,9 +315,9 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
     lane = plan.cpus // plan.lanes
     lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -eo pipefail']
     lines += [
-        f'M={_sh_path(run_dir)}/manifest.json',
-        f'TAIL={_sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',
-        f'SLURM_LOG={_sh_path(run_dir)}/{slurm_log_name("${SLURM_ARRAY_TASK_ID}")}',
+        f'M={sh_path(run_dir)}/manifest.json',
+        f'TAIL={sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',
+        f'SLURM_LOG={sh_path(run_dir)}/{slurm_log_name("${SLURM_ARRAY_TASK_ID}")}',
         f'{EXIT_CLEANUP}=:',
         'LOG="${TMPDIR:-/tmp}/lab-hpc-${SLURM_ARRAY_JOB_ID}-${SLURM_ARRAY_TASK_ID}.log"',
         # EVERYTHING the task prints -- set-up, cd, import and the worker -- goes to the node-local log, and on any
@@ -325,7 +326,7 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         'exec > "$LOG" 2>&1',
         _KEEP_FAILED_TAIL,
     ]
-    lines += [*plan.setup, f'cd {_sh_path(config.job.workdir)}', *config.job.setup]
+    lines += [*plan.setup, f'cd {sh_path(config.job.workdir)}', *config.job.setup]
     lines += [
         # Each of the task's lanes runs one item on its own lane's CPUs.
         f'export OMP_NUM_THREADS={lane} OPENBLAS_NUM_THREADS={lane} MKL_NUM_THREADS={lane}',
@@ -402,7 +403,7 @@ def submit(
     (the submission's intent token, :func:`lab_commons.hpc.jobs.intent_name`).
     """
     run_dir = f'{run_home(config.job)}/{config.job.name}-{stamp}'
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     if only is None:
         manifest = {
             'entry': config.job.entry,
@@ -437,7 +438,7 @@ def submit_bands(
     A band refused on :data:`SUBMIT_LIMIT` cancels the bands already queued and raises :class:`SubmitLimit`.
     """
     run_dir = f'{run_home(config.job)}/{config.job.name}-{stamp}'
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     shards = [list(s) for plan in plans for s in plan.shards]
     manifest = {'entry': config.job.entry, 'items': bind(items, run_dir), 'shards': shards, 'lanes': lanes_of(plans[0])}
     run(f'mkdir -p {quoted} && cat > {quoted}/manifest.json', json.dumps(manifest))
@@ -513,7 +514,7 @@ def gather(run: Runner, run_dir: str) -> dict[int, list[dict[str, Any]]]:
     A run an earlier worker wrote holds one ``results/<shard>.json`` per shard instead; it is read the same
     way (OLD-SHAPE-READER: jobs still running across the change must gather), never written.
     """
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     out = run(
         f'cat {quoted}/{RESULTS} 2>/dev/null; printf "\\n{_EARLIER}\\n"; '
         f'for f in {quoted}/results/*.json; do [ -e "$f" ] && cat "$f" && echo; done; true',
@@ -566,7 +567,7 @@ def _upgraded(text: str) -> dict[int, list[dict[str, Any]]]:
 
 def files_of(run: Runner, run_dir: str) -> tuple[int, bool, tuple[int, ...]]:
     """How many files *run_dir* holds, whether an earlier worker wrote it, and the shards that kept a failed tail."""
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     out = run(
         f'find {quoted} -type f | wc -l; [ -d {quoted}/results ] && echo earlier; '
         f'for f in {quoted}/{failed_tail_name("*")} {quoted}/{slurm_log_name("*")}; do '
