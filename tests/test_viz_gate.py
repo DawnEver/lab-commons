@@ -81,19 +81,29 @@ PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
         'Figure',
         '__init__.py',
         'frame',
-        (('__init__.py', 'NullRenderer'), ('mpl.py', 'MplRenderer'), ('bokeh.py', 'BokehRenderer')),
+        (
+            ('__init__.py', 'NullRenderer'),
+            ('mpl.py', 'MplRenderer'),
+            ('bokeh.py', 'BokehRenderer'),
+            ('scene.py', 'SceneRenderer'),
+        ),
     ),
     (
         'Frame',
         '__init__.py',
         'frame',
-        (('__init__.py', 'NullFrame'), ('mpl_frame.py', 'MplFrame'), ('bokeh_frame.py', 'BokehFrame')),
+        (
+            ('__init__.py', 'NullFrame'),
+            ('mpl_frame.py', 'MplFrame'),
+            ('bokeh_frame.py', 'BokehFrame'),
+            ('scene.py', 'SceneFrame'),
+        ),
     ),
     (
         'Frame3D',
         '_three_d.py',
         'frame_3d',
-        (('_three_d.py', 'NullFrame3D'), ('mpl_frame_3d.py', 'MplFrame3D')),
+        (('_three_d.py', 'NullFrame3D'), ('mpl_frame_3d.py', 'MplFrame3D'), ('scene.py', 'SceneFrame3D')),
     ),
 )
 
@@ -102,7 +112,11 @@ PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
 #: below is "this tier reaches no plotting library" and a module that joined the vocabulary without
 #: joining this set would be outside it -- a guarantee that quietly stopped covering the half that
 #: was most recently written.
-VOCABULARY: tuple[str, ...] = ('__init__.py', '_placement.py', '_three_d.py')
+#:
+#: ``scene.py`` IS HERE THOUGH IT IS AN ADAPTER: it implements the protocols by RECORDING the verbs as data, so it
+#: reaches no plotting library and ships with the vocabulary's own extra -- the guarantee this set carries is
+#: exactly the one a recording adapter must keep.
+VOCABULARY: tuple[str, ...] = ('__init__.py', '_placement.py', '_three_d.py', 'scene.py')
 
 #: A FLOOR under each protocol's verb count, BY NAME -- a protocol that declares (nearly) nothing is
 #: not a tier. Floors rather than counts, so a verb ADDED to a protocol never reds here and only a
@@ -394,7 +408,8 @@ class TestTheVizOptIn:
         before any of them covers it -- which is what happened when the bokeh translation tables
         left the adapter for a module of their own, again when each adapter's frame half left its
         canvas half, again when the placement rules left the vocabulary module, and again when the
-        3D protocol and the one shape only it draws left for ``_three_d.py``.
+        3D protocol and the one shape only it draws left for ``_three_d.py``, and again when the
+        recording adapter (``scene.py``) joined the two that draw.
         """
         sources = sorted(VIZ_ROOT.glob('*.py'))
         assert {source.name for source in sources} == {
@@ -408,4 +423,5 @@ class TestTheVizOptIn:
             'mpl.py',
             'mpl_frame.py',
             'mpl_frame_3d.py',
+            'scene.py',
         }
