@@ -22,9 +22,10 @@ all of them rather than only by the one that records it.
 from __future__ import annotations
 
 import math
+import numbers
 from typing import Final
 
-__all__ = ['AXES', 'Axis', 'Bounds', 'handle', 'pickable', 'port']
+__all__ = ['AXES', 'Axis', 'Bounds', 'End', 'handle', 'pickable', 'port']
 
 #: The named drag directions; any other direction is a unit vector in the frame's own coordinates.
 AXES: Final = ('x', 'y', 'xy')
@@ -32,8 +33,10 @@ _UNIT_TOLERANCE: Final = 1e-9
 
 #: A drag direction: one of :data:`AXES` or a unit vector of the frame's dimension.
 type Axis = str | tuple[float, ...]
-#: ``(low, high)`` along one direction, or one such pair per axis for ``'xy'``.
-type Bounds = tuple[float, float] | tuple[tuple[float, float], tuple[float, float]]
+#: One end of an interval: a finite number, or ``None`` for an open end (no limit on that side).
+type End = float | None
+#: ``(low, high)`` along one direction, or one such pair per axis for ``'xy'``; either end may be ``None``.
+type Bounds = tuple[End, End] | tuple[tuple[End, End], tuple[End, End]]
 
 
 def _text(name: str, value: object) -> str:
@@ -43,15 +46,21 @@ def _text(name: str, value: object) -> str:
     return value
 
 
-def _interval(bounds: object, what: str) -> list[float]:
+def _end(value: object, bounds: object, what: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
+        msg = f'handle bounds {what} must be finite numbers, or None for an open end, got {bounds!r}'
+        raise ValueError(msg)
+    return float(value)
+
+
+def _interval(bounds: object, what: str) -> list[float | None]:
     if not (isinstance(bounds, (tuple, list)) and len(bounds) == 2):  # noqa: PLR2004 -- an interval is a pair
-        msg = f'handle bounds {what} must be a (low, high) pair, got {bounds!r}'
+        msg = f'handle bounds {what} must be a (low, high) pair, None for an open end, got {bounds!r}'
         raise ValueError(msg)
-    low, high = float(bounds[0]), float(bounds[1])
-    if not (math.isfinite(low) and math.isfinite(high)):
-        msg = f'handle bounds {what} must be finite, got {bounds!r}; a drag needs both ends'
-        raise ValueError(msg)
-    if not low < high:
+    low, high = _end(bounds[0], bounds, what), _end(bounds[1], bounds, what)
+    if low is not None and high is not None and not low < high:
         msg = f'handle bounds {what} are inverted or empty, got {bounds!r}; pass them as (low, high) with low < high'
         raise ValueError(msg)
     return [low, high]
@@ -90,7 +99,8 @@ def handle(
     """The handle annotation on *item*, checked: ``{kind, item, key, axis, bounds, step}``.
 
     *bounds* is ``(low, high)`` along *axis* -- a coordinate for ``'x'`` / ``'y'``, the distance along the vector
-    for a unit vector -- and ``((x_low, x_high), (y_low, y_high))`` for ``'xy'``. *step*, when given, is the
+    for a unit vector -- and ``((x_low, x_high), (y_low, y_high))`` for ``'xy'``. Either end may be ``None``: that
+    side is open (recorded as JSON ``null``); a fully open interval is a valid drag. *step*, when given, is the
     positive increment a drag snaps to.
     """
     direction = _direction(axis, dimensions)

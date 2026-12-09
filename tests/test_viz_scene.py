@@ -8,6 +8,7 @@ places and refuses by the shared rule, and the document survives ``json.dumps`` 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -137,6 +138,20 @@ def test_a_planar_drag_and_a_vector_drag_record_their_shapes() -> None:
     assert (second['axis'], second['bounds']) == ([0.6, 0.8], [0.0, 2.0])
 
 
+def test_an_open_end_records_as_null_and_a_fully_open_drag_is_valid() -> None:
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    trace = Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]))
+    frame.draw_markers(trace)
+    frame.handle(trace, 'minimum', axis='x', bounds=(0.5, None))
+    frame.handle(trace, 'maximum', axis='y', bounds=(None, 2.0))
+    frame.handle(trace, 'free', axis='xy', bounds=((None, None), (0.0, None)))
+    first, second, third = json.loads(json.dumps(scene(renderer), allow_nan=False))['frames'][0]['affordances']
+    assert first['bounds'] == [0.5, None]
+    assert second['bounds'] == [None, 2.0]
+    assert third['bounds'] == [[None, None], [0.0, None]]
+
+
 def test_a_space_frame_records_affordances_too() -> None:
     renderer = SceneRenderer()
     frame = renderer.frame_3d()
@@ -161,13 +176,17 @@ def test_an_affordance_on_an_item_never_drawn_on_the_frame_is_refused_naming_the
         ('z', (0.0, 1.0), None, r"unknown handle axis 'z'; pass one of"),
         ((1.0, 1.0), (0.0, 1.0), None, 'not a unit vector; divide it by its length'),
         ('xy', (0.0, 1.0), None, r"'xy' handle takes bounds \(\(x_low"),
+        ('x', (math.nan, None), None, 'finite numbers, or None for an open end'),
+        ('x', (math.inf, None), None, 'finite numbers, or None for an open end'),
+        ('x', (0.0, 1.0, 2.0), None, r'\(low, high\) pair, None for an open end'),
+        ('xy', ((0.0, None), (2.0, 1.0)), None, r'on y are inverted or empty'),
         ('y', (0.0, 1.0), 0.0, 'positive finite increment'),
     ],
 )
 def test_a_handle_a_client_could_not_honor_is_refused_naming_the_fix(
     renderer: type[SceneRenderer | NullRenderer],
     axis: str | tuple[float, ...],
-    bounds: tuple[float, float],
+    bounds: object,
     step: float | None,
     fix: str,
 ) -> None:

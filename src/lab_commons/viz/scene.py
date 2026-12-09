@@ -25,9 +25,10 @@ the drawing adapters check and ignore them). The producer names the item by pass
 of the same frame took, and the record names it by POSITION: the draw verb's index in ``verbs`` and, when that verb
 took a sequence (``parts``, ``circles``, ...), the member's index in it -- so no draw verb grew an id. Beyond
 ``{kind, item, key}`` a ``handle`` carries ``axis`` (``"x"`` | ``"y"`` | ``"xy"`` | a unit vector), ``bounds``
-(``[low, high]``, or ``[[x_low, x_high], [y_low, y_high]]`` for ``"xy"``) and ``step`` (a positive increment or
-``null``); a drag yields ``(key, value)``, previewed by the client and committed once, on release. A ``port``
-carries ``port``, the producer's opaque connection kind; two ports connect into ``(key_a, key_b)``.
+(``[low, high]``, or ``[[x_low, x_high], [y_low, y_high]]`` for ``"xy"``; an open end is ``null``) and
+``step`` (a positive increment or ``null``); a drag yields ``(key, value)``, previewed by the client and committed
+once, on release. A ``port`` carries ``port``, the producer's opaque connection kind; two ports connect into
+``(key_a, key_b)``.
 
 A primitive is ``{"type": <its class name>, <its fields>}``; an array is ``{"dtype", "shape", "data"}`` with the
 data flat in C order, so a client rebuilds the shape without guessing; a non-finite number is ``null``, because
