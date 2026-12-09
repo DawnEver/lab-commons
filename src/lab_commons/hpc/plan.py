@@ -236,6 +236,22 @@ def _top(ceilings: Iterable[float | None]) -> float | None:
     return None if not walls or None in walls else max(c for c in walls if c is not None)
 
 
+def _packed_past(padded: Sequence[float], shards: Sequence[tuple[int, int]], longest: float) -> int:
+    """The minutes of the longest shard that PACKING alone pushed past *longest* (``0`` when none did).
+
+    A shard is judged on its own items: one whose every item fits *longest* by itself yet whose sum runs past it
+    was widened only to fit the room (#1748). A shard holding an item that by itself passes *longest* -- alone or
+    beside short ones -- is never refused: no split can shorten it, so it keeps its own wall.
+    """
+    bound = math.ceil(longest)
+    widened = [
+        math.ceil(sum(padded[a:b]) / 60)
+        for a, b in shards
+        if b - a > 1 and sum(padded[a:b]) / 60 > bound and all(p / 60 <= longest for p in padded[a:b])
+    ]
+    return max(widened, default=0)
+
+
 def make_plan(
     n_items: int,
     cost: Cost,
@@ -268,6 +284,13 @@ def make_plan(
         shards, minutes = one_wave(padded, policy, room, at_once=at_once, ceiling=ceiling)
         if ceiling is not None and minutes > ceiling:
             refusals.append(f'{name}: a {minutes}-min shard exceeds its {ceiling:.0f}-min ceiling')
+            continue
+        if packed := _packed_past(padded, shards, policy.shard_minutes_max):
+            refusals.append(
+                f'{name}: {n_items} items fit {len(shards)} task(s) at once only as a {packed}-min shard, past '
+                f'longest_shard {policy.shard_minutes_max:g} min -- submit fewer items a round with --only, or '
+                f'raise longest_shard'
+            )
             continue
         options.append((name, qos, shards, minutes, ceiling))
     if not options:
