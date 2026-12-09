@@ -42,7 +42,7 @@ from lab_commons.hpc.gather import gather_run, grown_after
 from lab_commons.hpc.grants import Grant, Machine, Session
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.phases import describe, phases
-from lab_commons.hpc.plan import Plan, live_throttle, make_plan
+from lab_commons.hpc.plan import Plan, Unplaceable, live_throttle, make_plan
 from lab_commons.hpc.progress import Progress, held_by_a_limit, parse_queue, where
 from lab_commons.hpc.pytest_item import canonical, item_argv, read_stream
 from lab_commons.hpc.records import (
@@ -898,10 +898,15 @@ def test_a_first_round_the_headroom_cannot_hold_is_not_submitted_and_nothing_is_
     Waiting for room the account's own jobs hold is CONTENTION, not an under-priced need: nothing is learned.
     Ada 2026-11-08: asks recorded on contention ratcheted the base row to 240 GB, x1.5 the whole 360 GB
     ceiling, so a base fitted only an idle account.
+
+    The 360 GB ceiling holds ONE such task even on an idle account, so the two 15-min items run at once only as
+    one 30-min shard: packing alone grows it past ``longest_shard`` and the plan refuses it as Unplaceable
+    (toolchain D167 (1)) before any wait for room -- a permanent refusal, not a transient NoRoom. Either way
+    nothing is queued and contention writes no floor.
     """
     learned.learn_peaks('https://g/r.git', {'tests/a.py': 240438.4}, ended='exit')
     fake = FakeRunCluster(held=OTHER_CAMPAIGNS)
-    with pytest.raises(NoRoom, match=r'no headroom now for one task of 1 CPU and 352\.2 GB'):
+    with pytest.raises(Unplaceable, match=r'only as a 30-min shard, past longest_shard 15 min'):
         _submit(fake, history=learned.learned('https://g/r.git'))
     assert fake.manifests == [], 'nothing was submitted'
     assert learned.learned('https://g/r.git').get('runs', {}) == {}, 'contention writes no floor'
