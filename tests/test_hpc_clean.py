@@ -45,6 +45,7 @@ class FakeCluster:
         self.squeue = squeue
         self.root_exists = root_exists
         self.commands: list[str] = []
+        self.detached: list[str] = []
 
     def __call__(self, command: str, stdin: str | None = None) -> str:
         self.commands.append(command)
@@ -56,6 +57,10 @@ class FakeCluster:
             exists = path in self.tree
             root = ROOT if self.root_exists else ''
             return f'{root}\t{path}\t{int(exists)}\t{"1.0G" if exists else ""}\n'
+        if clean.DETACH in kind:
+            self.detached.append(path)
+            self.tree = {p: o for p, o in self.tree.items() if not p.startswith(path)}
+            return f'detached 4242 {path}.trash\ngone\n'
         if clean.DELETE in kind:
             self.tree = {p: o for p, o in self.tree.items() if not (p.startswith(path) and o == 'me')}
             left = {p: o for p, o in self.tree.items() if p == path or p.startswith(path + '/')}
@@ -266,3 +271,35 @@ def test_a_failing_remote_command_with_the_target_still_there_names_the_cause(
     assert 'Permission denied' in err
     assert 'Traceback' not in err
     assert cluster.tree, 'nothing was deleted'
+
+
+def test_detach_moves_the_target_aside_and_returns_at_once_naming_what_it_removes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """#1734: a GPFS delete outran a 50 min wall holding the ssh gate; --detach renames, then deletes aside."""
+    cluster = FakeCluster({f'{ROOT}/e69': 'me', f'{ROOT}/e70': 'me'})
+    assert _clean(['--root', ROOT, '--detach', 'e69', 'e70'], cluster) == 0
+    out = capsys.readouterr().out
+    assert cluster.detached == [f'{ROOT}/e69', f'{ROOT}/e70']
+    assert not any(clean.DELETE in c for c in cluster.commands), 'no synchronous rm holds the gate'
+    assert f'delete {ROOT}/e69 (1.0G)' in out  # what it removes, before it does
+    assert f'gone: {ROOT}/e69 (detached: pid 4242 deletes {ROOT}/e69.trash' in out
+    assert 'clean: deleted 2 of 2' in out
+
+
+def test_the_detached_delete_renames_within_the_root_then_backgrounds_rm() -> None:
+    assert 'mv -T -- "$T"' in clean.DETACH
+    assert 'nohup rm -rf' in clean.DETACH
+    assert '>/dev/null 2>&1 </dev/null &' in clean.DETACH
+
+
+def test_a_synchronous_timeout_names_the_detach_door(capsys: pytest.CaptureFixture[str]) -> None:
+    cluster = FakeCluster({f'{ROOT}/e69': 'me'})
+
+    def slow(command: str, stdin: str | None = None) -> str:
+        if clean.DELETE in command:
+            raise subprocess.TimeoutExpired(['ssh'], 60)
+        return cluster(command, stdin)
+
+    clean.main(['--root', ROOT, '--timeout', '60', 'e69'], machine=_machine(), reach=lambda _g, _t: slow)
+    assert '--detach' in capsys.readouterr().err

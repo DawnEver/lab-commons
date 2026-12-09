@@ -67,7 +67,7 @@ from lab_commons.compute.durable import durable_text
 from lab_commons.hpc import affinity, allocation, cancel, clean, fetch, homedoor, intent, logread
 from lab_commons.hpc.artifact import FORMATS, TARBALL, ArtifactRefused, build_artifact
 from lab_commons.hpc.builds import builds_at
-from lab_commons.hpc.cluster import BUILD_TIMEOUT, NotOnCluster, Unreachable, runner_for, submitter
+from lab_commons.hpc.cluster import BUILD_TIMEOUT, NotOnCluster, QuotaExceeded, Unreachable, runner_for, submitter
 from lab_commons.hpc.config import Config, load_config
 from lab_commons.hpc.grants import Grant, Machine, load_grants
 from lab_commons.hpc.jobs import (
@@ -582,18 +582,24 @@ def _refuse_retired(parser: argparse.ArgumentParser, argv: list[str]) -> None:
 #: An unreachable cluster's exit status: the verb did not run; nothing on the cluster changed.
 UNREACHABLE_EXIT = 3
 
+#: An over-quota account's exit status: a cluster write failed on ``Disk quota exceeded``; the refusal names the doors.
+QUOTA_EXIT = 4
+
 
 def main(argv: list[str] | None = None) -> int:
     """Parse the verb and dispatch it against this machine's grants.
 
-    An unreachable cluster is caught HERE, at the one boundary every verb passes: one line naming the cause and
-    the door (EVERY-WALL-TEACHES), never a traceback.
+    An unreachable cluster and an over-quota account are caught HERE, at the one boundary every verb passes: one
+    line naming the cause and the door (EVERY-WALL-TEACHES), never a traceback.
     """
     try:
         return _dispatch(argv)
     except (Unreachable, ReachRefused) as unreachable:
-        sys.stderr.write(f'hpc refused: {unreachable}\n')  # over a VPN, it names the VPN door (lab_commons.hpc.reach)
+        sys.stderr.write(f'hpc refused: {unreachable}\n')  # its cause and door: a VPN, a hung login (cluster, reach)
         return UNREACHABLE_EXIT
+    except QuotaExceeded as full:
+        sys.stderr.write(f'hpc refused: {full}\n')
+        return QUOTA_EXIT
 
 
 def _refuse_misplaced(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

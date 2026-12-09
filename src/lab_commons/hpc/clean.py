@@ -23,6 +23,12 @@ refused by an agent's permission classifier unless the exact target is named, an
 ``--at user@host`` reaches the login host directly over ``ssh`` and needs no machine file; without it the grant
 comes from the ``[hpc]`` table (:mod:`lab_commons.hpc.grants`).
 
+``--detach`` does not hold the login host's ssh gate for the delete (#1734: a 21 GB, ~390 k-file GPFS tree outran a
+50 min wall while every plan/submit/status on that host waited): each target is RENAMED to a hidden sibling
+``.<name>.lab-clean-<epoch>`` (one metadata operation, so the target is gone at once and its name is free) and a
+``nohup rm -rf`` of that sibling runs on in the background; the verdict line names its pid and path, and the quota
+frees as it runs (``python -m lab_commons.hpc home`` reads it).
+
 A deletion has no short ceiling: ``--timeout`` (default :data:`TIMEOUT_S`) bounds each remote command, because
 ``rm -rf`` of 14 GB on GPFS outran a fixed 300 s (2026-11-11). A command that still outruns it is reported, not
 raised: the delete is idempotent, so re-running the same invocation finishes it.
@@ -45,7 +51,7 @@ from lab_commons.hpc.cluster import Runner, Unreachable, runner_for, ssh_runner
 from lab_commons.hpc.grants import AccessRefused, Grant, Machine, check_target, load_grants
 from lab_commons.log import emit
 
-__all__ = ['DELETE', 'MARK', 'NAME', 'PROBE', 'TIMEOUT_S', 'contained', 'main', 'running_under', 'valid_name']
+__all__ = ['DELETE', 'DETACH', 'MARK', 'NAME', 'PROBE', 'TIMEOUT_S', 'contained', 'main', 'running_under', 'valid_name']
 
 #: One plain path component: no ``/``, no ``..``, no glob, no whitespace, no leading dot or dash.
 NAME: Final = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
@@ -57,6 +63,11 @@ TIMEOUT_S: Final = 3600
 MARK: Final = ' #target '
 PROBE: Final = 'r=$(realpath -e -- "$ROOT" 2>/dev/null); t=$(realpath -m -- "$T")'
 DELETE: Final = 'rm -rf -- "$T" 2>/dev/null'
+#: The detached delete: rename the target aside in its own directory, then remove the renamed tree in the background.
+DETACH: Final = (
+    'X="$(dirname -- "$T")/.$(basename -- "$T").lab-clean-$(date +%s)"; '
+    'mv -T -- "$T" "$X" && { nohup rm -rf -- "$X" >/dev/null 2>&1 </dev/null & echo "detached $! $X"; }'
+)
 
 _PROBE_TAIL: Final = (
     '; if [ -e "$T" ]; then e=1; s=$(du -sh -- "$T" 2>/dev/null | cut -f1); else e=0; s=; fi'
@@ -100,6 +111,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--dry-run', action='store_true', help='print each target and its size; delete nothing')
     parser.add_argument(
         '--timeout', type=float, default=TIMEOUT_S, help=f'seconds per remote command (default {TIMEOUT_S})'
+    )
+    parser.add_argument(
+        '--detach', action='store_true', help='rename each target aside and delete it in the background; return at once'
     )
     parser.add_argument('--at', help='ssh target user@host; reaches it directly, no machine file needed')
     parser.add_argument('--grant', help='the grant user to act as; needed only when the machine holds several')
@@ -173,16 +187,22 @@ def _resolve(run: Runner, root: str, names: list[str], where: str) -> list[tuple
     return targets
 
 
-def _delete(run: Runner, root: str, target: str) -> str | None:
-    """Delete *target* and verify it: ``None`` when it is gone, else why it is not."""
+def _delete(run: Runner, root: str, target: str, *, detach: bool = False) -> str | None:
+    """Delete *target* (*detach*: rename it aside and delete that in the background) and verify it gone.
+
+    ``None`` when it is gone, else why it is not.
+    """
     try:
-        lines = run(_remote(DELETE, _DELETE_TAIL, root, target), None).strip().splitlines()
+        lines = run(_remote(DETACH if detach else DELETE, _DELETE_TAIL, root, target), None).strip().splitlines()
     except RuntimeError as failed:  # an ssh exit or an unreachable host: the target's existence decides
         lines, answer = [], f'the delete command failed: {failed}'
     else:
         answer = f'the delete command answered {lines[-1] if lines else "nothing"!r}, not a verdict'
     if lines and lines[-1] == 'gone':
-        emit(f'gone: {target}', flush=True)
+        moved = next((line.removeprefix('detached ') for line in lines if line.startswith('detached ')), '')
+        pid, _, aside = moved.partition(' ')
+        aside = f' (detached: pid {pid} deletes {aside} in the background)' if aside else ''
+        emit(f'gone: {target}{aside}', flush=True)
         return None
     if lines and lines[-1] == 'present':
         owned = '\n'.join(lines[:-1])
@@ -236,12 +256,13 @@ def main(
         else:
             emit(f'delete {target} ({size or "unknown"})', flush=True)
             try:
-                why = _delete(run, args.root, target)
+                why = _delete(run, args.root, target, detach=args.detach)
             except subprocess.TimeoutExpired:
                 why = f'timed out after {args.timeout:g}s'
                 emit(
                     f'TIMED OUT after {args.timeout:g}s deleting {target}; the delete is idempotent: re-run the same '
-                    'command to finish it (raise --timeout for a large tree)',
+                    'command to finish it (raise --timeout for a large tree, or pass --detach to delete it in the '
+                    'background without holding the ssh gate)',
                     err=True,
                     flush=True,
                 )
