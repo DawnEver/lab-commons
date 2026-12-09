@@ -26,6 +26,7 @@ import functools
 import json
 import shlex
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
@@ -37,7 +38,7 @@ from lab_commons.hpc.config import Config, JobSpec
 from lab_commons.hpc.grants import Grant
 from lab_commons.hpc.layout import JOBS, ROOT
 from lab_commons.hpc.plan import Plan
-from lab_commons.hpc.reach import require, unreachable
+from lab_commons.hpc.reach import Reach, require, unreachable
 from lab_commons.hpc.slurm import Snapshot, parse_snapshot, probe_command
 from lab_commons.hpc.sshgate import Gate
 from lab_commons.hpc.worker import ITEM, RESULTS, SHARD, TAIL_LINES
@@ -107,6 +108,30 @@ _OUTAGE_DOOR: Final = (
     'a login-host outage: retry later, or name another declared login '
     '(`--at <user@host>`, or a grant listing it in its hosts)'
 )
+
+
+#: The door of a login host whose port 22 answers but whose ssh login never completes: the node (or its home
+#: filesystem) hangs, so neither the network nor the VPN is the cause.
+_HUNG_DOOR: Final = (
+    'the node or its home filesystem is hung: wait and retry later, check the cluster status page, or name another '
+    'declared login (`--at <user@host>`, or a grant listing it in its hosts)'
+)
+
+#: The ssh port a login host's TCP answer is probed on, and the seconds that probe waits.
+_SSH_PORT: Final = 22
+_PORT_PROBE_TIMEOUT: Final = 5.0
+
+#: Words of an ssh failure that only a timeout says: the one failure a TCP probe tells apart (no route vs hung).
+_TIMED_OUT: Final = ('timed out', 'timeout')
+
+
+def _port_answers(host: str) -> bool:
+    """Whether *host*'s (``user@`` stripped) ssh port accepts a TCP connection within :data:`_PORT_PROBE_TIMEOUT`."""
+    try:
+        with socket.create_connection((host.rpartition('@')[2], _SSH_PORT), _PORT_PROBE_TIMEOUT):
+            return True
+    except OSError:
+        return False
 
 
 #: The widest probe a refusal quotes.
@@ -198,14 +223,24 @@ def ssh_runner(host: str, timeout: float = _TIMEOUT, *, gate: Gate | None = None
             with held.call(timeout):
                 return _completed(argv, stdin, timeout)
         except Unreachable as silent:
-            raise Unreachable(unreachable(reach, str(silent))) from silent
+            said = str(silent)
+            if not any(word in said.lower() for word in _TIMED_OUT):
+                raise
+            raise Unreachable(_silence(host, reach, said, outage=False)) from silent
         except subprocess.TimeoutExpired as silent:
             said = f'{host} did not answer `{_probe_name(command)}` within {timeout:.0f} s'
-            if reach is None or reach.reach != 'vpn':
-                said += f'; {_OUTAGE_DOOR}'
-            raise Unreachable(unreachable(reach, said)) from silent
+            raise Unreachable(_silence(host, reach, said, outage=True)) from silent
 
     return run
+
+
+def _silence(host: str, reach: Reach | None, said: str, *, outage: bool) -> str:
+    """A timed-out login's cause: port 22 answering means a hung node; only a silent port means no route (or VPN)."""
+    if _port_answers(host):
+        return f'{said} -- {host} accepts TCP on port {_SSH_PORT} but did not complete an ssh login: {_HUNG_DOOR}'
+    if outage and (reach is None or reach.reach != 'vpn'):
+        said += f'; {_OUTAGE_DOOR}'
+    return unreachable(reach, said)
 
 
 def failover_runner(runners: Sequence[tuple[str, Runner]]) -> Runner:
