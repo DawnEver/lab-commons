@@ -40,8 +40,9 @@ def _openfoam(root: Path) -> Path:
 
 
 def _ngspice(root: Path) -> Path:
-    install = root / 'ngspice' / 'ngspice-47' / 'Spice64'
-    _exe(install / 'bin' / f'{plain_binary("ngspice", sys.platform)}.exe')
+    """The official ngspice Windows archive under *root*, unpacked as ``Spice64/bin``; its install home."""
+    install = root / 'ngspice' / 'ngspice-47'
+    _exe(install / 'Spice64' / 'bin' / f'{plain_binary("ngspice", sys.platform)}.exe')
     return install
 
 
