@@ -63,7 +63,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from lab_commons.headroom import FORMATS, Floor, Quota
 from lab_commons.quantity import QuantityRefused, Renamed, parse, refuse_renamed
@@ -80,6 +80,7 @@ __all__ = [
     'free_floor',
     'required_family_keys',
     'root',
+    'undeclared_family_keys',
 ]
 
 #: The table both layers use.
@@ -411,6 +412,13 @@ def _reach(reach: object, remotes: Mapping[str, Any]) -> tuple[Remote, ...]:
 def required_family_keys() -> tuple[str, ...]:
     """The family-file keys lab-commons reads with no fallback, dotted (``storage.objects``): FAMILY-KEY-DECLARED."""
     return tuple(f'{TABLE}.{key}' for key, required in FAMILY_KEYS.items() if required)
+
+
+def undeclared_family_keys(family: Mapping[str, Any]) -> list[str]:
+    """The :func:`required_family_keys` a parsed family file does not declare, in order (FAMILY-KEY-DECLARED)."""
+    table: object = family.get(TABLE)
+    declared_keys = set(cast('Mapping[str, object]', table)) if isinstance(table, dict) else set()
+    return [dotted for dotted in required_family_keys() if dotted.partition('.')[2] not in declared_keys]
 
 
 def root(kind: str, repo: str, tree: Path, *, storage: Storage | None = None) -> Path | None:
