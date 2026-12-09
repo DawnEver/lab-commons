@@ -5,7 +5,9 @@ description = "Project-agnostic shared infrastructure (logging, paths) for the c
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Mingyang Bao" }]
-requires-python = ">=3.14,<3.15"
+# The family Python (dev_lab.dev.pythontoolchain), rendered here as in every family repo; the one-minor pin is the
+# one-interpreter ruling of 2026-11-27, not a resolver bound.
+requires-python = "==3.14.*"
 # The base install is the standard library; every capability that needs a package is an extra.
 dependencies = []
 
