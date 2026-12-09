@@ -20,7 +20,7 @@ import pytest
 import lab_commons.hpc.config as config_module
 from lab_commons.hpc.cluster import _completed, render_script, submit, throttle
 from lab_commons.hpc.config import Cluster, Config, Cost, JobSpec, Limits, Policy, load_config
-from lab_commons.hpc.plan import free_slots, make_plan, quota_slots
+from lab_commons.hpc.plan import Unplaceable, free_slots, make_plan, quota_slots
 from lab_commons.hpc.sacct import job_states, shard_states
 from lab_commons.hpc.slurm import parse_minutes, parse_records, parse_snapshot, parse_tres
 from lab_commons.width import fits
@@ -405,3 +405,16 @@ def test_a_qos_the_account_does_not_hold_is_never_planned() -> None:
                       limits=Limits())  # fmt: skip
     assert legal.qos == 'costed'
     assert 'devq' not in legal.partitions, 'dev is not held by acct-paid either'
+
+
+def test_items_that_cannot_fit_longest_shard_in_the_concurrent_room_are_refused_with_the_remedy() -> None:
+    """#1748: 24 items of 58 min with ONE task at once were packed into one 1392-min task past `longest_shard`."""
+    with pytest.raises(Unplaceable, match=r'longest_shard[\s\S]*--only'):
+        make_plan(
+            24,
+            Cost(seconds=58 * 60),
+            parse_snapshot(IDLE_CALLER),
+            cluster=CLUSTER,
+            policy=Policy(shard_minutes_max=58, safety=1.0),
+            limits=Limits(cpus=1),
+        )

@@ -269,6 +269,13 @@ def make_plan(
         if ceiling is not None and minutes > ceiling:
             refusals.append(f'{name}: a {minutes}-min shard exceeds its {ceiling:.0f}-min ceiling')
             continue
+        if minutes > math.ceil(policy.shard_minutes_max) and any(b - a > 1 for a, b in shards):
+            refusals.append(
+                f'{name}: {n_items} items fit {len(shards)} task(s) at once only as {minutes}-min shards, past '
+                f'longest_shard {policy.shard_minutes_max:g} min -- submit fewer items a round with --only, or '
+                f'raise longest_shard'
+            )
+            continue
         options.append((name, qos, shards, minutes, ceiling))
     if not options:
         msg = f'no candidate partition can take this work: {"; ".join(refusals)}'

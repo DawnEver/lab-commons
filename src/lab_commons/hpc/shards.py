@@ -2,8 +2,9 @@
 
 A shard holds enough padded time to amortize start-up (``[policy] shortest_shard``) without passing
 ``longest_shard``; both bounds grow until the array fits what runs at once, so one wave is the
-makespan (:func:`one_wave`). :func:`balance` refills the same number of shards longest-processing-time first.
-The plan that carries them is :func:`lab_commons.hpc.plan.make_plan`.
+makespan (:func:`one_wave`); a multi-item shard grown past ``longest_shard`` is refused by
+:func:`lab_commons.hpc.plan.make_plan` (#1748), never submitted. :func:`balance` refills the same number of shards
+longest-processing-time first. The plan that carries them is :func:`lab_commons.hpc.plan.make_plan`.
 """
 
 from __future__ import annotations
