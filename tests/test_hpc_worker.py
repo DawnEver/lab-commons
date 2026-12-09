@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from lab_commons.hpc import worker
 from lab_commons.hpc.cluster import gather
 from lab_commons.hpc.worker import RESULTS, Failed, run_shard
 from lab_commons.outcomes import Reason, Status
@@ -66,3 +69,22 @@ def test_a_returned_value_that_reports_a_non_zero_exit_is_an_error_never_ok(tmp_
     assert got[1]['error'] == 'the command exited 2'
     assert got[1]['value']['exit'] == 2  # the value rides back beside why
     assert sum(not r['ok'] for r in got) == 2  # the gather summary's "item errors"
+
+
+def test_the_worker_binds_run_dir_to_the_manifests_absolute_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1739: an entry's ``{run_dir}`` is the run directory's absolute path, never a shell string or a relative one."""
+    run = tmp_path / 'jobs' / 'sha' / 'run-1'
+    run.mkdir(parents=True)
+    items = [{'out': '{run_dir}/0', 'args': ['{run_dir}', 3]}, {'out': '/fixed/1'}]
+    (run / 'manifest.json').write_text(
+        json.dumps({'entry': 'x:y', 'items': items, 'shards': [[0, 2]], 'lanes': []}), encoding='utf-8'
+    )
+    seen: list[object] = []
+    monkeypatch.setattr(worker, 'load_entry', lambda _spec: seen.append)
+    monkeypatch.chdir(run.parent)
+    assert worker.main(['run-1/manifest.json', '0']) == 0
+    home = run.resolve().as_posix()
+    assert seen == [{'out': f'{home}/0', 'args': [home, 3]}, {'out': '/fixed/1'}]
+    assert Path(home).is_absolute()
