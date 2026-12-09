@@ -45,8 +45,10 @@ from lab_commons.viz import (
     Style,
     Ticks,
     Vectors,
+    _affordances,
 )
 from lab_commons.viz import _bokeh_glyphs as glyphs
+from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._bokeh_names import BASELINES, DASHES, given, marked
 
 __all__ = ['BokehFrame']
@@ -391,3 +393,15 @@ class BokehFrame:
         """
         index = next(self._drawn)
         return explicit if explicit is not None else self._style.color(index)
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, step=step)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

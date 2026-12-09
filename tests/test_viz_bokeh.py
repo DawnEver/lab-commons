@@ -334,3 +334,16 @@ def test_showing_without_a_window_opens_nothing() -> None:
     renderer = BokehRenderer()
     assert renderer.show(interactive=False) is None
     renderer.close()
+
+
+def test_affordances_are_accepted_and_draw_nothing() -> None:
+    frame = BokehRenderer().frame()
+    trace = Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]))
+    frame.draw_line(trace)
+    drawn = len(frame.figure.renderers)
+    frame.pickable(trace, 'a')
+    frame.handle(trace, 'b', axis='xy', bounds=((0.0, 1.0), (0.0, 1.0)))
+    frame.port(trace, 'c', kind='k')
+    assert len(frame.figure.renderers) == drawn
+    with pytest.raises(ValueError, match='unknown handle axis'):
+        frame.handle(trace, 'b', axis='w', bounds=(0.0, 1.0))

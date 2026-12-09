@@ -79,6 +79,8 @@ from numpy.typing import ArrayLike
 # that resolves a ``frame(...)`` request and the panel-grid arithmetic — lives in its own module and
 # is re-exported here: it is what a producer and both adapters READ, while the primitives above it
 # are what a picture IS. See `lab_commons.viz._placement` for why the seam is there.
+from lab_commons.viz import _affordances
+from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
@@ -822,6 +824,19 @@ class Frame(Protocol):
         legend whose extent is a guess. A bar with ticks is drawn in DISCRETE bands, one per tick.
         """
 
+    def pickable(self, item: object, key: str) -> None:
+        """PROPOSED. A client may pick *item* -- a primitive a draw verb of this frame drew; a pick yields *key*."""
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """PROPOSED. A client may drag *item* along *axis* within *bounds*; a drag yields ``(key, value)``.
+
+        *axis* is ``'x'``, ``'y'``, ``'xy'`` or a unit vector; the client previews locally and commits once,
+        on release. The rule is :func:`lab_commons.viz._affordances.handle`'s, shared by every adapter.
+        """
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """PROPOSED. *item* is a connection end of producer-chosen *kind*; two ports connect into ``(key_a, key_b)``."""
+
 
 @runtime_checkable
 class Figure(Protocol):
@@ -1002,6 +1017,18 @@ class NullFrame:
         An adapter that DRAWS the bar refuses an unpinned range; this one has nothing to read it for,
         and raising would make a description refuse to exist rather than refuse to be drawn.
         """
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, step=step)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)
 
 
 class NullRenderer:

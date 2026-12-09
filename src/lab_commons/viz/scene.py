@@ -14,7 +14,20 @@ WHAT A SCENE IS::
     {"schema": 1,
      "frames": [{"kind": "plane" | "space", "rect": [l, b, w, h] | null, "projection": "...",
                  "sharex": <frame index> | null, "sharey": <frame index> | null,
-                 "verbs": [{"verb": "draw_line", "arguments": {"series": {"type": "Series", ...}}}, ...]}]}
+                 "verbs": [{"verb": "draw_line", "arguments": {"series": {"type": "Series", ...}}}, ...],
+                 "affordances": [{"kind": "pickable" | "handle" | "port",
+                                  "item": {"verb": <index into verbs>, "element": <index into its sequence> | null},
+                                  "key": "<producer's opaque string>", ...}, ...]}]}
+
+AFFORDANCES (PROPOSED; the viz owner rules the words) are what a client may DO with an item already drawn, recorded
+by ``pickable`` / ``handle`` / ``port`` (:mod:`lab_commons.viz._affordances` holds the rule every adapter shares;
+the drawing adapters check and ignore them). The producer names the item by passing the very primitive a draw verb
+of the same frame took, and the record names it by POSITION: the draw verb's index in ``verbs`` and, when that verb
+took a sequence (``parts``, ``circles``, ...), the member's index in it -- so no draw verb grew an id. Beyond
+``{kind, item, key}`` a ``handle`` carries ``axis`` (``"x"`` | ``"y"`` | ``"xy"`` | a unit vector), ``bounds``
+(``[low, high]``, or ``[[x_low, x_high], [y_low, y_high]]`` for ``"xy"``) and ``step`` (a positive increment or
+``null``); a drag yields ``(key, value)``, previewed by the client and committed once, on release. A ``port``
+carries ``port``, the producer's opaque connection kind; two ports connect into ``(key_a, key_b)``.
 
 A primitive is ``{"type": <its class name>, <its fields>}``; an array is ``{"dtype", "shape", "data"}`` with the
 data flat in C order, so a client rebuilds the shape without guessing; a non-finite number is ``null``, because
@@ -40,6 +53,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from lab_commons.viz import _affordances
+from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._placement import _place, _place_3d
 
 if TYPE_CHECKING:
@@ -109,9 +124,31 @@ class _Recording:
         self.sharex = sharex
         self.sharey = sharey
         self.verbs: list[dict[str, Any]] = []
+        self.affordances: list[dict[str, Any]] = []
+        self._drawn: list[dict[str, object]] = []
 
     def _record(self, verb: str, **arguments: object) -> None:
+        self._drawn.append(arguments if verb.startswith('draw_') else {})
         self.verbs.append({'verb': verb, 'arguments': {name: _encoded(value) for name, value in arguments.items()}})
+
+    def _annotate(self, affordance: dict[str, object]) -> None:
+        """Record *affordance* with its item resolved to WHERE it was drawn, refusing an item never drawn here."""
+        item = affordance['item']
+        for index, arguments in enumerate(self._drawn):
+            for value in arguments.values():
+                if value is item and item is not None:
+                    self.affordances.append({**affordance, 'item': {'verb': index, 'element': None}})
+                    return
+                if isinstance(value, (list, tuple)):
+                    element = next((at for at, member in enumerate(value) if member is item), None)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+                    if element is not None:
+                        self.affordances.append({**affordance, 'item': {'verb': index, 'element': element}})
+                        return
+        msg = (
+            f'{affordance["kind"]} {affordance["key"]!r}: its item was not drawn on this frame; pass the very '
+            'primitive object a draw verb of this frame took (or one member of the sequence it took)'
+        )
+        raise ValueError(msg)
 
 
 class SceneFrame(_Recording):
@@ -207,6 +244,18 @@ class SceneFrame(_Recording):
         """Record ``draw_colorbar``; nothing is drawn."""
         self._record('draw_colorbar', bar=bar)
 
+    def pickable(self, item: object, key: str) -> None:
+        """Check by the shared rule and record ``pickable`` as an affordance; nothing is drawn."""
+        self._annotate(_affordances.pickable(item, key))
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Check by the shared rule and record ``handle`` as an affordance; nothing is drawn."""
+        self._annotate(_affordances.handle(item, key, axis=axis, bounds=bounds, step=step))
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Check by the shared rule and record ``port`` as an affordance; nothing is drawn."""
+        self._annotate(_affordances.port(item, key, kind=kind))
+
 
 class SceneFrame3D(_Recording):
     """A 3D coordinate system that records every :class:`~lab_commons.viz.Frame3D` verb and draws nothing."""
@@ -263,6 +312,18 @@ class SceneFrame3D(_Recording):
         """Record ``draw_meshes``; nothing is drawn."""
         self._record('draw_meshes', meshes=meshes)
 
+    def pickable(self, item: object, key: str) -> None:
+        """Check by the shared rule and record ``pickable`` as an affordance; nothing is drawn."""
+        self._annotate(_affordances.pickable(item, key))
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Check by the shared rule and record ``handle`` as an affordance; nothing is drawn."""
+        self._annotate(_affordances.handle(item, key, axis=axis, bounds=bounds, step=step, dimensions=3))
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Check by the shared rule and record ``port`` as an affordance; nothing is drawn."""
+        self._annotate(_affordances.port(item, key, kind=kind))
+
 
 def scene(canvas: SceneRenderer) -> dict[str, Any]:
     """The whole of *canvas* as ONE JSON-able document (the module docstring gives its shape).
@@ -279,6 +340,7 @@ def scene(canvas: SceneRenderer) -> dict[str, Any]:
             'sharex': frame.sharex,
             'sharey': frame.sharey,
             'verbs': list(frame.verbs),
+            'affordances': list(frame.affordances),
         }
         for frame in canvas.frames
     ]

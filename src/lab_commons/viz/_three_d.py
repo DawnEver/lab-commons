@@ -37,6 +37,8 @@ from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import ArrayLike
 
+from lab_commons.viz import _affordances
+from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._placement import Rect
 
 if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and a cycle is not a type
@@ -194,6 +196,19 @@ class Frame3D(Protocol):
     def draw_meshes(self, meshes: Sequence[Mesh]) -> None:
         """Draw *meshes* as surfaces — each its own body, with its own vertices and faces."""
 
+    def pickable(self, item: object, key: str) -> None:
+        """PROPOSED. A client may pick *item* -- a primitive a draw verb of this frame drew; a pick yields *key*."""
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """PROPOSED. A client may drag *item* along *axis* within *bounds*; a drag yields ``(key, value)``.
+
+        *axis* is ``'x'``, ``'y'``, ``'xy'`` or a unit vector; the client previews locally and commits once,
+        on release. The rule is :func:`lab_commons.viz._affordances.handle`'s, shared by every adapter.
+        """
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """PROPOSED. *item* is a connection end of producer-chosen *kind*; two ports connect into ``(key_a, key_b)``."""
+
 
 class NullFrame3D:
     """A 3D coordinate system that accepts every verb and draws nothing — what the default hands back.
@@ -251,3 +266,15 @@ class NullFrame3D:
 
     def draw_meshes(self, meshes: Sequence[Mesh]) -> None:
         """Accepted and ignored."""
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, step=step, dimensions=3)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

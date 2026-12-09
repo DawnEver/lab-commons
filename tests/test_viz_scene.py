@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from _viz_figure import draw_everything, draw_panels, draw_space, draw_twin
 
-from lab_commons.viz import Figure, Frame, Frame3D, NullRenderer, Series
+from lab_commons.viz import Circle, Figure, Frame, Frame3D, NullRenderer, Series
 from lab_commons.viz.scene import SCHEMA, SceneRenderer, scene
 
 
@@ -96,3 +96,83 @@ def test_saving_writes_the_scene_as_json(tmp_path: Path) -> None:
     written = renderer.save(tmp_path / 'figure.json')
     assert written == tmp_path / 'figure.json'
     assert json.loads(written.read_text(encoding='utf-8')) == scene(renderer)
+
+
+def test_each_affordance_kind_is_recorded_against_where_its_item_was_drawn() -> None:
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    frame.set_title('affordances')
+    trace = Series(x=np.array([0.0, 1.0]), y=np.array([2.0, 3.0]))
+    circles = [Circle(x=0.0, y=0.0, radius=1.0), Circle(x=2.0, y=0.0, radius=1.0)]
+    frame.draw_line(trace)
+    frame.draw_circles(circles)
+    frame.pickable(trace, 'stator.slot.width')
+    frame.handle(circles[1], 'rotor.angle', axis='x', bounds=(0.0, 5.0), step=0.5)
+    frame.port(circles[0], 'phase.a', kind='electric')
+    (recorded,) = scene(renderer)['frames']
+    assert recorded['affordances'] == [
+        {'kind': 'pickable', 'item': {'verb': 1, 'element': None}, 'key': 'stator.slot.width'},
+        {
+            'kind': 'handle',
+            'item': {'verb': 2, 'element': 1},
+            'key': 'rotor.angle',
+            'axis': 'x',
+            'bounds': [0.0, 5.0],
+            'step': 0.5,
+        },
+        {'kind': 'port', 'item': {'verb': 2, 'element': 0}, 'key': 'phase.a', 'port': 'electric'},
+    ]
+    json.dumps(scene(renderer), allow_nan=False)
+
+
+def test_a_planar_drag_and_a_vector_drag_record_their_shapes() -> None:
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    trace = Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]))
+    frame.draw_markers(trace)
+    frame.handle(trace, 'free', axis='xy', bounds=((0.0, 1.0), (-1.0, 1.0)))
+    frame.handle(trace, 'diagonal', axis=(0.6, 0.8), bounds=(0.0, 2.0))
+    first, second = scene(renderer)['frames'][0]['affordances']
+    assert (first['axis'], first['bounds'], first['step']) == ('xy', [[0.0, 1.0], [-1.0, 1.0]], None)
+    assert (second['axis'], second['bounds']) == ([0.6, 0.8], [0.0, 2.0])
+
+
+def test_a_space_frame_records_affordances_too() -> None:
+    renderer = SceneRenderer()
+    frame = renderer.frame_3d()
+    cloud = Series(x=np.array([0.0]), y=np.array([0.0]), z=np.array([0.0]))
+    frame.draw_markers(cloud)
+    frame.handle(cloud, 'lift', axis=(0.0, 0.0, 1.0), bounds=(0.0, 1.0))
+    (affordance,) = scene(renderer)['frames'][0]['affordances']
+    assert affordance['axis'] == [0.0, 0.0, 1.0]
+
+
+def test_an_affordance_on_an_item_never_drawn_on_the_frame_is_refused_naming_the_fix() -> None:
+    frame = SceneRenderer().frame()
+    with pytest.raises(ValueError, match='not drawn on this frame; pass the very primitive'):
+        frame.pickable(Series(x=np.array([0.0]), y=np.array([0.0])), 'orphan')
+
+
+@pytest.mark.parametrize('renderer', [SceneRenderer, NullRenderer])
+@pytest.mark.parametrize(
+    ('axis', 'bounds', 'step', 'fix'),
+    [
+        ('x', (5.0, 0.0), None, r'inverted or empty.*low < high'),
+        ('z', (0.0, 1.0), None, r"unknown handle axis 'z'; pass one of"),
+        ((1.0, 1.0), (0.0, 1.0), None, 'not a unit vector; divide it by its length'),
+        ('xy', (0.0, 1.0), None, r"'xy' handle takes bounds \(\(x_low"),
+        ('y', (0.0, 1.0), 0.0, 'positive finite increment'),
+    ],
+)
+def test_a_handle_a_client_could_not_honor_is_refused_naming_the_fix(
+    renderer: type[SceneRenderer | NullRenderer],
+    axis: str | tuple[float, ...],
+    bounds: tuple[float, float],
+    step: float | None,
+    fix: str,
+) -> None:
+    frame = renderer().frame()
+    trace = Series(x=np.array([0.0]), y=np.array([0.0]))
+    frame.draw_line(trace)
+    with pytest.raises(ValueError, match=fix):
+        frame.handle(trace, 'k', axis=axis, bounds=bounds, step=step)

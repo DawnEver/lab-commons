@@ -25,7 +25,8 @@ import numpy as np
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 
-from lab_commons.viz import Mesh, Rect, Series, Style
+from lab_commons.viz import Mesh, Rect, Series, Style, _affordances
+from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz.mpl_frame import _next_color
 
 __all__ = ['MplFrame3D']
@@ -199,3 +200,15 @@ class MplFrame3D:
     def _width(self, width: float | None) -> float:
         """*width*, or this library's own line width — a collection has no per-artist default to take."""
         return mpl.rcParams['lines.linewidth'] if width is None else width
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, step=step, dimensions=3)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

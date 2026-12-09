@@ -49,7 +49,9 @@ from lab_commons.viz import (
     Style,
     Ticks,
     Vectors,
+    _affordances,
 )
+from lab_commons.viz._affordances import Axis, Bounds
 
 __all__ = ['MplFrame']
 
@@ -458,3 +460,15 @@ class MplFrame:
         drawn = self.axes.figure.colorbar(mappable, ax=self.axes, ticks=centers, label=scale.label)
         if bar.tick_labels is not None:
             drawn.set_ticklabels([str(text) for text in bar.tick_labels])
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, step=step)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

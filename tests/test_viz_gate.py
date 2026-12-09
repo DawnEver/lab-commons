@@ -116,7 +116,7 @@ PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
 #: ``scene.py`` IS HERE THOUGH IT IS AN ADAPTER: it implements the protocols by RECORDING the verbs as data, so it
 #: reaches no plotting library and ships with the vocabulary's own extra -- the guarantee this set carries is
 #: exactly the one a recording adapter must keep.
-VOCABULARY: tuple[str, ...] = ('__init__.py', '_placement.py', '_three_d.py', 'scene.py')
+VOCABULARY: tuple[str, ...] = ('__init__.py', '_affordances.py', '_placement.py', '_three_d.py', 'scene.py')
 
 #: A FLOOR under each protocol's verb count, BY NAME -- a protocol that declares (nearly) nothing is
 #: not a tier. Floors rather than counts, so a verb ADDED to a protocol never reds here and only a
@@ -409,11 +409,13 @@ class TestTheVizOptIn:
         left the adapter for a module of their own, again when each adapter's frame half left its
         canvas half, again when the placement rules left the vocabulary module, and again when the
         3D protocol and the one shape only it draws left for ``_three_d.py``, and again when the
-        recording adapter (``scene.py``) joined the two that draw.
+        recording adapter (``scene.py``) joined the two that draw, and again when the affordance rule every
+        adapter shares (``_affordances.py``) joined the vocabulary.
         """
         sources = sorted(VIZ_ROOT.glob('*.py'))
         assert {source.name for source in sources} == {
             '__init__.py',
+            '_affordances.py',
             '_bokeh_glyphs.py',
             '_bokeh_names.py',
             '_placement.py',
