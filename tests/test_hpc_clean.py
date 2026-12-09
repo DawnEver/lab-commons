@@ -81,7 +81,7 @@ def _clean(argv: list[str], cluster: FakeCluster) -> int:
 
 def test_a_named_directory_is_deleted_and_verified_gone(capsys: pytest.CaptureFixture[str]) -> None:
     cluster = FakeCluster({f'{ROOT}/e69': 'me', f'{ROOT}/e69/f': 'me'})
-    assert _clean(['--root', ROOT, 'e69'], cluster) == 0
+    assert _clean(['--root', ROOT, '--wait', 'e69'], cluster) == 0
     assert not cluster.tree
     assert f'gone: {ROOT}/e69' in capsys.readouterr().out
 
@@ -109,7 +109,7 @@ def test_a_running_job_refuses_the_whole_invocation(capsys: pytest.CaptureFixtur
 def test_a_foreign_owned_residual_is_reported_with_its_owner_and_exits_one(capsys: pytest.CaptureFixture[str]) -> None:
     record = f'{ROOT}/e69/.lab-hpc/rec'
     cluster = FakeCluster({f'{ROOT}/e69': 'me', f'{ROOT}/e69/.lab-hpc': 'me', record: 'other'})
-    assert _clean(['--root', ROOT, 'e69'], cluster) == 1
+    assert _clean(['--root', ROOT, '--wait', 'e69'], cluster) == 1
     err = capsys.readouterr().err
     assert f'NOT REMOVED: {ROOT}/e69' in err
     assert f'other\t{record}' in err
@@ -183,9 +183,9 @@ def test_the_timeout_is_a_flag_with_an_hour_by_default() -> None:
     cluster = FakeCluster({f'{ROOT}/e69': 'me'})
     seen: list[float] = []
     reach = lambda _g, timeout: seen.append(timeout) or cluster  # noqa: E731
-    assert clean.main(['--root', ROOT, 'e69'], machine=_machine(), reach=reach) == 0
+    assert clean.main(['--root', ROOT, '--wait', 'e69'], machine=_machine(), reach=reach) == 0
     cluster.tree = {f'{ROOT}/e69': 'me'}
-    assert clean.main(['--root', ROOT, '--timeout', '7200', 'e69'], machine=_machine(), reach=reach) == 0
+    assert clean.main(['--root', ROOT, '--wait', '--timeout', '7200', 'e69'], machine=_machine(), reach=reach) == 0
     assert seen == [clean.TIMEOUT_S, 7200]
     assert clean.TIMEOUT_S == 3600
 
@@ -198,7 +198,7 @@ def test_a_delete_that_outruns_the_timeout_says_rerun_not_a_traceback(capsys: py
             raise subprocess.TimeoutExpired(['ssh'], 60)
         return cluster(command, stdin)
 
-    rc = clean.main(['--root', ROOT, '--timeout', '60', 'e69'], machine=_machine(), reach=lambda _g, _t: slow)
+    rc = clean.main(['--root', ROOT, '--wait', '--timeout', '60', 'e69'], machine=_machine(), reach=lambda _g, _t: slow)
     err = capsys.readouterr().err
     assert rc == 1
     assert 'idempotent' in err
@@ -211,7 +211,7 @@ def test_a_success_says_what_it_deleted_and_exits_zero(capsys: pytest.CaptureFix
     """REPRODUCED 2026-11-25: a clean of 18 directories deleted every one and still gave no account of it."""
     names = [f'e{n}' for n in range(18)]
     cluster = FakeCluster({f'{ROOT}/{name}': 'me' for name in names})
-    assert _clean(['--root', ROOT, *names], cluster) == 0
+    assert _clean(['--root', ROOT, '--wait', *names], cluster) == 0
     assert not cluster.tree
     out = capsys.readouterr().out
     assert f'clean: deleted 18 of 18 under {ROOT}' in out
@@ -233,7 +233,7 @@ def test_a_remote_command_failing_after_its_delete_is_verified_not_raised(capsys
             raise RuntimeError(msg)
         return out
 
-    assert clean.main(['--root', ROOT, 'a', 'b'], machine=_machine(), reach=lambda _g, _t: flaky) == 0
+    assert clean.main(['--root', ROOT, '--wait', 'a', 'b'], machine=_machine(), reach=lambda _g, _t: flaky) == 0
     out = capsys.readouterr().out
     assert f'clean: deleted 2 of 2 under {ROOT}' in out
     assert 'verified absent' in out, 'the failed command is still named'
@@ -248,7 +248,7 @@ def test_a_target_still_there_with_no_foreign_owner_says_why(capsys: pytest.Capt
             return 'present\n'  # every file this account's, yet the tree is still there
         return cluster(command, stdin)
 
-    assert clean.main(['--root', ROOT, 'a', 'b'], machine=_machine(), reach=lambda _g, _t: stuck) == 1
+    assert clean.main(['--root', ROOT, '--wait', 'a', 'b'], machine=_machine(), reach=lambda _g, _t: stuck) == 1
     err = capsys.readouterr().err
     assert f'NOT REMOVED: {ROOT}/a' in err
     assert 'still exists' in err
@@ -266,19 +266,19 @@ def test_a_failing_remote_command_with_the_target_still_there_names_the_cause(
             raise RuntimeError(msg)
         return cluster(command, stdin)
 
-    assert clean.main(['--root', ROOT, 'a'], machine=_machine(), reach=lambda _g, _t: refused) == 1
+    assert clean.main(['--root', ROOT, '--wait', 'a'], machine=_machine(), reach=lambda _g, _t: refused) == 1
     err = capsys.readouterr().err
     assert 'Permission denied' in err
     assert 'Traceback' not in err
     assert cluster.tree, 'nothing was deleted'
 
 
-def test_detach_moves_the_target_aside_and_returns_at_once_naming_what_it_removes(
+def test_a_clean_detaches_by_default_and_returns_at_once_naming_what_it_removes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """#1734: a GPFS delete outran a 50 min wall holding the ssh gate; --detach renames, then deletes aside."""
+    """#1734: a GPFS delete outran a 50 min wall holding the ssh gate; by default clean renames, then deletes aside."""
     cluster = FakeCluster({f'{ROOT}/e69': 'me', f'{ROOT}/e70': 'me'})
-    assert _clean(['--root', ROOT, '--detach', 'e69', 'e70'], cluster) == 0
+    assert _clean(['--root', ROOT, 'e69', 'e70'], cluster) == 0
     out = capsys.readouterr().out
     assert cluster.detached == [f'{ROOT}/e69', f'{ROOT}/e70']
     assert not any(clean.DELETE in c for c in cluster.commands), 'no synchronous rm holds the gate'
@@ -293,7 +293,18 @@ def test_the_detached_delete_renames_within_the_root_then_backgrounds_rm() -> No
     assert '>/dev/null 2>&1 </dev/null &' in clean.DETACH
 
 
-def test_a_synchronous_timeout_names_the_detach_door(capsys: pytest.CaptureFixture[str]) -> None:
+def test_wait_deletes_synchronously_holding_no_background_rm() -> None:
+    cluster = FakeCluster({f'{ROOT}/e69': 'me'})
+    assert _clean(['--root', ROOT, '--wait', 'e69'], cluster) == 0
+    assert not cluster.detached
+    assert any(clean.DELETE in c for c in cluster.commands)
+
+
+def test_detach_is_no_flag_since_it_is_the_default() -> None:
+    assert _clean(['--root', ROOT, '--detach', 'e69'], FakeCluster({f'{ROOT}/e69': 'me'})) == 2
+
+
+def test_a_synchronous_timeout_names_the_detached_default(capsys: pytest.CaptureFixture[str]) -> None:
     cluster = FakeCluster({f'{ROOT}/e69': 'me'})
 
     def slow(command: str, stdin: str | None = None) -> str:
@@ -301,5 +312,7 @@ def test_a_synchronous_timeout_names_the_detach_door(capsys: pytest.CaptureFixtu
             raise subprocess.TimeoutExpired(['ssh'], 60)
         return cluster(command, stdin)
 
-    clean.main(['--root', ROOT, '--timeout', '60', 'e69'], machine=_machine(), reach=lambda _g, _t: slow)
-    assert '--detach' in capsys.readouterr().err
+    clean.main(['--root', ROOT, '--wait', '--timeout', '60', 'e69'], machine=_machine(), reach=lambda _g, _t: slow)
+    err = capsys.readouterr().err
+    assert 'without --wait' in err
+    assert '--detach' not in err

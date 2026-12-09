@@ -112,7 +112,7 @@ _OVER_QUOTA: Final = 'Disk quota exceeded'
 #: The doors of an over-quota account: read its usage and top consumers, then free what it no longer needs.
 _QUOTA_DOOR: Final = (
     'read the usage and the top consumers with `python -m lab_commons.hpc home`, free what is no longer needed '
-    'with `python -m lab_commons.hpc clean --root <dir> <name> --detach` (or `tree release <sha>`), then retry'
+    'with `python -m lab_commons.hpc clean --root <dir> <name>` (or `tree release <sha>`), then retry'
 )
 
 

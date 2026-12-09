@@ -23,11 +23,12 @@ refused by an agent's permission classifier unless the exact target is named, an
 ``--at user@host`` reaches the login host directly over ``ssh`` and needs no machine file; without it the grant
 comes from the ``[hpc]`` table (:mod:`lab_commons.hpc.grants`).
 
-``--detach`` does not hold the login host's ssh gate for the delete (#1734: a 21 GB, ~390 k-file GPFS tree outran a
-50 min wall while every plan/submit/status on that host waited): each target is RENAMED to a hidden sibling
+By default a clean does not hold the login host's ssh gate for the delete (#1734: a 21 GB, ~390 k-file GPFS tree
+outran a 50 min wall while every plan/submit/status on that host waited): each target is RENAMED to a hidden sibling
 ``.<name>.lab-clean-<epoch>`` (one metadata operation, so the target is gone at once and its name is free) and a
 ``nohup rm -rf`` of that sibling runs on in the background; the verdict line names its pid and path, and the quota
-frees as it runs (``python -m lab_commons.hpc home`` reads it).
+frees as it runs (``python -m lab_commons.hpc home`` reads it). ``--wait`` deletes synchronously instead, for a caller
+that needs the space freed before it returns.
 
 A deletion has no short ceiling: ``--timeout`` (default :data:`TIMEOUT_S`) bounds each remote command, because
 ``rm -rf`` of 14 GB on GPFS outran a fixed 300 s (2026-11-11). A command that still outruns it is reported, not
@@ -113,7 +114,10 @@ def _parser() -> argparse.ArgumentParser:
         '--timeout', type=float, default=TIMEOUT_S, help=f'seconds per remote command (default {TIMEOUT_S})'
     )
     parser.add_argument(
-        '--detach', action='store_true', help='rename each target aside and delete it in the background; return at once'
+        '--wait',
+        action='store_true',
+        help='delete synchronously and return when done (default: rename each target aside, delete it in the '
+        'background and return at once)',
     )
     parser.add_argument('--at', help='ssh target user@host; reaches it directly, no machine file needed')
     parser.add_argument('--grant', help='the grant user to act as; needed only when the machine holds several')
@@ -256,13 +260,13 @@ def main(
         else:
             emit(f'delete {target} ({size or "unknown"})', flush=True)
             try:
-                why = _delete(run, args.root, target, detach=args.detach)
+                why = _delete(run, args.root, target, detach=not args.wait)
             except subprocess.TimeoutExpired:
                 why = f'timed out after {args.timeout:g}s'
                 emit(
                     f'TIMED OUT after {args.timeout:g}s deleting {target}; the delete is idempotent: re-run the same '
-                    'command to finish it (raise --timeout for a large tree, or pass --detach to delete it in the '
-                    'background without holding the ssh gate)',
+                    'command to finish it (raise --timeout for a large tree, or run it without --wait to '
+                    'delete it in the background without holding the ssh gate)',
                     err=True,
                     flush=True,
                 )
