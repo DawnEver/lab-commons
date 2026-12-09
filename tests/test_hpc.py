@@ -253,16 +253,16 @@ def test_job_states_answers_every_job_from_one_sacct_and_ignores_a_job_not_asked
     assert len(fake.calls) == 1, 'no job id, no ssh'
 
 
-def test_submit_binds_run_dir_in_every_item_string_and_leaves_the_rest(tmp_path: Path) -> None:
+def test_submit_keeps_the_run_dir_token_for_the_node_to_bind(tmp_path: Path) -> None:
+    """#1739: the submit side's run dir is a shell string (``"$LAB_ROOT"/...``); only the node knows its path."""
     plan = make_plan(
         2, Cost(seconds=60), parse_snapshot(IDLE_CALLER), cluster=CLUSTER, policy=Policy(), limits=Limits()
     )
     fake = FakeCluster({'sbatch': '5\n'})
     items = [{'out': '{run_dir}/0', 'args': ['{run_dir}', 3]}, {'out': '/fixed/1'}]
-    sub = submit(fake, plan, _config(tmp_path), items, stamp='t1')
+    submit(fake, plan, _config(tmp_path), items, stamp='t1')
     manifest = json.loads(fake.calls[0][1] or '')
-    assert manifest['items'] == [{'out': f'{sub.run_dir}/0', 'args': [sub.run_dir, 3]}, {'out': '/fixed/1'}]
-    assert items[0]['out'] == '{run_dir}/0', 'the caller items are not mutated'
+    assert manifest['items'] == items
 
 
 def test_config_round_trip_and_typos_are_refused(tmp_path: Path) -> None:

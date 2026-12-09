@@ -26,10 +26,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
-from lab_commons.hpc.cluster import RUN_DIR, Runner, Unreachable, bind, runner_for, sh_path
+from lab_commons.hpc.cluster import Runner, Unreachable, runner_for, sh_path
 from lab_commons.hpc.config import load_config
 from lab_commons.hpc.grants import Grant, load_grants
 from lab_commons.hpc.jobs import grant_of
+from lab_commons.hpc.worker import RUN_DIR, bind
 from lab_commons.log import emit
 
 __all__ = ['OUTSIDE', 'main']
