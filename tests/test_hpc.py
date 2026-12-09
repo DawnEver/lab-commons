@@ -20,7 +20,7 @@ import pytest
 import lab_commons.hpc.config as config_module
 from lab_commons.hpc.cluster import _completed, render_script, submit, throttle
 from lab_commons.hpc.config import Cluster, Config, Cost, JobSpec, Limits, Policy, load_config
-from lab_commons.hpc.plan import free_slots, make_plan, quota_slots
+from lab_commons.hpc.plan import Unplaceable, free_slots, make_plan, quota_slots
 from lab_commons.hpc.sacct import job_states, shard_states
 from lab_commons.hpc.slurm import parse_minutes, parse_records, parse_snapshot, parse_tres
 from lab_commons.width import fits
@@ -253,16 +253,16 @@ def test_job_states_answers_every_job_from_one_sacct_and_ignores_a_job_not_asked
     assert len(fake.calls) == 1, 'no job id, no ssh'
 
 
-def test_submit_binds_run_dir_in_every_item_string_and_leaves_the_rest(tmp_path: Path) -> None:
+def test_submit_keeps_the_run_dir_token_for_the_node_to_bind(tmp_path: Path) -> None:
+    """#1739: the submit side's run dir is a shell string (``"$LAB_ROOT"/...``); only the node knows its path."""
     plan = make_plan(
         2, Cost(seconds=60), parse_snapshot(IDLE_CALLER), cluster=CLUSTER, policy=Policy(), limits=Limits()
     )
     fake = FakeCluster({'sbatch': '5\n'})
     items = [{'out': '{run_dir}/0', 'args': ['{run_dir}', 3]}, {'out': '/fixed/1'}]
-    sub = submit(fake, plan, _config(tmp_path), items, stamp='t1')
+    submit(fake, plan, _config(tmp_path), items, stamp='t1')
     manifest = json.loads(fake.calls[0][1] or '')
-    assert manifest['items'] == [{'out': f'{sub.run_dir}/0', 'args': [sub.run_dir, 3]}, {'out': '/fixed/1'}]
-    assert items[0]['out'] == '{run_dir}/0', 'the caller items are not mutated'
+    assert manifest['items'] == items
 
 
 def test_config_round_trip_and_typos_are_refused(tmp_path: Path) -> None:
@@ -405,3 +405,16 @@ def test_a_qos_the_account_does_not_hold_is_never_planned() -> None:
                       limits=Limits())  # fmt: skip
     assert legal.qos == 'costed'
     assert 'devq' not in legal.partitions, 'dev is not held by acct-paid either'
+
+
+def test_items_packed_past_longest_shard_are_refused_with_the_remedy_and_a_long_item_alone_is_not() -> None:
+    """#1748: items that each fit `longest_shard` were packed into one task past it for want of room.
+
+    PLANTED CONTROL: a single item longer than `longest_shard` by itself is planned, never refused.
+    """
+    snap = parse_snapshot(IDLE_CALLER)
+    policy = Policy(shard_minutes_max=58, safety=1.0)
+    with pytest.raises(Unplaceable, match=r'longest_shard[\s\S]*--only'):
+        make_plan(5, Cost(seconds=30 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=1))
+    alone = make_plan(1, Cost(seconds=90 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=1))
+    assert (alone.shards, alone.minutes) == (((0, 1),), 90)

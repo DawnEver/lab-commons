@@ -33,6 +33,11 @@ raised the declared :class:`Rejected` -> ``REJECTED`` with the reason it carries
 so far ride back beside why it stopped); any other exception -> ``ERROR`` with its traceback and no value.
 The shard carries on either way. A shard is RETURNED only by a ``shard`` line with exit 0; a shard killed by
 Slurm (time, memory) leaves its finished items and no such line, and is re-run whole.
+
+``{run_dir}`` IS BOUND HERE, ON THE NODE (:func:`bind`, issue #1739). The manifest keeps an item's :data:`RUN_DIR`
+token as written; the worker binds it to the manifest's own ABSOLUTE directory before the entry sees the item. A
+submit-side binding is a SHELL string (``"$LAB_ROOT"/jobs/...``) no Python entry expands: a ``Path`` of it is
+relative, so 'persistent' state landed in the node-local working directory and was lost with it.
 """
 
 from __future__ import annotations
@@ -58,17 +63,35 @@ from lab_commons.outcomes.record import OUTCOME, Event
 __all__ = [
     'ITEM',
     'RESULTS',
+    'RUN_DIR',
     'SHARD',
     'TAIL_LINES',
     'Failed',
     'Rejected',
     'append_event',
+    'bind',
     'close_shard',
     'lane_env',
     'load_entry',
     'main',
     'run_shard',
 ]
+
+#: The token an item's string values may hold for its submission's run directory (``"out": "{run_dir}/3"``):
+#: a re-submission writes under its own directory, so no ``out`` is edited by hand to keep an earlier run.
+RUN_DIR: Final = '{run_dir}'
+
+
+def bind(value: Any, run_dir: str) -> Any:  # noqa: ANN401 -- an item is any JSON value
+    """*value* with every :data:`RUN_DIR` in its strings replaced by *run_dir*, at any depth."""
+    if isinstance(value, str):
+        return value.replace(RUN_DIR, run_dir)
+    if isinstance(value, list):
+        return [bind(v, run_dir) for v in value]
+    if isinstance(value, dict):
+        return {k: bind(v, run_dir) for k, v in value.items()}
+    return value
+
 
 #: The run's one result file, beside its manifest.
 RESULTS: Final = 'results.jsonl'
@@ -210,8 +233,10 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != _RUN_ARGS:
         emit('usage: python -m lab_commons.hpc.worker [--close] <manifest.json> <shard> [<code> <log>]', err=True)
         return 2
-    path = Path(args[0])
-    run_shard(json.loads(path.read_text(encoding='utf-8')), int(args[1]), path.parent / RESULTS)
+    path = Path(args[0]).resolve()
+    manifest = json.loads(path.read_text(encoding='utf-8'))
+    manifest['items'] = bind(manifest['items'], path.parent.as_posix())
+    run_shard(manifest, int(args[1]), path.parent / RESULTS)
     return 0
 
 

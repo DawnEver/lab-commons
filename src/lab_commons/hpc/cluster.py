@@ -33,11 +33,12 @@ from typing import Any, Final
 
 import lab_commons.launch as _door
 from lab_commons.dimensions import GPU
+from lab_commons.hpc import reach as reach_module
 from lab_commons.hpc.config import Config, JobSpec
 from lab_commons.hpc.grants import Grant
 from lab_commons.hpc.layout import JOBS, ROOT
 from lab_commons.hpc.plan import Plan
-from lab_commons.hpc.reach import require, unreachable
+from lab_commons.hpc.reach import Reach, require, unreachable
 from lab_commons.hpc.slurm import Snapshot, parse_snapshot, probe_command
 from lab_commons.hpc.sshgate import Gate
 from lab_commons.hpc.worker import ITEM, RESULTS, SHARD, TAIL_LINES
@@ -49,14 +50,13 @@ __all__ = [
     'BUILD_TIMEOUT',
     'EXIT_CLEANUP',
     'FAILED_TAIL_LINES',
-    'RUN_DIR',
     'SUBMIT_LIMIT',
     'NotOnCluster',
+    'QuotaExceeded',
     'Runner',
     'Submission',
     'SubmitLimit',
     'Unreachable',
-    'bind',
     'failed_tail_name',
     'failover_runner',
     'files_of',
@@ -66,6 +66,7 @@ __all__ = [
     'render_script',
     'run_home',
     'runner_for',
+    'sh_path',
     'slurm_log_name',
     'ssh_runner',
     'submit',
@@ -101,11 +102,29 @@ class Unreachable(RuntimeError):
     """``ssh`` could not reach a login host, or it did not answer within the bound; nothing is known to have run."""
 
 
+class QuotaExceeded(RuntimeError):
+    """A cluster command failed on ``Disk quota exceeded``: the account is over its filesystem quota (#1734)."""
+
+
+#: What a filesystem says when a write passes the account's quota (EDQUOT).
+_OVER_QUOTA: Final = 'Disk quota exceeded'
+
+#: The doors of an over-quota account: read its usage and top consumers, then free what it no longer needs.
+_QUOTA_DOOR: Final = (
+    'read the usage and the top consumers with `python -m lab_commons.hpc home`, free what is no longer needed '
+    'with `python -m lab_commons.hpc clean --root <dir> <name>` (or `tree release <sha>`), then retry'
+)
+
+
 #: The door of a login host that does not answer: an outage of the host, not of the work.
 _OUTAGE_DOOR: Final = (
     'a login-host outage: retry later, or name another declared login '
     '(`--at <user@host>`, or a grant listing it in its hosts)'
 )
+
+
+#: Words of an ssh failure that only a timeout says: the one failure a TCP probe tells apart (no route vs hung).
+_TIMED_OUT: Final = ('timed out', 'timeout')
 
 
 #: The widest probe a refusal quotes.
@@ -138,8 +157,12 @@ def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT
     if done.returncode == _SSH_UNREACHABLE and argv[0] == 'ssh':
         msg = f'ssh could not reach {argv[-2]}: {err.strip() or out.strip()}'
         raise Unreachable(msg)
+    said = err.strip() or out.strip()
+    if done.returncode != 0 and _OVER_QUOTA in said:
+        msg = f'the account is over its filesystem quota ({argv[0]} exited {done.returncode}: {said}); {_QUOTA_DOOR}'
+        raise QuotaExceeded(msg)
     if done.returncode != 0:
-        msg = f'{argv[0]} exited {done.returncode}: {err.strip() or out.strip()}'
+        msg = f'{argv[0]} exited {done.returncode}: {said}'
         raise RuntimeError(msg)
     return out
 
@@ -197,14 +220,23 @@ def ssh_runner(host: str, timeout: float = _TIMEOUT, *, gate: Gate | None = None
             with held.call(timeout):
                 return _completed(argv, stdin, timeout)
         except Unreachable as silent:
-            raise Unreachable(unreachable(reach, str(silent))) from silent
+            said = str(silent)
+            if not any(word in said.lower() for word in _TIMED_OUT):
+                raise
+            raise Unreachable(_silence(host, reach, said, outage=False)) from silent
         except subprocess.TimeoutExpired as silent:
             said = f'{host} did not answer `{_probe_name(command)}` within {timeout:.0f} s'
-            if reach is None or reach.reach != 'vpn':
-                said += f'; {_OUTAGE_DOOR}'
-            raise Unreachable(unreachable(reach, said)) from silent
+            raise Unreachable(_silence(host, reach, said, outage=True)) from silent
 
     return run
+
+
+def _silence(host: str, reach: Reach | None, said: str, *, outage: bool) -> str:
+    """A timed-out login's cause: port 22 answering means a hung node; only a silent port means no route (or VPN)."""
+    answers = reach_module.port_answers(host)
+    if not answers and outage and (reach is None or reach.reach != 'vpn'):
+        said += f'; {_OUTAGE_DOOR}'
+    return unreachable(reach, said, host, answers=answers)
 
 
 def failover_runner(runners: Sequence[tuple[str, Runner]]) -> Runner:
@@ -250,7 +282,7 @@ def probe(run: Runner, account: str = '', *, exclude: Collection[str] = ()) -> S
     return replace(snapshot, nodes=tuple(node for node in snapshot.nodes if node.name not in exclude))
 
 
-def _sh_path(path: str) -> str:
+def sh_path(path: str) -> str:
     """Quote a path for the shell while keeping a leading ``~`` expandable."""
     if path == ROOT or path.startswith(f'{ROOT}/'):
         return ROOT + shlex.quote(path[len(ROOT) :]) if len(path) > len(ROOT) else ROOT
@@ -314,9 +346,9 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
     lane = plan.cpus // plan.lanes
     lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -eo pipefail']
     lines += [
-        f'M={_sh_path(run_dir)}/manifest.json',
-        f'TAIL={_sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',
-        f'SLURM_LOG={_sh_path(run_dir)}/{slurm_log_name("${SLURM_ARRAY_TASK_ID}")}',
+        f'M={sh_path(run_dir)}/manifest.json',
+        f'TAIL={sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',
+        f'SLURM_LOG={sh_path(run_dir)}/{slurm_log_name("${SLURM_ARRAY_TASK_ID}")}',
         f'{EXIT_CLEANUP}=:',
         'LOG="${TMPDIR:-/tmp}/lab-hpc-${SLURM_ARRAY_JOB_ID}-${SLURM_ARRAY_TASK_ID}.log"',
         # EVERYTHING the task prints -- set-up, cd, import and the worker -- goes to the node-local log, and on any
@@ -325,7 +357,7 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         'exec > "$LOG" 2>&1',
         _KEEP_FAILED_TAIL,
     ]
-    lines += [*plan.setup, f'cd {_sh_path(config.job.workdir)}', *config.job.setup]
+    lines += [*plan.setup, f'cd {sh_path(config.job.workdir)}', *config.job.setup]
     lines += [
         # Each of the task's lanes runs one item on its own lane's CPUs.
         f'export OMP_NUM_THREADS={lane} OPENBLAS_NUM_THREADS={lane} MKL_NUM_THREADS={lane}',
@@ -357,22 +389,6 @@ class Submission:
     shards: int
 
 
-#: The token an item's string values may hold for its submission's run directory (``"out": "{run_dir}/3"``):
-#: a re-submission writes under its own directory, so no ``out`` is edited by hand to keep an earlier run.
-RUN_DIR: Final = '{run_dir}'
-
-
-def bind(value: Any, run_dir: str) -> Any:  # noqa: ANN401 -- an item is any JSON value
-    """*value* with every :data:`RUN_DIR` in its strings replaced by *run_dir*, at any depth."""
-    if isinstance(value, str):
-        return value.replace(RUN_DIR, run_dir)
-    if isinstance(value, list):
-        return [bind(v, run_dir) for v in value]
-    if isinstance(value, dict):
-        return {k: bind(v, run_dir) for k, v in value.items()}
-    return value
-
-
 def _array_spec(indices: Sequence[int], throttle: int) -> str:
     """Sorted shard indices as Slurm ranges -- ``0-99,104%24`` -- so a large array stays one short argument."""
     runs: list[list[int]] = []
@@ -397,16 +413,19 @@ def submit(
 ) -> Submission:
     """Write the manifest and script into a fresh run directory and submit the array.
 
+    The items go into the manifest as given: their ``{run_dir}`` is bound on the node, to the manifest's absolute
+    directory (:func:`lab_commons.hpc.worker.bind`).
+
     *only* resubmits chosen shard indices of an EXISTING run: the manifest and script are reused as
     written, so a retry runs exactly what the first attempt ran. A *name* overrides the script's job name
     (the submission's intent token, :func:`lab_commons.hpc.jobs.intent_name`).
     """
     run_dir = f'{run_home(config.job)}/{config.job.name}-{stamp}'
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     if only is None:
         manifest = {
             'entry': config.job.entry,
-            'items': bind(items, run_dir),
+            'items': items,
             'shards': [list(s) for s in plan.shards],
             'lanes': lanes_of(plan),
         }
@@ -437,9 +456,9 @@ def submit_bands(
     A band refused on :data:`SUBMIT_LIMIT` cancels the bands already queued and raises :class:`SubmitLimit`.
     """
     run_dir = f'{run_home(config.job)}/{config.job.name}-{stamp}'
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     shards = [list(s) for plan in plans for s in plan.shards]
-    manifest = {'entry': config.job.entry, 'items': bind(items, run_dir), 'shards': shards, 'lanes': lanes_of(plans[0])}
+    manifest = {'entry': config.job.entry, 'items': items, 'shards': shards, 'lanes': lanes_of(plans[0])}
     run(f'mkdir -p {quoted} && cat > {quoted}/manifest.json', json.dumps(manifest))
     run(f'cat > {quoted}/job.sh', render_script(plans[0], config, run_dir))
     job_ids, first = [], 0
@@ -513,7 +532,7 @@ def gather(run: Runner, run_dir: str) -> dict[int, list[dict[str, Any]]]:
     A run an earlier worker wrote holds one ``results/<shard>.json`` per shard instead; it is read the same
     way (OLD-SHAPE-READER: jobs still running across the change must gather), never written.
     """
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     out = run(
         f'cat {quoted}/{RESULTS} 2>/dev/null; printf "\\n{_EARLIER}\\n"; '
         f'for f in {quoted}/results/*.json; do [ -e "$f" ] && cat "$f" && echo; done; true',
@@ -566,7 +585,7 @@ def _upgraded(text: str) -> dict[int, list[dict[str, Any]]]:
 
 def files_of(run: Runner, run_dir: str) -> tuple[int, bool, tuple[int, ...]]:
     """How many files *run_dir* holds, whether an earlier worker wrote it, and the shards that kept a failed tail."""
-    quoted = _sh_path(run_dir)
+    quoted = sh_path(run_dir)
     out = run(
         f'find {quoted} -type f | wc -l; [ -d {quoted}/results ] && echo earlier; '
         f'for f in {quoted}/{failed_tail_name("*")} {quoted}/{slurm_log_name("*")}; do '
