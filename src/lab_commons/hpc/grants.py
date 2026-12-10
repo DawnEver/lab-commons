@@ -51,7 +51,7 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     billed = false                       # true: every job here spends money
     qos = "free"                         # optional: the QOS this account asks where [qos] maps no partition
     budget = { core_time = "1000 h", since = 2026-01-01, until = 2028-01-01 }   # TOTAL core time, until exclusive
-    cores = 90                           # optional fallback: the CI ceiling while no GrpTRES cpu is measured
+    cores = 90                           # optional: the CI ceiling until its GrpTRES cpu is first measured
     request_cores = 16                   # optional: the most cores its test REQUESTS hold at once
 
     [[hpc.grant]]
@@ -106,7 +106,6 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any, Final
 
 from lab_commons.config import config_path, section
@@ -296,9 +295,10 @@ class Grant:
     #: The most cores this account's pending and running jobs may hold at once; admission and every throttle
     #: are held to it (:func:`lab_commons.hpc.plan.headroom`), the cluster's own quota still binding below it.
     #: Its precedence (:func:`lab_commons.hpc.accountcores.measured_ceiling`): the grant's own ``concurrent_cores``,
-    #: else its Slurm account's MEASURED ``GrpTRES`` cpu (user ruling 2026-12-10), else the account's declared
-    #: ``cores``, else :data:`DEFAULT_VERIFICATION_CONCURRENT_CORES` on a ``verification`` grant; ``None`` -- any
-    #: other role unmeasured and undeclared, or a grant built in code -- is no ceiling beyond the quota.
+    #: else its Slurm account's RECORDED ``GrpTRES`` cpu (user rulings 2026-12-10), else -- never measured -- the
+    #: account's declared ``cores``, else :data:`DEFAULT_VERIFICATION_CONCURRENT_CORES` on a ``verification``
+    #: grant; ``None`` -- any other role unmeasured and undeclared, or a grant built in code -- is no ceiling
+    #: beyond the quota.
     concurrent_cores: int | None = None
     #: Where :attr:`concurrent_cores` came from, as a refusal names it (``"uon-free GrpTRES cpu = 96, measured
     #: 2026-12-10T11:00Z"``); ``''``: none.
@@ -704,10 +704,9 @@ def load_grants(table: dict[str, Any] | None = None) -> Machine:
         msg = f'{source}: [hpc] reach {sorted(reach)} holds none of the declared accounts -- {ACCESS_RULE}'
         raise AccessRefused(msg)
     measured = recorded()  # the account ceilings the standing probe measured (user ruling 2026-12-10)
-    now = datetime.now(UTC)
     return Machine(
         session=_session(source),
-        grants=tuple(measured_ceiling(grant, measured, now=now) for grant in reached),
+        grants=tuple(measured_ceiling(grant, measured) for grant in reached),
         paging=_paging(raw.get('paging'), source),
         roles=raw.get('roles', {}),
         refused=tuple(grant for grant in grants if grant.role not in reach),
