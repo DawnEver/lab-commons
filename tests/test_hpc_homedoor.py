@@ -12,6 +12,7 @@ from lab_commons.hpc.grants import Grant, Machine
 from lab_commons.hpc.home import CENSUS_PREFIX, QUOTA, QUOTA_SCRIPT, STRAY_FILES, census_script
 from lab_commons.hpc.homedoor import QuotaRefused
 from lab_commons.hpc.shell import RunSpec
+from lab_commons.hpc.slurm import Quota, Snapshot
 
 LIMIT: Final = 4_000_000
 HEADER: Final = (
@@ -143,7 +144,9 @@ def test_run_submit_at_hard_is_no_room(monkeypatch: pytest.MonkeyPatch) -> None:
     integrate/main@0db3a2551c47 base refused at 91% of the files quota, then nothing produced it).
     """
     home = Home(_at(QUOTA.hard))
-    monkeypatch.setattr(run_module, 'probe', lambda *_a, **_k: None)
+    # A ceiling-free snapshot: since ed2a289b submit reads every grant's ceiling before it allocates.
+    unbounded = Snapshot(nodes=(), partitions={}, quota=Quota(account='a', cpus=None, mem_mb=None, gpus=None))
+    monkeypatch.setattr(run_module, 'probe', lambda *_a, **_k: unbounded)
     monkeypatch.setattr(run_module, 'allocate', lambda *_a, **_k: (_grant(), None))
     built: list[str] = []
     monkeypatch.setattr(run_module, 'submit_prep', lambda *_a, **_k: built.append('prep'))
