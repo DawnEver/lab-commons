@@ -24,7 +24,7 @@ _COLORMAPS = {
     'viridis', 'plasma', 'inferno', 'magma', 'cividis', 'coolwarm', 'RdBu', 'jet', 'turbo', 'gray', 'prism', 'flag',
     'rainbow', 'winter', 'copper', 'berlin', 'brg', 'Blues', 'Greens', 'Reds',
 }  # fmt: skip
-_PALETTES = {'tab10', 'tab20', 'tab20b', 'vivid12', 'distinct20'}
+_PALETTES = {'tab10', 'tab20', 'tab20b', 'vivid12', 'categorical20'}
 _REPO = Path(__file__).resolve().parents[1]
 
 
@@ -39,6 +39,7 @@ def test_a_colormap_is_256_hex_steps(name: str) -> None:
     steps = style.colormap(name)
     assert len(steps) == _STEPS
     assert all(_HEX.fullmatch(step) for step in steps)
+    assert style.colormap_kind(name) in {'sequential', 'diverging', 'cyclic'}
 
 
 @pytest.mark.parametrize('name', sorted(_PALETTES))

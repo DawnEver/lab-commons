@@ -2,7 +2,7 @@
 
 The measures (:mod:`lab_commons.viz.legibility`) against known values: WCAG contrast of black on white is 21:1, a hue
 gap is symmetric and at most 180 degrees, a CVD simulation of a grey is the grey. The data against the measures: the
-plot style's text reads at 4.5:1 and its axis and ticks at 3:1 on its own background; every ``distinct20`` color
+plot style's text reads at 4.5:1 and its axis and ticks at 3:1 on its own background; every ``categorical20`` color
 reads at 3:1 on the plot background of its theme; its first three stay 0.10 apart (Delta E_OK) and its first six
 0.075 apart under every vision, and the whole sequence 0.08 apart under normal vision -- beyond six, a category is
 told by its line, marker and label too.
@@ -49,7 +49,7 @@ def test_the_plot_style_reads_on_its_background(theme: str) -> None:
 @pytest.mark.parametrize('theme', style.themes())
 def test_every_designed_category_reads_on_the_plot_background(theme: str) -> None:
     background = style.plot_style(theme).axes_background
-    for at, color in enumerate(style.palette('distinct20', theme)):
+    for at, color in enumerate(style.palette('categorical20', theme)):
         ratio = contrast_ratio(color, background)
         assert ratio >= _GRAPHIC, f'{theme} category {at + 1}: {ratio:.2f}:1'
 
@@ -57,7 +57,7 @@ def test_every_designed_category_reads_on_the_plot_background(theme: str) -> Non
 @pytest.mark.parametrize('theme', style.themes())
 @pytest.mark.parametrize('vision', VISIONS)
 def test_the_designed_categories_are_distinguishable(theme: str, vision: str) -> None:
-    colors = style.palette('distinct20', theme)
+    colors = style.palette('categorical20', theme)
     for count, floor in _FLOORS.items():
         distance, pair = distinguishability(colors[:count], vision)
         assert distance >= floor, f'{theme} {vision}: categories {pair} only {distance:.3f} apart in the first {count}'

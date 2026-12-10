@@ -1,23 +1,37 @@
-# Categorical palettes: ordered color sequences, one color per category, as #RRGGBB. `colors` is the sequence on a
-# light background; `dark`, where a palette has one, is the same categories re-toned for a dark background. Read
+# Categorical palettes: ordered color sequences, one color per category, as #RRGGBB. `light` is the sequence on a
+# light background, `dark` the same categories for a dark background (equal where the palette is not re-toned). Read
 # through lab_commons.viz.style; Style.palette and every renderer draw from these rows.
 
 # matplotlib's tab10, tab20 and tab20b.
 [tab10]
-colors = [
+light = [
+  "#1F77B4", "#FF7F0E", "#2CA02C", "#D62728", "#9467BD", "#8C564B", "#E377C2", "#7F7F7F",
+  "#BCBD22", "#17BECF",
+]
+dark = [
   "#1F77B4", "#FF7F0E", "#2CA02C", "#D62728", "#9467BD", "#8C564B", "#E377C2", "#7F7F7F",
   "#BCBD22", "#17BECF",
 ]
 
 [tab20]
-colors = [
+light = [
+  "#1F77B4", "#AEC7E8", "#FF7F0E", "#FFBB78", "#2CA02C", "#98DF8A", "#D62728", "#FF9896",
+  "#9467BD", "#C5B0D5", "#8C564B", "#C49C94", "#E377C2", "#F7B6D2", "#7F7F7F", "#C7C7C7",
+  "#BCBD22", "#DBDB8D", "#17BECF", "#9EDAE5",
+]
+dark = [
   "#1F77B4", "#AEC7E8", "#FF7F0E", "#FFBB78", "#2CA02C", "#98DF8A", "#D62728", "#FF9896",
   "#9467BD", "#C5B0D5", "#8C564B", "#C49C94", "#E377C2", "#F7B6D2", "#7F7F7F", "#C7C7C7",
   "#BCBD22", "#DBDB8D", "#17BECF", "#9EDAE5",
 ]
 
 [tab20b]
-colors = [
+light = [
+  "#393B79", "#5254A3", "#6B6ECF", "#9C9EDE", "#637939", "#8CA252", "#B5CF6B", "#CEDB9C",
+  "#8C6D31", "#BD9E39", "#E7BA52", "#E7CB94", "#843C39", "#AD494A", "#D6616B", "#E7969C",
+  "#7B4173", "#A55194", "#CE6DBD", "#DE9ED6",
+]
+dark = [
   "#393B79", "#5254A3", "#6B6ECF", "#9C9EDE", "#637939", "#8CA252", "#B5CF6B", "#CEDB9C",
   "#8C6D31", "#BD9E39", "#E7BA52", "#E7CB94", "#843C39", "#AD494A", "#D6616B", "#E7969C",
   "#7B4173", "#A55194", "#CE6DBD", "#DE9ED6",
@@ -25,7 +39,11 @@ colors = [
 
 # wdg-lab's default palette (wdg_lab.utils.colors), kept as a selectable option.
 [vivid12]
-colors = [
+light = [
+  "#FF3333", "#FF9900", "#4CAF50", "#3399FF", "#FFD700", "#9933CC", "#FF33CC", "#996633",
+  "#666666", "#02A5A5", "#FF8787", "#84FF84",
+]
+dark = [
   "#FF3333", "#FF9900", "#4CAF50", "#3399FF", "#FFD700", "#9933CC", "#FF33CC", "#996633",
   "#666666", "#02A5A5", "#FF8787", "#84FF84",
 ]
@@ -33,8 +51,8 @@ colors = [
 # A designed 20-category sequence: every color reads at 3:1 or more on the plot background of its theme, the first
 # three stay distinguishable under normal vision and protanopia, deuteranopia and tritanopia, so do the first six,
 # and the whole sequence under normal vision (tests/test_viz_legibility.py holds the floors).
-[distinct20]
-colors = [
+[categorical20]
+light = [
   "#9B4630", "#0F919C", "#792FB5", "#97871D", "#761246", "#5B3B00", "#157123", "#A2759D",
   "#005C71", "#189A30", "#756208", "#085023", "#640981", "#982C72", "#4C3664", "#568157",
   "#821E00", "#9F6D4B", "#86577B", "#763F51",

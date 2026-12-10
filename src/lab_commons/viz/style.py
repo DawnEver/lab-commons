@@ -24,6 +24,7 @@ from typing import Any
 __all__ = [
     'PlotStyle',
     'colormap',
+    'colormap_kind',
     'colormap_names',
     'palette',
     'palette_names',
@@ -66,15 +67,20 @@ def colormap(name: str) -> tuple[str, ...]:
     return tuple(table[name]['colors'])
 
 
+def colormap_kind(name: str) -> str:
+    """Whether colormap *name* is ``sequential``, ``diverging`` or ``cyclic``."""
+    colormap(name)
+    return _table('colormaps')[name]['kind']
+
+
 def palette(name: str, theme: str = 'light') -> tuple[str, ...]:
-    """The color sequence of palette *name* for *theme*: its ``dark`` row on a dark theme where it has one."""
+    """The color sequence of palette *name* for *theme* (its ``light`` or ``dark`` row)."""
     table = _table('palettes')
     if name not in table:
         raise ValueError(_unknown('palette', name, palette_names()))
     if theme not in themes():
         raise ValueError(_unknown('theme', theme, themes()))
-    row = table[name]
-    return tuple(row['dark'] if theme == 'dark' and 'dark' in row else row['colors'])
+    return tuple(table[name][theme])
 
 
 def scale_colors(name: str) -> tuple[str, ...]:

@@ -1,7 +1,9 @@
 # Colormap lookup tables: each colormap matplotlib publishes, sampled at 256 equal steps as #RRGGBB, index 0 at
-# the bottom of the scale. Read through lab_commons.viz.style; every renderer draws from these rows.
+# the bottom of the scale; `kind` is sequential, diverging or cyclic. Read through lab_commons.viz.style; every
+# renderer draws from these rows.
 
 [viridis]
+kind = "sequential"
 colors = [
   "#440154", "#440256", "#450457", "#450559", "#46075A", "#46085C", "#460A5D", "#460B5E",
   "#470D60", "#470E61", "#471063", "#471164", "#471365", "#481467", "#481668", "#481769",
@@ -38,6 +40,7 @@ colors = [
 ]
 
 [plasma]
+kind = "sequential"
 colors = [
   "#0D0887", "#100788", "#130789", "#16078A", "#19068C", "#1B068D", "#1D068E", "#20068F",
   "#220690", "#240691", "#260591", "#280592", "#2A0593", "#2C0594", "#2E0595", "#2F0596",
@@ -74,6 +77,7 @@ colors = [
 ]
 
 [inferno]
+kind = "sequential"
 colors = [
   "#000004", "#010005", "#010106", "#010108", "#02010A", "#02020C", "#02020E", "#030210",
   "#040312", "#040314", "#050417", "#060419", "#07051B", "#08051D", "#09061F", "#0A0722",
@@ -110,6 +114,7 @@ colors = [
 ]
 
 [magma]
+kind = "sequential"
 colors = [
   "#000004", "#010005", "#010106", "#010108", "#020109", "#02020B", "#02020D", "#03030F",
   "#030312", "#040414", "#050416", "#060518", "#06051A", "#07061C", "#08071E", "#090720",
@@ -146,6 +151,7 @@ colors = [
 ]
 
 [cividis]
+kind = "sequential"
 colors = [
   "#00224E", "#00234F", "#002451", "#002553", "#002554", "#002656", "#002758", "#002859",
   "#00285B", "#00295D", "#002A5F", "#002A61", "#002B62", "#002C64", "#002C66", "#002D68",
@@ -182,6 +188,7 @@ colors = [
 ]
 
 [coolwarm]
+kind = "diverging"
 colors = [
   "#3B4CC0", "#3C4EC2", "#3D50C3", "#3E51C5", "#3F53C6", "#4055C8", "#4257C9", "#4358CB",
   "#445ACC", "#455CCE", "#465ECF", "#485FD1", "#4961D2", "#4A63D3", "#4B64D5", "#4C66D6",
@@ -218,6 +225,7 @@ colors = [
 ]
 
 [RdBu]
+kind = "diverging"
 colors = [
   "#67001F", "#6A011F", "#6D0220", "#700320", "#730421", "#760521", "#790622", "#7C0722",
   "#7F0823", "#810823", "#840924", "#870A24", "#8A0B25", "#8D0C25", "#900D26", "#930E26",
@@ -254,6 +262,7 @@ colors = [
 ]
 
 [jet]
+kind = "sequential"
 colors = [
   "#000080", "#000084", "#000089", "#00008D", "#000092", "#000096", "#00009B", "#00009F",
   "#0000A4", "#0000A8", "#0000AD", "#0000B2", "#0000B6", "#0000BB", "#0000BF", "#0000C4",
@@ -290,6 +299,7 @@ colors = [
 ]
 
 [turbo]
+kind = "sequential"
 colors = [
   "#30123B", "#321543", "#33184A", "#341B51", "#351E58", "#36215F", "#372466", "#38276D",
   "#392A73", "#3A2D79", "#3B2F80", "#3C3286", "#3D358B", "#3E3891", "#3F3B97", "#3F3E9C",
@@ -326,6 +336,7 @@ colors = [
 ]
 
 [gray]
+kind = "sequential"
 colors = [
   "#000000", "#010101", "#020202", "#030303", "#040404", "#050505", "#060606", "#070707",
   "#080808", "#090909", "#0A0A0A", "#0B0B0B", "#0C0C0C", "#0D0D0D", "#0E0E0E", "#0F0F0F",
@@ -362,6 +373,7 @@ colors = [
 ]
 
 [prism]
+kind = "cyclic"
 colors = [
   "#FF0000", "#FF0000", "#FF2100", "#FF5200", "#FF8200", "#FFB000", "#FFD800", "#FFF700",
   "#E3FF00", "#B2FF00", "#81FF00", "#53FE00", "#2BE200", "#0BBD39", "#00917D", "#0061B9",
@@ -398,6 +410,7 @@ colors = [
 ]
 
 [flag]
+kind = "cyclic"
 colors = [
   "#FF0000", "#FF6035", "#FFB37E", "#FFEAC6", "#FFFFFF", "#CDEEFF", "#85B9FF", "#3C69FF",
   "#0009FF", "#0000D0", "#000088", "#00003F", "#000000", "#2C0000", "#730000", "#BC0000",
@@ -434,6 +447,7 @@ colors = [
 ]
 
 [rainbow]
+kind = "sequential"
 colors = [
   "#8000FF", "#7E03FF", "#7C06FF", "#7A09FF", "#780DFF", "#7610FF", "#7413FF", "#7216FF",
   "#7019FF", "#6E1CFF", "#6C1FFF", "#6A22FE", "#6826FE", "#6629FE", "#642CFE", "#622FFE",
@@ -470,6 +484,7 @@ colors = [
 ]
 
 [winter]
+kind = "sequential"
 colors = [
   "#0000FF", "#0001FE", "#0002FE", "#0003FE", "#0004FD", "#0005FC", "#0006FC", "#0007FC",
   "#0008FB", "#0009FA", "#000AFA", "#000BFA", "#000CF9", "#000DF8", "#000EF8", "#000FF8",
@@ -506,6 +521,7 @@ colors = [
 ]
 
 [copper]
+kind = "sequential"
 colors = [
   "#000000", "#010100", "#020201", "#040201", "#050302", "#060402", "#070503", "#090503",
   "#0A0604", "#0B0704", "#0C0805", "#0E0905", "#0F0906", "#100A06", "#110B07", "#130C07",
@@ -542,6 +558,7 @@ colors = [
 ]
 
 [berlin]
+kind = "diverging"
 colors = [
   "#9EB0FF", "#9CB0FE", "#9AB0FD", "#98AFFC", "#95AFFB", "#93AFFA", "#91AEF9", "#8EAEF7",
   "#8CAEF6", "#8AAEF5", "#87ADF4", "#85ADF3", "#82ADF2", "#80ACF1", "#7EACF0", "#7BACEE",
@@ -578,6 +595,7 @@ colors = [
 ]
 
 [brg]
+kind = "sequential"
 colors = [
   "#0000FF", "#0200FD", "#0400FB", "#0600F9", "#0800F7", "#0A00F5", "#0C00F3", "#0E00F1",
   "#1000EF", "#1200ED", "#1400EB", "#1600E9", "#1800E7", "#1A00E5", "#1C00E3", "#1E00E1",
@@ -614,6 +632,7 @@ colors = [
 ]
 
 [Blues]
+kind = "sequential"
 colors = [
   "#F7FBFF", "#F6FAFF", "#F5FAFE", "#F5F9FE", "#F4F9FE", "#F3F8FE", "#F2F8FD", "#F2F7FD",
   "#F1F7FD", "#F0F6FD", "#EFF6FC", "#EEF5FC", "#EEF5FC", "#EDF4FC", "#ECF4FB", "#EBF3FB",
@@ -650,6 +669,7 @@ colors = [
 ]
 
 [Greens]
+kind = "sequential"
 colors = [
   "#F7FCF5", "#F6FCF4", "#F6FCF4", "#F5FBF3", "#F5FBF2", "#F4FBF2", "#F4FBF1", "#F3FAF0",
   "#F2FAF0", "#F2FAEF", "#F1FAEE", "#F1FAEE", "#F0F9ED", "#F0F9EC", "#EFF9EC", "#EFF9EB",
@@ -686,6 +706,7 @@ colors = [
 ]
 
 [Reds]
+kind = "sequential"
 colors = [
   "#FFF5F0", "#FFF4EF", "#FFF4EE", "#FFF3ED", "#FFF2EC", "#FFF2EB", "#FFF1EA", "#FFF0E9",
   "#FFF0E8", "#FFEFE8", "#FFEEE7", "#FFEEE6", "#FFEDE5", "#FFECE4", "#FFECE3", "#FFEBE2",
