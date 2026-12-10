@@ -27,6 +27,10 @@ IDLE = FIXTURE.split('@@@ running')[0] + '@@@ running\n@@@ shared\n'
 NEAR = Grant(user='me', hosts=('near',), slurm_account='acct-free', partitions=('shortq', 'defq'))
 FAR = Grant(user='you', hosts=('far',), slurm_account='acct-free', partitions=('shortq', 'defq'))
 BIG = Cost(cpus=1, mem_gb=2, seconds=600)
+#: A batch that spreads over both grants yet fits ONE grant's round under the default ``longest_shard``: 300 BIG
+#: items (15 min padded) are 60-min shards alone, 30-min shards spread. A larger batch packs shards past
+#: ``longest_shard`` on one grant, and the plan refuses that (#1748), so it never reaches a spread.
+LARGE = 300
 
 
 def _snap(files: str = '') -> object:
@@ -41,12 +45,12 @@ def test_split_cuts_consecutive_ranges_by_share_of_the_seconds() -> None:
 
 def test_a_large_batch_spans_both_grants_and_finishes_sooner() -> None:
     candidates = [(NEAR, _snap()), (FAR, _snap())]
-    placements = span(2000, BIG, candidates, session=None, policy=Policy())
+    placements = span(LARGE, BIG, candidates, session=None, policy=Policy())
     assert [p.grant for p in placements] == [NEAR, FAR]
     assert placements[0].items[0] == 0
     assert placements[0].items[1] == placements[1].items[0]
-    assert placements[1].items[1] == 2000
-    alone = plan_on(NEAR, _snap(), 2000, BIG, session=None, policy=Policy())
+    assert placements[1].items[1] == LARGE
+    alone = plan_on(NEAR, _snap(), LARGE, BIG, session=None, policy=Policy())
     assert max(p.plan.makespan_minutes for p in placements) < alone.makespan_minutes
 
 
@@ -59,12 +63,12 @@ def test_a_small_batch_stays_on_the_one_fastest_grant() -> None:
 def test_a_spread_never_runs_more_at_once_than_the_session_cap() -> None:
     """The cap counts the whole pool: two slices of a capped session would each take the cap, so it stays one."""
     capped = Session(name='s', tasks=4, cpus=1000, mem_gb=10000)
-    placements = span(2000, BIG, [(NEAR, _snap()), (FAR, _snap())], session=capped, policy=Policy())
+    placements = span(LARGE, BIG, [(NEAR, _snap()), (FAR, _snap())], session=capped, policy=Policy())
     assert len(placements) == 1
     assert placements[0].plan.throttle <= 4
     # Planted control: a cap wider than both slices together keeps the spread.
     wide = Session(name='s', tasks=10000, cpus=10000, mem_gb=100000)
-    assert len(span(2000, BIG, [(NEAR, _snap()), (FAR, _snap())], session=wide, policy=Policy())) == 2
+    assert len(span(LARGE, BIG, [(NEAR, _snap()), (FAR, _snap())], session=wide, policy=Policy())) == 2
 
 
 def test_the_file_quota_is_a_resource_a_grant_is_refused_on() -> None:
@@ -73,7 +77,7 @@ def test_the_file_quota_is_a_resource_a_grant_is_refused_on() -> None:
     full = _snap('/dev/x 2000000 1999997 3 100% /home')
     with pytest.raises(ValueError, match='free inodes'):
         plan_on(NEAR, full, 200, Cost(seconds=60), session=None, policy=Policy())
-    placements = span(2000, BIG, [(NEAR, full), (FAR, _snap())], session=None, policy=Policy())
+    placements = span(LARGE, BIG, [(NEAR, full), (FAR, _snap())], session=None, policy=Policy())
     assert [p.grant for p in placements] == [FAR]
     assert FILES_PER_RUN == 4, 'a run directory, its manifest, its script and its ONE results file, at any width'
 
@@ -81,8 +85,9 @@ def test_the_file_quota_is_a_resource_a_grant_is_refused_on() -> None:
 class _Login:
     """One grant's login node: answers the probe, ``sbatch``, ``sacct``, the results read and the file count."""
 
-    def __init__(self, name: str, *, up: bool = True) -> None:
+    def __init__(self, name: str, *, up: bool = True, cluster: str = IDLE) -> None:
         self.name, self.up, self.jobs, self.results, self.files = name, up, 0, '', '3'
+        self.cluster = cluster
         self.stdin: dict[str, str] = {}
 
     def __call__(self, command: str, stdin: str | None = None) -> str:
@@ -92,7 +97,7 @@ class _Login:
         if stdin is not None:
             self.stdin[command] = stdin
         if 'scontrol show node' in command:
-            return IDLE
+            return self.cluster
         if 'sbatch' in command:
             self.jobs += 1
             return f'{self.jobs}{len(self.name)}\n'
@@ -132,7 +137,7 @@ def test_one_record_lists_every_grants_slice_and_each_tree_is_ensured(tmp_path: 
     ensured = []
     record = submit_job(
         _config(tmp_path),
-        list(range(2000)),
+        list(range(LARGE)),
         machine,
         lambda g: logins[g.hosts[0]],
         stamp='t0',
@@ -142,7 +147,7 @@ def test_one_record_lists_every_grants_slice_and_each_tree_is_ensured(tmp_path: 
     assert [p['grant'] for p in record['placements']] == [NEAR.name, FAR.name]
     near, far = record['placements']
     assert near['items'][1] == far['items'][0]
-    assert far['items'][1] == 2000
+    assert far['items'][1] == LARGE
     assert near['run_dir'] != far['run_dir'], 'each slice has its own run directory'
     manifest = json.loads(next(v for k, v in logins['far'].stdin.items() if 'manifest' in k))
     assert manifest['items'][0] == far['items'][0], 'a grant holds only its slice'
@@ -157,9 +162,9 @@ def test_a_grant_whose_tree_cannot_be_built_is_dropped_and_the_rest_take_the_bat
             raise RuntimeError(msg)
 
     record = submit_job(
-        _config(tmp_path), list(range(2000)), machine, lambda g: logins[g.hosts[0]], stamp='t0', ensure=ensure
+        _config(tmp_path), list(range(LARGE)), machine, lambda g: logins[g.hosts[0]], stamp='t0', ensure=ensure
     )
-    assert [(p['grant'], p['items']) for p in record['placements']] == [(NEAR.name, [0, 2000])]
+    assert [(p['grant'], p['items']) for p in record['placements']] == [(NEAR.name, [0, LARGE])]
 
 
 def test_when_no_grant_can_build_the_refusal_names_each_build_failure(tmp_path: Path) -> None:
@@ -176,7 +181,7 @@ def test_when_no_grant_can_build_the_refusal_names_each_build_failure(tmp_path: 
 
     with pytest.raises(ValueError, match='failed to build on') as refused:
         submit_job(
-            _config(tmp_path), list(range(2000)), machine, lambda g: logins[g.hosts[0]], stamp='t0', ensure=ensure
+            _config(tmp_path), list(range(LARGE)), machine, lambda g: logins[g.hosts[0]], stamp='t0', ensure=ensure
         )
     assert 'holds no grant' not in str(refused.value)
     assert NEAR.name in str(refused.value)
@@ -186,7 +191,7 @@ def test_when_no_grant_can_build_the_refusal_names_each_build_failure(tmp_path: 
 def test_gather_merges_the_slices_back_into_batch_order_and_names_a_silent_grant(tmp_path: Path) -> None:
     machine, logins = _cluster()
     reach = _reach(logins)
-    record = submit_job(_config(tmp_path), list(range(2000)), machine, reach, stamp='t0')
+    record = submit_job(_config(tmp_path), list(range(LARGE)), machine, reach, stamp='t0')
     cut = record['placements'][1]['items'][0]
     logins['near'].results = _lines(('item', '0', {'shard': 0, 'ok': True, 'value': 'n'}), ('shard', '0', _OK))
     logins['far'].results = _lines(('item', '0', {'shard': 0, 'ok': True, 'value': 'f'}), ('shard', '0', _OK))
@@ -202,7 +207,7 @@ def test_gather_merges_the_slices_back_into_batch_order_and_names_a_silent_grant
 def test_a_dead_grants_slice_is_re_placed_on_the_grants_still_answering(tmp_path: Path) -> None:
     machine, logins = _cluster()
     reach = _reach(logins)
-    items = list(range(2000))
+    items = list(range(LARGE))
     record = submit_job(_config(tmp_path), items, machine, reach, stamp='t0')
     dead = record['placements'][1]
     logins['far'].up = False
@@ -485,22 +490,26 @@ COSTED = Grant(
     qos={'shortq': 'costed', 'defq': 'costed'},
     billed=True,
 )
+#: The recorded cluster as an account whose associations also hold ``costed``: the recorded ``acct-free`` holds
+#: dev,free,gpu-dev only, and a plan offers only a QOS the account holds (#292).
+HOLDS_COSTED = IDLE.replace('acct-free||dev,free,gpu-dev|', 'acct-free||costed,dev,free,gpu-dev|')
+assert HOLDS_COSTED != IDLE, 'the recorded association row moved'
 #: Padded (x1.5) to 4320 min: past the free QOS's 2-day (2880-min) ceiling, inside the costed 7 days.
 LONG = Cost(cpus=1, mem_gb=2, seconds=3 * 24 * 3600 / 1.5)
 
 
 def _paid(*, near_up: bool = True) -> tuple[Machine, dict[str, _Login]]:
-    logins = {'near': _Login('near', up=near_up), 'pay': _Login('pay')}
+    logins = {'near': _Login('near', up=near_up), 'pay': _Login('pay', cluster=HOLDS_COSTED)}
     return Machine(session=None, grants=(NEAR, COSTED)), logins
 
 
 def test_a_job_free_grants_hold_never_touches_a_costed_grant(tmp_path: Path) -> None:
     machine, logins = _paid()
-    placed = jobs.plan_job(_config(tmp_path), 2000, machine, _reach(logins))
+    placed = jobs.plan_job(_config(tmp_path), LARGE, machine, _reach(logins))
     assert [p.grant for p in placed] == [NEAR]
     # Planted control: the billed grant alone CAN take this work -- free was chosen, not forced.
     alone = Machine(session=None, grants=(COSTED,))
-    assert [p.grant for p in jobs.plan_job(_config(tmp_path), 2000, alone, _reach(logins))] == [COSTED]
+    assert [p.grant for p in jobs.plan_job(_config(tmp_path), LARGE, alone, _reach(logins))] == [COSTED]
 
 
 def test_a_wall_past_every_free_ceiling_runs_on_the_costed_grant(tmp_path: Path) -> None:
@@ -531,12 +540,16 @@ def test_a_free_grant_dropped_from_the_candidates_is_not_an_outage(tmp_path: Pat
 
 
 def test_a_silent_free_grant_is_never_billed_for(tmp_path: Path) -> None:
-    logins = {'near': _Login('near'), 'b': _Login('b', up=False), 'pay': _Login('pay')}
+    logins = {
+        'near': _Login('near'),
+        'b': _Login('b', up=False, cluster=HOLDS_COSTED),
+        'pay': _Login('pay', cluster=HOLDS_COSTED),
+    }
     machine = Machine(session=None, grants=(NEAR, FREE7, COSTED))
     with pytest.raises(Unplaceable, match='silent'):
         jobs.plan_job(_config(tmp_path, LONG), 4, machine, _reach(logins))
     # Planted control: with B answering, B holds the wall and costed is still untouched.
-    logins['b'] = _Login('b')
+    logins['b'] = _Login('b', cluster=HOLDS_COSTED)
     assert [p.grant for p in jobs.plan_job(_config(tmp_path, LONG), 4, machine, _reach(logins))] == [FREE7]
 
 
@@ -550,7 +563,7 @@ def test_a_refusal_that_is_not_about_room_never_spills_to_costed(tmp_path: Path)
 
 def test_a_wall_refusal_with_costed_down_names_the_free_tier_reason(tmp_path: Path) -> None:
     machine, logins = _paid()
-    logins['pay'] = _Login('pay', up=False)
+    logins['pay'] = _Login('pay', up=False, cluster=HOLDS_COSTED)
     with pytest.raises(Unplaceable, match=r'ceiling.*no billed grant answers'):
         jobs.plan_job(_config(tmp_path, LONG), 4, machine, _reach(logins))
     with pytest.raises(Unplaceable, match=r'headroom.*no billed grant answers'):
@@ -662,7 +675,7 @@ def test_gather_names_a_failed_shards_kept_tail_and_the_door_that_reads_it(tmp_p
     """A shard that never returned but left its last lines: gather names the file and ``hpc log`` to read it."""
     machine, logins = _cluster()
     reach = _reach(logins)
-    record = submit_job(_config(tmp_path), list(range(2000)), machine, reach, stamp='t0')
+    record = submit_job(_config(tmp_path), list(range(LARGE)), machine, reach, stamp='t0')
     logins['near'].files = '4\nfailed:2\n'
     got = gather_job(record, machine, reach, budget=10)
     where = record['placements'][0]['run_dir']
