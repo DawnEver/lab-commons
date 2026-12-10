@@ -4,8 +4,9 @@ A floor refusal that names holders on ANOTHER volume teaches the wrong remedy (m
 volume was below the floor, the refusal spoke of worktree venvs and scratch trees, those lived on a second volume
 with 664 GiB free, and pruning them freed 4 GiB where nothing was short). So the holders are CANDIDATES first
 (:func:`candidates`: the uv cache, the temp directory, the machine home beside the ledger, the checkout's storage
-kinds), kept only when they sit on the volume that is short (:func:`on`), and MEASURED within a bound
-(:func:`size`): a refusal may take seconds, never minutes, so a walk cut short says "at least".
+kinds, and every worktree's build caches, :func:`worktree_caches`), kept only when they sit on the volume that is
+short (:func:`on`), and MEASURED within a bound (:func:`size`): a refusal may take seconds, never minutes, so a walk
+cut short says "at least".
 """
 
 from __future__ import annotations
@@ -21,7 +22,18 @@ from typing import Final
 
 from lab_commons import hostenv, storage
 
-__all__ = ['BUDGET_S', 'SHOWN', 'Holder', 'candidates', 'named', 'on', 'size', 'uv_cache']
+__all__ = [
+    'BUDGET_S',
+    'BUILD_CACHES',
+    'SHOWN',
+    'Holder',
+    'candidates',
+    'named',
+    'on',
+    'size',
+    'uv_cache',
+    'worktree_caches',
+]
 
 #: Seconds one holder's walk may take before its size is reported as "at least".
 BUDGET_S: float = 2.0
@@ -40,6 +52,15 @@ _KIND_DOOR: Final = (
     'regenerable: prune it through its owner (old environments: `python -m dev_lab.dev.venvprune --apply`; a '
     'stale worktree; run output)'
 )
+
+_BUILD_DOOR: Final = (
+    'its owner frees it: `cargo clean` in that worktree (the next build regenerates it), or reclaim the worktree once '
+    'its branch lands (`python -m dev_lab.dev.reclaimrun --root <main checkout>`)'
+)
+
+#: The build caches under each worktree, relative to it: cargo's target-dir (B60, measured 2026-12-10: sibling
+#: worktrees' ``output/cache/cargo`` filled a checkout volume, tens of GiB each) and the ``build`` kind's default.
+BUILD_CACHES: Final = ('output/cache/cargo', 'target')
 
 
 @dataclass(frozen=True)
@@ -77,7 +98,53 @@ def candidates(ledger: Path, tree: Path, host: hostenv.Host | None = None) -> li
     for kind, default in storage.KINDS.items():
         if default is not None:
             found.append(Holder(f"the checkout's {kind}", tree / default, _KIND_DOOR))
-    return found
+    return found + worktree_caches(tree)
+
+
+def _common_dir(tree: Path) -> Path | None:
+    """The git common dir of *tree*, read from git's own files (a ``.git`` dir, or a worktree's ``gitdir:`` file)."""
+    dot = tree / '.git'
+    if dot.is_dir():
+        return dot
+    try:
+        meta = Path(dot.read_text(encoding='utf-8').strip().removeprefix('gitdir:').strip())
+        common = (meta / 'commondir').read_text(encoding='utf-8').strip()
+    except OSError:
+        return None
+    return (meta / common).resolve()
+
+
+def _branch(head: Path) -> str:
+    """The branch a ``HEAD`` file names, else its detached commit, short; ``'?'`` when unreadable."""
+    try:
+        text = head.read_text(encoding='utf-8').strip()
+    except OSError:
+        return '?'
+    return text.removeprefix('ref: refs/heads/') if text.startswith('ref: ') else f'detached {text[:12]}'
+
+
+def worktree_caches(tree: Path) -> list[Holder]:
+    """Every existing :data:`BUILD_CACHES` directory of every worktree of *tree*'s repository, naming its owner.
+
+    The worktrees are git's (the main checkout, and each ``<common dir>/worktrees/<id>`` whose ``gitdir`` names
+    one): the holder says the worktree's path and the branch it holds, so the refusal names whose cache it is.
+    """
+    common = _common_dir(tree)
+    if common is None:
+        return []
+    owners = [(common.parent, _branch(common / 'HEAD'))]
+    meta = common / 'worktrees'
+    for one in sorted(meta.iterdir()) if meta.is_dir() else ():
+        try:
+            owners.append((Path((one / 'gitdir').read_text(encoding='utf-8').strip()).parent, _branch(one / 'HEAD')))
+        except OSError:
+            continue
+    return [
+        Holder(f'the build cache {cache} of worktree {owner.as_posix()} (branch {branch})', owner / cache, _BUILD_DOOR)
+        for owner, branch in owners
+        for cache in BUILD_CACHES
+        if (owner / cache).is_dir()
+    ]
 
 
 def on(holders: list[Holder], device: int, device_of: Callable[[Path], int | None]) -> list[Holder]:
