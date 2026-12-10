@@ -19,9 +19,9 @@ MEASURED ``GrpTRES`` cpu while younger than :data:`STALE`, else the account's de
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -32,7 +32,16 @@ if TYPE_CHECKING:
     from lab_commons.hpc.grants import Grant
     from lab_commons.hpc.slurm import Snapshot
 
-__all__ = ['STALE', 'STORE', 'MeasuredCores', 'measured_ceiling', 'of_snapshot', 'record', 'recorded']
+__all__ = [
+    'STALE',
+    'STORE',
+    'MeasuredCores',
+    'measured_ceiling',
+    'measured_grants',
+    'of_snapshot',
+    'record',
+    'recorded',
+]
 
 #: The file under the machine home's ``state`` part holding each account's last measurement.
 STORE: Final = 'slurm-account-cores.json'
@@ -104,3 +113,14 @@ def measured_ceiling(
         return replace(grant, concurrent_cores_source=f'{account} cores = {grant.account_cores} (declared; {why})')
     source = grant.concurrent_cores_source
     return replace(grant, concurrent_cores_source=f'{source} ({why})') if source else grant
+
+
+def measured_grants(probed: Sequence[tuple[Grant, Snapshot]]) -> list[tuple[Grant, Snapshot]]:
+    """Each probed grant held to its account's ceiling measured by that very probe, the measurement recorded.
+
+    The forge's cluster standing calls it each tick, so later grant readers (:func:`recorded`) hold to it too.
+    """
+    now = datetime.now(UTC)
+    fresh = {grant.slurm_account: of_snapshot(snapshot, now) for grant, snapshot in probed}
+    record(fresh.values())
+    return [(measured_ceiling(grant, fresh, now=now), snapshot) for grant, snapshot in probed]
