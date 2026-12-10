@@ -54,6 +54,7 @@ _SHIPPED: Final = frozenset(
         'CONSENT-CODE-FROM-THE-USER',  # renamed 2026-11-08 by dev-lab #325 (user ruling)
         'ENVIRONMENT-THROUGH-DEP',  # gained 2026-11-26 with dev-lab f7e18361 (retire-units-em relock)
         'REPORTS-LIVE-IN-MEMORY',
+        'SESSION-WORKTREE-CAP',  # gained 2026-12-10 with the dev-lab 4a679ddd relock (batch1-lab-commons)
         'SLEEP-POLL',  # gained 2026-12-09 with the dev-lab b370616b relock (edabf0f5)
         'STATUS-VIA-DOORS',
         'SUBAGENT-NO-PUSH',
