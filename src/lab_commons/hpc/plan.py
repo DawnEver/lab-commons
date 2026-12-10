@@ -54,6 +54,7 @@ from lab_commons.hpc.grants import COMMENT_PREFIX, Grant, Paging, Session
 from lab_commons.hpc.region import free_mem_mb, may_place
 from lab_commons.hpc.shards import one_wave
 from lab_commons.hpc.slurm import Held, Snapshot, stream_of
+from lab_commons.hpc.topology import core_unit
 from lab_commons.width import fits
 
 #: Slurm reports memory in MiB; :data:`~lab_commons.dimensions.MEMORY` counts bytes.
@@ -122,6 +123,8 @@ class Plan:
     lane_mems: tuple[str, ...] = ()
     #: The cluster's nodes no task may start on -- ``--exclude=a,b``; ``()``: none. :func:`make_plan` stamps it.
     exclude_nodes: tuple[str, ...] = ()
+    #: Where ``cpus``' unit was read (:func:`lab_commons.hpc.topology.core_unit`), or why the ask was kept.
+    cores_from: str = ''
 
     @property
     def lanes(self) -> int:
@@ -139,6 +142,7 @@ class Plan:
             f'each {self.cpus} CPU, {self.mem_mb / 1024:.1f} GB{gpu}{whole}{lanes}, {self.minutes} min wall; '
             f'up to {self.throttle} at once ({self.free_slots} slots free now); '
             f'estimated makespan {self.makespan_minutes:.0f} min.'
+            + (f' ({self.cores_from})' if self.cores_from else '')
         )
 
 
@@ -396,7 +400,10 @@ def plan_on(
 
     Refused (``ValueError``, naming the account and why) when the account has no CPU headroom for one item, no
     partition can hold the work, or the home has fewer free inodes than the array writes (:data:`FILES_PER_RUN`).
+    One task's CPUs are whole NUMA nodes of the grant's declared hardware (:func:`~lab_commons.hpc.topology.core_unit`).
     """
+    unit = core_unit(grant.architecture, grant.partitions or tuple(snapshot.partitions))
+    cost = replace(cost, cpus=unit.rounded(cost.cpus))
     room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
         held = ', '.join(f'{tag or "untagged"}={h.cpus:g}' for tag, h in sorted(snapshot.usage.items()))
@@ -422,7 +429,8 @@ def plan_on(
     if snapshot.inodes_free is not None and snapshot.inodes_free < FILES_PER_RUN:
         msg = f'{grant.name}: the home has {snapshot.inodes_free} free inodes, the array writes {FILES_PER_RUN}'
         raise Unplaceable(msg)
-    return replace(plan, comment=COMMENT_PREFIX + session.name if session else '', setup=grant.setup)
+    comment = COMMENT_PREFIX + session.name if session else ''
+    return replace(plan, comment=comment, setup=grant.setup, cores_from=unit.source)
 
 
 def allocate(
@@ -468,7 +476,8 @@ def allocate(
             refusals.append(str(refused))
             roomless = roomless and isinstance(refused, Unplaceable)
             continue
-        if paging is not None and not may_place(order, plan.minutes, cost, snapshots, paging, rerun_safe=rerun_safe):
+        held = replace(cost, cpus=plan.cpus)  # the task's CPUs as planned: whole NUMA nodes
+        if paging is not None and not may_place(order, plan.minutes, held, snapshots, paging, rerun_safe=rerun_safe):
             refusals.append(f'{grant.name}: the large-job region')
             continue
         if capped is not None:
