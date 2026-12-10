@@ -9,15 +9,37 @@ format beside the protocols would be one figure with two spellings. So this adap
 RECORDS: each verb call becomes ``{verb, arguments}`` on its frame, and :func:`scene` returns the
 whole canvas as plain ``dict`` / ``list`` / ``str`` / number values.
 
-WHAT A SCENE IS::
+WHAT A SCENE IS (schema 2, PROPOSED; the viz owner rules the words)::
 
-    {"schema": 1,
+    {"schema": 2,
+     "frame_axis": {"type": "FrameAxis", "name": "t", "quantity": "time", "values": <array>} | null,
+     "arrays": {"<sha256>": {"dtype": "float32" | "float64" | "uint32" | "uint16" | "uint8" | "int32" | "int64",
+                             "shape": [...], "data": "<base64, little-endian, C order>",
+                             "scale": s, "offset": o,          # uint16 only: value = q * s + o, 65535 = non-finite
+                             "levels": ["<sha256>", ...]},      # coarser levels of detail, finer first; optional
+                ...},
      "frames": [{"kind": "plane" | "space", "rect": [l, b, w, h] | null, "projection": "...",
                  "sharex": <frame index> | null, "sharey": <frame index> | null,
                  "verbs": [{"verb": "draw_line", "arguments": {"series": {"type": "Series", ...}}}, ...],
                  "affordances": [{"kind": "pickable" | "handle" | "port",
                                   "item": {"verb": <index into verbs>, "element": <index into its sequence> | null},
                                   "key": "<producer's opaque string>", ...}, ...]}]}
+
+TYPED, CONTENT-ADDRESSED ARRAYS. Every NumPy array (and every :class:`~lab_commons.viz.DisplayArray`) is
+recorded ONCE in ``arrays`` under the SHA-256 of its record and referenced where it was passed as
+``{"array": "<sha256>"}``, so a transport may ship the table apart from the scene and a client caches by hash.
+Floats go as the renderer's ``floats`` (``float32`` for display by default, ``float64`` to keep them exact),
+non-negative integers as ``uint32`` (indices), other integers as ``int32`` or ``int64``, booleans and image bytes
+as ``uint8``; a :class:`~lab_commons.viz.DisplayArray` names its own dtype -- ``uint16`` quantizes over the
+finite range -- and its coarser ``levels``. A non-finite float stays NaN/inf in the binary data. Python lists
+stay inline JSON lists.
+
+THE FRAME AXIS. ``set_frame_axis`` declares the axis the figure runs over; a value that is a
+:class:`~lab_commons.viz.PerFrame` is recorded ``{"type": "PerFrame", "arrays": [<array>, ...]}``, one per axis
+value, and :func:`scene` refuses one whose count is not the axis's. New verbs: ``draw_mesh_field``
+(:class:`~lab_commons.viz.MeshField`), ``draw_image`` (:class:`~lab_commons.viz.Image`, the over-budget
+fallback, its bytes an array and ``full`` the reference that loads the data) and, in space, ``draw_colorbar``
+beside meshes that carry ``values``.
 
 AFFORDANCES (PROPOSED; the viz owner rules the words) are what a client may DO with an item already drawn, recorded
 by ``pickable`` / ``handle`` / ``port`` (:mod:`lab_commons.viz._affordances` holds the rule every adapter shares;
@@ -31,23 +53,24 @@ took a sequence (``parts``, ``circles``, ...), the member's index in it -- so no
 once, on release. A ``port`` carries ``port``, the producer's opaque connection kind; two ports connect into
 ``(key_a, key_b)``.
 
-A primitive is ``{"type": <its class name>, <its fields>}``; an array is ``{"dtype", "shape", "data"}`` with the
-data flat in C order, so a client rebuilds the shape without guessing; a non-finite number is ``null``, because
-JSON has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
+A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
+has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
 verb called by keyword record identically.
 
 PLACEMENT IS RESOLVED BY THE SHARED RULE (:func:`~lab_commons.viz._placement._place`, ``_place_3d``), exactly as
 the drawing adapters and the null renderer do: a description matplotlib would refuse is refused here identically,
 and a twin's inherited rect is the one a drawing adapter would use.
 
-WHAT THIS MODULE IS NOT: a renderer of pictures, a store (an array is inlined whole; a caller that must not
-inline a field passes a reference instead of the array before it describes), or a reader -- replaying a scene on
-a canvas is the client's adapter, which lives with the client.
+WHAT THIS MODULE IS NOT: a renderer of pictures, a store (the array table travels in the document; splitting it
+into objects is the transport's), a level-of-detail builder (coarser levels are the producer's), or a reader --
+replaying a scene on a canvas is the client's adapter, which lives with the client.
 """
 
 from __future__ import annotations
 
+import base64
 import dataclasses
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -57,6 +80,7 @@ import numpy as np
 
 from lab_commons.viz import _affordances
 from lab_commons.viz._affordances import Axis, Bounds
+from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame
 from lab_commons.viz._placement import _place, _place_3d
 
 if TYPE_CHECKING:
@@ -70,8 +94,10 @@ if TYPE_CHECKING:
         Field,
         Frame,
         Grid,
+        Image,
         Label,
         Mesh,
+        MeshField,
         Patch,
         Samples,
         Scale,
@@ -82,61 +108,121 @@ if TYPE_CHECKING:
     )
     from lab_commons.viz._placement import Rect
 
-__all__ = ['SCHEMA', 'SceneFrame', 'SceneFrame3D', 'SceneRenderer', 'scene']
+__all__ = ['SCHEMA', 'SceneFrame', 'SceneFrame3D', 'SceneRenderer', 'decoded', 'scene']
 
 #: The version of the scene document; a client refuses one it does not know.
-SCHEMA: Final = 1
+SCHEMA: Final = 2
 #: The two frame kinds a scene holds, by the protocol each implements.
 _PLANE: Final = 'plane'
 _SPACE: Final = 'space'
 
 
-def _encoded(value: object) -> object:
-    """*value* as plain JSON-able data: a primitive by its fields, an array by dtype, shape and flat data."""
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = {field.name: _encoded(getattr(value, field.name)) for field in dataclasses.fields(value)}
-        return {'type': type(value).__name__, **fields}
-    if isinstance(value, (np.ndarray, np.generic)):
-        return _numeric(value)
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, (list, tuple)):
-        return [_encoded(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
-    if isinstance(value, dict):
-        return {str(key): _encoded(item) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
-    return value.as_posix() if isinstance(value, Path) else value
+#: The uint16 code a quantized array keeps for a non-finite value.
+_NONFINITE: Final = 65535
+_UINT32: Final = 2**32
+#: What a scene may send every float array as: display precision, exact, or quantized.
+_FLOATS: Final = ('float32', 'float64', 'uint16')
+_INT32: Final = 2**31
 
 
-def _numeric(value: np.ndarray | np.generic) -> object:
-    """An array by dtype, shape and flat C-order data; a NumPy scalar as the Python number it holds."""
-    if isinstance(value, np.generic):
-        return _encoded(value.item())
-    flat = [_encoded(item) for item in value.ravel(order='C').tolist()]
-    return {'dtype': str(value.dtype), 'shape': list(value.shape), 'data': flat}
+class _Arrays:
+    """The scene's array table: every array once, under the SHA-256 of its record, in its display dtype."""
+
+    def __init__(self, floats: str) -> None:
+        self.floats = floats
+        self.records: dict[str, dict[str, Any]] = {}
+
+    def encoded(self, value: object) -> object:  # noqa: PLR0911 -- one return per kind of value
+        """*value* as plain JSON-able data: a primitive by its fields, an array by reference into the table."""
+        if isinstance(value, DisplayArray):
+            return self._referenced(np.asarray(value.data), value.dtype, value.levels)
+        if isinstance(value, bytes):
+            return self._referenced(np.frombuffer(value, dtype=np.uint8), 'uint8', ())
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
+            fields = {field.name: self.encoded(getattr(value, field.name)) for field in dataclasses.fields(value)}
+            return {'type': type(value).__name__, **fields}
+        if isinstance(value, np.generic):
+            return self.encoded(value.item())
+        if isinstance(value, np.ndarray):
+            if value.dtype.kind not in 'biuf':
+                return self.encoded(value.tolist())
+            return self._referenced(value, None, ())
+        if isinstance(value, float):
+            return value if math.isfinite(value) else None
+        if isinstance(value, (list, tuple)):
+            return [self.encoded(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(value, dict):
+            return {str(key): self.encoded(item) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
+        return value.as_posix() if isinstance(value, Path) else value
+
+    def _referenced(self, array: np.ndarray, dtype: str | None, levels: Sequence[object]) -> dict[str, str]:
+        record = _typed(array, dtype or self._default(array))
+        if levels:
+            record['levels'] = [self._referenced(np.asarray(level), dtype, ())['array'] for level in levels]
+        digest = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+        self.records[digest] = record
+        return {'array': digest}
+
+    def _default(self, array: np.ndarray) -> str:
+        if array.dtype.kind == 'f':
+            return self.floats
+        if array.dtype.kind == 'b':
+            return 'uint8'
+        if array.size == 0 or (array.min() >= 0 and array.max() < _UINT32):
+            return 'uint32'
+        return 'int32' if array.min() >= -_INT32 and array.max() < _INT32 else 'int64'
+
+
+def _typed(array: np.ndarray, dtype: str) -> dict[str, Any]:
+    """*array* as a record of *dtype*: little-endian bytes in base64, and a quantized one's scale and offset."""
+    record: dict[str, Any] = {'dtype': dtype, 'shape': list(array.shape)}
+    if dtype == 'uint16':
+        values = np.asarray(array, dtype=float)
+        finite = np.isfinite(values)
+        low = float(values[finite].min()) if finite.any() else 0.0
+        high = float(values[finite].max()) if finite.any() else 0.0
+        step = (high - low) / (_NONFINITE - 1) if high > low else 1.0
+        codes = np.where(finite, np.round((np.where(finite, values, low) - low) / step), _NONFINITE)
+        record |= {'scale': step, 'offset': low}
+        array = codes
+    elif dtype == 'uint32' and array.size and (array.min() < 0 or array.max() >= _UINT32):
+        msg = f'an array sent as uint32 holds values in [0, 2**32); this one spans [{array.min()}, {array.max()}]'
+        raise ValueError(msg)
+    raw = np.ascontiguousarray(array, dtype=np.dtype(dtype).newbyteorder('<')).tobytes()
+    record['data'] = base64.b64encode(raw).decode('ascii')
+    return record
 
 
 class _Recording:
     """One coordinate system's record: where it sits, what it shares, and every verb called on it, in order."""
 
     def __init__(
-        self, *, rect: Rect | None, projection: str, sharex: int | None = None, sharey: int | None = None
+        self,
+        *,
+        rect: Rect | None,
+        projection: str,
+        arrays: _Arrays,
+        sharex: int | None = None,
+        sharey: int | None = None,
     ) -> None:
         self.rect = rect
+        self._arrays = arrays
         self.projection = projection
         self.sharex = sharex
         self.sharey = sharey
         self.verbs: list[dict[str, Any]] = []
         self.affordances: list[dict[str, Any]] = []
-        self._drawn: list[dict[str, object]] = []
+        self.drawn: list[dict[str, object]] = []
 
     def _record(self, verb: str, **arguments: object) -> None:
-        self._drawn.append(arguments if verb.startswith('draw_') else {})
-        self.verbs.append({'verb': verb, 'arguments': {name: _encoded(value) for name, value in arguments.items()}})
+        self.drawn.append(arguments if verb.startswith('draw_') else {})
+        encoded = {name: self._arrays.encoded(value) for name, value in arguments.items()}
+        self.verbs.append({'verb': verb, 'arguments': encoded})
 
     def _annotate(self, affordance: dict[str, object]) -> None:
         """Record *affordance* with its item resolved to WHERE it was drawn, refusing an item never drawn here."""
         item = affordance['item']
-        for index, arguments in enumerate(self._drawn):
+        for index, arguments in enumerate(self.drawn):
             for value in arguments.values():
                 if value is item and item is not None:
                     self.affordances.append({**affordance, 'item': {'verb': index, 'element': None}})
@@ -242,6 +328,14 @@ class SceneFrame(_Recording):
         """Record ``draw_vectors``; nothing is drawn."""
         self._record('draw_vectors', vectors=vectors)
 
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """Record ``draw_mesh_field``; nothing is drawn."""
+        self._record('draw_mesh_field', field=field)
+
+    def draw_image(self, image: Image) -> None:
+        """Record ``draw_image``; nothing is drawn."""
+        self._record('draw_image', image=image)
+
     def draw_colorbar(self, bar: Colorbar) -> None:
         """Record ``draw_colorbar``; nothing is drawn."""
         self._record('draw_colorbar', bar=bar)
@@ -316,6 +410,10 @@ class SceneFrame3D(_Recording):
         """Record ``draw_meshes``; nothing is drawn."""
         self._record('draw_meshes', meshes=meshes)
 
+    def draw_colorbar(self, bar: Colorbar) -> None:
+        """Record ``draw_colorbar``; nothing is drawn."""
+        self._record('draw_colorbar', bar=bar)
+
     def pickable(self, item: object, key: str) -> None:
         """Check by the shared rule and record ``pickable`` as an affordance; nothing is drawn."""
         self._annotate(_affordances.pickable(item, key))
@@ -352,7 +450,49 @@ def scene(canvas: SceneRenderer) -> dict[str, Any]:
         }
         for frame in canvas.frames
     ]
-    return {'schema': SCHEMA, 'frames': frames}
+    axis = canvas.frame_axis
+    for frame in canvas.frames:
+        for arguments in frame.drawn:
+            _check_frames(arguments, axis)
+    return {
+        'schema': SCHEMA,
+        'frame_axis': None if axis is None else canvas.arrays.encoded(axis),
+        'arrays': dict(canvas.arrays.records),
+        'frames': frames,
+    }
+
+
+def decoded(document: dict[str, Any], reference: dict[str, str]) -> np.ndarray:
+    """The array *reference* (``{"array": <sha256>}``) names in *document*'s table, as its display values.
+
+    A quantized ``uint16`` array comes back as floats (``q * scale + offset``, 65535 as NaN); any other as its dtype.
+    """
+    record = document['arrays'][reference['array']]
+    raw = np.frombuffer(base64.b64decode(record['data']), dtype=np.dtype(record['dtype']).newbyteorder('<'))
+    values = raw.reshape(record['shape'])
+    if record['dtype'] != 'uint16':
+        return values
+    return np.where(values == _NONFINITE, np.nan, values * record['scale'] + record['offset'])
+
+
+def _check_frames(value: object, axis: FrameAxis | None) -> None:
+    """Refuse a :class:`PerFrame` anywhere in *value* whose count is not *axis*'s, or that has no axis."""
+    if isinstance(value, PerFrame):
+        if axis is None:
+            msg = 'a PerFrame value runs over the frame axis, and none is declared: set_frame_axis(FrameAxis(...))'
+            raise ValueError(msg)
+        if len(value) != len(axis):
+            msg = f'a PerFrame holds {len(value)} arrays and the frame axis {axis.name!r} has {len(axis)} values'
+            raise ValueError(msg)
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        for field in dataclasses.fields(value):
+            _check_frames(getattr(value, field.name), axis)
+    elif isinstance(value, (list, tuple)):
+        for item in value:  # pyright: ignore[reportUnknownVariableType]
+            _check_frames(item, axis)
+    elif isinstance(value, dict):
+        for item in value.values():  # pyright: ignore[reportUnknownVariableType]
+            _check_frames(item, axis)
 
 
 class SceneRenderer:
@@ -365,9 +505,18 @@ class SceneRenderer:
         document = scene(canvas)      # plain data; json.dumps(document) is the wire form
     """
 
-    def __init__(self) -> None:
-        """Build an empty canvas."""
+    def __init__(self, *, floats: str = 'float32') -> None:
+        """Build an empty canvas; float arrays go as *floats*: ``'float32'`` (display), ``'float64'``, ``'uint16'``."""
+        if floats not in _FLOATS:
+            msg = f'a scene sends floats as one of {", ".join(_FLOATS)}; got {floats!r}'
+            raise ValueError(msg)
         self._frames: list[SceneFrame | SceneFrame3D] = []
+        self.arrays = _Arrays(floats)
+        self.frame_axis: FrameAxis | None = None
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """Record the axis the figure's frames run over; :func:`scene` checks every PerFrame against it."""
+        self.frame_axis = axis
 
     def frame(
         self,
@@ -386,6 +535,7 @@ class SceneRenderer:
         frame = SceneFrame(
             rect=placement.rect,
             projection=placement.projection,
+            arrays=self.arrays,
             sharex=self._index(sharex),
             sharey=self._index(sharey),
         )
@@ -395,7 +545,7 @@ class SceneRenderer:
     def frame_3d(self, *, rect: Rect | None = None) -> SceneFrame3D:
         """Create a recording 3D frame, placed by the shared rule, and return it."""
         placement = _place_3d(rect=rect)
-        frame = SceneFrame3D(rect=placement.rect, projection=placement.projection)
+        frame = SceneFrame3D(rect=placement.rect, projection=placement.projection, arrays=self.arrays)
         self._frames.append(frame)
         return frame
 

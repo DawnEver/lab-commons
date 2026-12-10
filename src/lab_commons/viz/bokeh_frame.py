@@ -35,7 +35,9 @@ from lab_commons.viz import (
     Contours,
     Field,
     Grid,
+    Image,
     Label,
+    MeshField,
     Patch,
     Rect,
     Samples,
@@ -50,6 +52,12 @@ from lab_commons.viz import (
 from lab_commons.viz import _bokeh_glyphs as glyphs
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._bokeh_names import BASELINES, DASHES, given, marked
+
+#: Why a verb newer than this adapter is refused, and the door: bokeh is retiring.
+RETIRING = (
+    'is not drawn by the bokeh adapter, which is retiring: record the figure with lab_commons.viz.scene '
+    '(SceneRenderer) for the scene viewer, or draw it with lab_commons.viz.mpl'
+)
 
 __all__ = ['BokehFrame']
 
@@ -372,6 +380,16 @@ class BokehFrame:
         that reached for a color would be a second source for the figure's sequence.
         """
         glyphs.vectors(self.figure, vectors, self._next_color(vectors.color), y_range_name=self._y_range_name)
+
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """Refused: a verb of scene schema 2, which the scene viewer draws."""
+        msg = f'draw_mesh_field {RETIRING}'
+        raise NotImplementedError(msg)
+
+    def draw_image(self, image: Image) -> None:
+        """Refused: a verb of scene schema 2, which the scene viewer draws."""
+        msg = f'draw_image {RETIRING}'
+        raise NotImplementedError(msg)
 
     def draw_colorbar(self, bar: Colorbar) -> None:
         """Draw *bar* — a continuous bar, or one discrete band per tick when ticks are given.

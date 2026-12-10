@@ -16,7 +16,7 @@ import pytest
 from _viz_figure import draw_everything, draw_panels, draw_space, draw_twin
 
 from lab_commons.viz import Circle, Figure, Frame, Frame3D, NullRenderer, Series
-from lab_commons.viz.scene import SCHEMA, SceneRenderer, scene
+from lab_commons.viz.scene import SCHEMA, SceneRenderer, decoded, scene
 
 
 def test_the_recording_canvas_satisfies_the_one_contract() -> None:
@@ -41,10 +41,13 @@ def test_every_verb_of_a_description_is_recorded_in_call_order() -> None:
 def test_a_primitive_is_its_fields_and_an_array_keeps_its_shape() -> None:
     renderer = SceneRenderer()
     renderer.frame().draw_line(Series(x=np.array([0.0, 1.0, 2.0]), y=np.array([4.0, 5.0, 6.0]), label='trace'))
-    series = scene(renderer)['frames'][0]['verbs'][0]['arguments']['series']
+    document = scene(renderer)
+    series = document['frames'][0]['verbs'][0]['arguments']['series']
     assert series['type'] == 'Series'
     assert series['label'] == 'trace'
-    assert series['x'] == {'dtype': 'float64', 'shape': [3], 'data': [0.0, 1.0, 2.0]}
+    record = document['arrays'][series['x']['array']]
+    assert (record['dtype'], record['shape']) == ('float32', [3])
+    assert decoded(document, series['x']).tolist() == [0.0, 1.0, 2.0]
 
 
 def test_a_verb_called_positionally_and_by_keyword_records_identically() -> None:
@@ -54,11 +57,14 @@ def test_a_verb_called_positionally_and_by_keyword_records_identically() -> None
     assert scene(first) == scene(second)
 
 
-def test_a_non_finite_number_is_null_so_the_document_is_strict_json() -> None:
+def test_a_non_finite_number_stays_in_the_binary_and_the_document_is_strict_json() -> None:
     renderer = SceneRenderer()
-    renderer.frame().draw_line(Series(x=np.array([0.0, 1.0]), y=np.array([np.nan, np.inf])))
+    renderer.frame().draw_line(Series(x=[0.0, math.nan], y=np.array([np.nan, np.inf])))
     document = scene(renderer)
-    assert document['frames'][0]['verbs'][0]['arguments']['series']['y']['data'] == [None, None]
+    series = document['frames'][0]['verbs'][0]['arguments']['series']
+    assert series['x'] == [0.0, None], 'a Python list stays inline, its non-finite number null'
+    assert np.isnan(decoded(document, series['y'])[0])
+    assert np.isinf(decoded(document, series['y'])[1])
     json.dumps(document, allow_nan=False)
 
 

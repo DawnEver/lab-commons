@@ -82,6 +82,7 @@ from numpy.typing import ArrayLike
 from lab_commons.viz import _affordances
 from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
+from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame, at_frame
 from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
@@ -95,17 +96,22 @@ __all__ = [
     'Circle',
     'Colorbar',
     'Contours',
+    'DisplayArray',
     'Field',
     'Figure',
     'Frame',
     'Frame3D',
+    'FrameAxis',
     'Grid',
+    'Image',
     'Label',
     'Mesh',
+    'MeshField',
     'NullFrame',
     'NullFrame3D',
     'NullRenderer',
     'Patch',
+    'PerFrame',
     'Rect',
     'Samples',
     'Scale',
@@ -120,6 +126,10 @@ __all__ = [
 #: The two axes a :class:`Grid` has, BY NAME — so the rank check in :meth:`Grid.cells` compares
 #: against names rather than a literal, and the refusal can say what a 2-D array is a grid OVER.
 _GRID_AXES: Final = ('rows', 'columns')
+#: Where a :class:`MeshField`'s values sit: one per node, or one per triangle.
+MESH_LOCATIONS: Final = ('node', 'face')
+#: The encodings an :class:`Image` may carry.
+IMAGE_FORMATS: Final = ('png', 'jpeg')
 
 
 @dataclass(frozen=True)
@@ -715,6 +725,90 @@ class Vectors:
     alpha: float = 1.0
 
 
+@dataclass(frozen=True)
+class MeshField:
+    """PROPOSED (scene schema 2). A scalar on a TRIANGULATED plane mesh -- the field on the mesh it was computed on.
+
+    WHY THIS IS NOT A :class:`Field`. A field is a point set the adapter triangulates for itself; a mesh field
+    carries ITS OWN triangles, so a value per face (an element result) is drawn as a flat face and a value per node
+    is interpolated across each triangle -- the solver's own discretization, not a re-triangulation of it.
+
+    THE VALUES MAY RUN OVER FRAMES. ``values`` may be a :class:`PerFrame` (one array per frame of the canvas's
+    :class:`FrameAxis`); the geometry is one and refuses it. Like a field, the verb draws the scale's color bar.
+
+    Attributes:
+        x: the node abscissae, ``(n,)``.
+        y: the node ordinates, ``(n,)``.
+        triangles: the connectivity, ``(m, 3)`` node indices.
+        values: ``(n,)`` per node or ``(m,)`` per face, as *at* says -- or a :class:`PerFrame` of such arrays.
+        at: ``'node'`` or ``'face'``, where the values sit (:data:`MESH_LOCATIONS`).
+        scale: what the color means -- colormap, label and range.
+        edgecolor: the triangle outlines' color, or ``None`` for none.
+
+    """
+
+    x: ArrayLike
+    y: ArrayLike
+    triangles: ArrayLike
+    values: ArrayLike | PerFrame
+    at: str = 'node'
+    scale: Scale | None = None
+    edgecolor: str | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a location, a moving geometry or a value count the mesh does not have."""
+        if self.at not in MESH_LOCATIONS:
+            msg = f"a MeshField's values sit at {' or '.join(MESH_LOCATIONS)}; got {self.at!r}"
+            raise ValueError(msg)
+        for name in ('x', 'y', 'triangles'):
+            if isinstance(getattr(self, name), PerFrame):
+                msg = f"a MeshField's geometry is one for every frame; {name} may not be a PerFrame -- only values"
+                raise TypeError(msg)
+        nodes, triangles = np.asarray(self.x).size, np.asarray(self.triangles)
+        if triangles.ndim != len(_GRID_AXES) or triangles.shape[1] != 3:  # noqa: PLR2004 -- a triangle's corners
+            msg = f"a MeshField's triangles are (m, 3) node indices; got {triangles.shape}"
+            raise ValueError(msg)
+        expected = nodes if self.at == 'node' else len(triangles)
+        arrays = self.values.arrays if isinstance(self.values, PerFrame) else [self.values]
+        for index, array in enumerate(arrays):
+            if np.asarray(array).size != expected:
+                found = np.asarray(array).size
+                msg = f'a MeshField at {self.at!r} has {expected} values per frame; frame {index} has {found}'
+                raise ValueError(msg)
+
+    def values_at(self, index: int) -> np.ndarray:
+        """The values of frame *index* (frame 0 is a static drawing's), as floats."""
+        return np.asarray(at_frame(self.values, index), dtype=float)
+
+
+@dataclass(frozen=True)
+class Image:
+    """PROPOSED (scene schema 2). A rendered picture standing in for data -- the over-budget fallback.
+
+    A frame whose data would exceed what a client may load carries the picture instead, placed where the data
+    would be, and *full* names where the full data is (a scene, an object hash, a URL): a client that wants it
+    loads it from there. A drawing adapter draws the picture.
+
+    Attributes:
+        data: the encoded image bytes.
+        format: their encoding, one of :data:`IMAGE_FORMATS`.
+        extent: ``(left, right, bottom, top)`` in data coordinates, or ``None`` to place it by pixel index.
+        full: the reference that loads the full data, or ``None`` when there is none.
+
+    """
+
+    data: bytes
+    format: str = 'png'
+    extent: tuple[float, float, float, float] | None = None
+    full: str | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse an encoding no client is promised to decode."""
+        if self.format not in IMAGE_FORMATS:
+            msg = f'an Image is {" or ".join(IMAGE_FORMATS)}; got {self.format!r}'
+            raise ValueError(msg)
+
+
 @runtime_checkable
 class Frame(Protocol):
     """ONE COORDINATE SYSTEM ON A CANVAS: its projection, its axes, and every draw verb.
@@ -821,6 +915,12 @@ class Frame(Protocol):
     def draw_vectors(self, vectors: Vectors) -> None:
         """Draw *vectors* as arrows — the quiver, one head per sample."""
 
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """PROPOSED. Draw a scalar on its own triangulated mesh and its color bar -- see :class:`MeshField`."""
+
+    def draw_image(self, image: Image) -> None:
+        """PROPOSED. Draw a rendered picture where its data would be -- the over-budget fallback, :class:`Image`."""
+
     def draw_colorbar(self, bar: Colorbar) -> None:
         """Draw *bar* as a color bar for a scale the figure itself set.
 
@@ -902,6 +1002,13 @@ class Figure(Protocol):
 
         ``None`` means nothing was written. The resolution is the style's ``dpi``, for the reason
         the frame verbs give above.
+        """
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """PROPOSED. Declare the axis this canvas's frames run over; :class:`PerFrame` values step along it.
+
+        A static output shows frame 0; an animated one (a GIF or MP4 of the mpl adapter, the scene viewer's
+        playback) steps through every value. Declared once: a second call replaces the first.
         """
 
     def frame_3d(self, *, rect: Rect | None = None) -> Frame3D:
@@ -1018,6 +1125,12 @@ class NullFrame:
     def draw_vectors(self, vectors: Vectors) -> None:
         """Accepted and ignored."""
 
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """Accepted and ignored."""
+
+    def draw_image(self, image: Image) -> None:
+        """Accepted and ignored."""
+
     def draw_colorbar(self, bar: Colorbar) -> None:
         """Accepted and ignored — the range a drawing adapter must be able to read is not read here.
 
@@ -1071,6 +1184,11 @@ class NullRenderer:
     def __init__(self) -> None:
         """Build an empty canvas — the frames a producer creates are the only thing it holds."""
         self._frames: list[NullFrame | NullFrame3D] = []
+        self.frame_axis: FrameAxis | None = None
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """Kept, and nothing drawn: the axis is the description."""
+        self.frame_axis = axis
 
     def frame(
         self,

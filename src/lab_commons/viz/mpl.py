@@ -28,12 +28,13 @@ from typing import Final
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+from matplotlib import animation
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from lab_commons.viz import Frame, Style
+from lab_commons.viz import Frame, FrameAxis, Style
 from lab_commons.viz._placement import Rect, _place, _place_3d
-from lab_commons.viz.mpl_frame import MplFrame
+from lab_commons.viz.mpl_frame import Animations, MplFrame
 from lab_commons.viz.mpl_frame_3d import MplFrame3D
 from lab_commons.viz.style import plot_style
 
@@ -56,6 +57,8 @@ _NONINTERACTIVE_BACKENDS: Final = frozenset({'agg', 'pdf', 'ps', 'svg', 'cairo',
 #: ``cartesian`` IS ``None`` because matplotlib's default axes ARE the rectilinear system and its
 #: projection registry has no entry for them: handing a name to ``add_axes`` that the registry
 #: cannot resolve is an error, so the absence of a name is the spelling.
+#: The file suffixes an animation is written as, and the matplotlib writer each needs.
+_MOVIES: Final[dict[str, str]] = {'.gif': 'pillow', '.mp4': 'ffmpeg'}
 _MPL_PROJECTIONS: Final[dict[str, str | None]] = {'cartesian': None, 'polar': 'polar'}
 
 
@@ -243,7 +246,7 @@ class MplRenderer:
 
     """
 
-    def __init__(self, style: Style | None = None) -> None:
+    def __init__(self, style: Style | None = None, *, fps: float = 10.0) -> None:
         """Build one empty canvas: apply the style, then create the matplotlib figure it draws on.
 
         THE STYLE IS APPLIED HERE because matplotlib resolves type from the process-global
@@ -270,6 +273,17 @@ class MplRenderer:
         self.figure.set_layout_engine('none')
         self._drawn: Iterator[int] = count()
         self._frames: list[MplFrame | MplFrame3D] = []
+        self._animations: Animations = []
+        self.fps = fps
+        self.frame_axis: FrameAxis | None = None
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """Declare the axis the frames run over -- see :meth:`lab_commons.viz.Figure.set_frame_axis`.
+
+        A ``.gif`` or ``.mp4`` :meth:`save` then steps every per-frame artist through it at ``fps``, the axis
+        value shown as ``name = value`` at the canvas's top left; any other format draws frame 0.
+        """
+        self.frame_axis = axis
 
     def frame(
         self,
@@ -310,6 +324,7 @@ class MplRenderer:
             projection=placement.projection,
             style=self.style,
             drawn=self._drawn,
+            animations=self._animations,
         )
         self._frames.append(frame)
         return frame
@@ -343,6 +358,7 @@ class MplRenderer:
             projection=placement.projection,
             style=self.style,
             drawn=self._drawn,
+            animations=self._animations,
         )
         self._frames.append(frame)
         return frame
@@ -359,7 +375,37 @@ class MplRenderer:
         call is ``interactive=False`` by construction, so a batch that saves cannot pop a window on
         an unattended box, and the resolution is the style's (see the protocol).
         """
+        if Path(path).suffix.lower() in _MOVIES:
+            return self._animate(Path(path))
         return show_or_save(self.figure, path, dpi=self.style.dpi)
+
+    def _animate(self, path: Path) -> Path:
+        """Write the canvas as a movie over its frame axis, one image per axis value."""
+        axis = self.frame_axis
+        if axis is None:
+            msg = f'a {path.suffix} animates over the frame axis, and none is declared: set_frame_axis(FrameAxis(...))'
+            raise ValueError(msg)
+        wrong = sorted({frames for frames, _ in self._animations if frames != len(axis)})
+        if wrong:
+            msg = f'the frame axis {axis.name!r} has {len(axis)} values and PerFrame values hold {wrong}'
+            raise ValueError(msg)
+        writer = _MOVIES[path.suffix.lower()]
+        if not animation.writers.is_available(writer):
+            msg = f'writing {path.suffix} needs the {writer!r} movie writer, absent on this box; write a .gif instead'
+            raise RuntimeError(msg)
+        values = [float(value) for value in axis.values]  # pyright: ignore[reportGeneralTypeIssues]
+        caption = self.figure.text(0.01, 0.99, '', ha='left', va='top')
+
+        def show(index: int) -> None:
+            for _, update in self._animations:
+                update(index)
+            caption.set_text(f'{axis.name} = {values[index]:.4g}')
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        movie = animation.FuncAnimation(self.figure, show, frames=len(values))  # pyright: ignore[reportArgumentType]
+        movie.save(path, writer=writer, fps=self.fps, dpi=self.style.dpi)
+        plt.close(self.figure)
+        return path
 
     def show(self, *, interactive: bool = True) -> None:
         """Display the figure, degrading to nothing when this box cannot open a window."""

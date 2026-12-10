@@ -62,10 +62,10 @@ from bokeh.models.plots import Plot
 from bokeh.plotting import figure
 from bokeh.resources import INLINE
 
-from lab_commons.viz import Frame, Frame3D, Style
+from lab_commons.viz import Frame, Frame3D, FrameAxis, Style
 from lab_commons.viz._bokeh_names import PALETTES, given
 from lab_commons.viz._placement import Rect, _covers, _place, _Placement
-from lab_commons.viz.bokeh_frame import BokehFrame
+from lab_commons.viz.bokeh_frame import RETIRING, BokehFrame
 
 __all__ = ['PALETTES', 'BokehRenderer']
 
@@ -164,6 +164,11 @@ class BokehRenderer:
         )
         self._frames.append(frame)
         return frame
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """Refused: a verb of scene schema 2, which the scene viewer plays."""
+        msg = f'set_frame_axis {RETIRING}'
+        raise NotImplementedError(msg)
 
     def frame_3d(self, *, rect: Rect | None = None) -> Frame3D:
         """REFUSED: this library has no 3D axes — the refusal the module docstring names.

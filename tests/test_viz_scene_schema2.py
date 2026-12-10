@@ -1,0 +1,187 @@
+"""Scene schema 2 (PROPOSED): typed content-addressed arrays, levels, a frame axis, mesh fields, surface fields, images.
+
+Measured through the recording adapter: each array is recorded once under its hash in its display dtype and decodes
+back to its values (quantized ones to within a step); a PerFrame is checked against the declared frame axis; the new
+verbs record their primitives. Through the null renderer and the bokeh adapter: the null one accepts every new verb,
+bokeh refuses each by name with the scene viewer as the door. The mpl drawing of the same verbs is
+``test_viz_mpl_schema2``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from lab_commons.viz import (
+    Colorbar,
+    DisplayArray,
+    Figure,
+    Frame,
+    Frame3D,
+    FrameAxis,
+    Image,
+    Mesh,
+    MeshField,
+    NullRenderer,
+    PerFrame,
+    Scale,
+    Series,
+)
+from lab_commons.viz.scene import SCHEMA, SceneRenderer, decoded, scene
+
+_X, _Y = np.array([0.0, 1.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0, 1.0])
+_TRIANGLES = np.array([[0, 1, 2], [1, 3, 2]])
+_PNG = (
+    b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00'
+    b'\x00\x00\rIDATx\x9cc\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82'
+)
+
+
+def _field(values: object, at: str = 'node') -> MeshField:
+    return MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=values, at=at, scale=Scale(cmap='viridis', label='B'))
+
+
+def test_the_schema_is_two_and_the_document_is_strict_json() -> None:
+    renderer = SceneRenderer()
+    renderer.frame().draw_mesh_field(_field(np.arange(4.0)))
+    document = scene(renderer)
+    assert document['schema'] == SCHEMA == 2
+    assert document['frame_axis'] is None
+    assert json.loads(json.dumps(document, allow_nan=False)) == document
+
+
+def test_arrays_are_typed_for_display_and_decode_back() -> None:
+    renderer = SceneRenderer()
+    renderer.frame().draw_mesh_field(_field(np.array([0.1, 0.2, 0.3, 0.4])))
+    document = scene(renderer)
+    field = document['frames'][0]['verbs'][0]['arguments']['field']
+    assert document['arrays'][field['values']['array']]['dtype'] == 'float32'
+    assert document['arrays'][field['triangles']['array']]['dtype'] == 'uint32'
+    np.testing.assert_allclose(decoded(document, field['values']), [0.1, 0.2, 0.3, 0.4], rtol=1e-7)
+    assert decoded(document, field['triangles']).tolist() == _TRIANGLES.tolist()
+
+
+def test_floats_may_go_exact_and_a_negative_integer_is_signed() -> None:
+    renderer = SceneRenderer(floats='float64')
+    renderer.frame().draw_line(Series(x=np.array([0.1, 0.2]), y=np.array([-3, 4])))
+    document = scene(renderer)
+    series = document['frames'][0]['verbs'][0]['arguments']['series']
+    assert decoded(document, series['x']).tolist() == [0.1, 0.2]
+    assert document['arrays'][series['y']['array']]['dtype'] == 'int32'
+    with pytest.raises(ValueError, match='float32, float64, uint16'):
+        SceneRenderer(floats='uint32')
+
+
+def test_a_quantized_array_keeps_its_range_and_marks_a_non_finite_value() -> None:
+    values = np.array([1.0, 1.5, np.nan, 3.0])
+    renderer = SceneRenderer()
+    renderer.frame().draw_mesh_field(_field(DisplayArray(values, dtype='uint16')))
+    document = scene(renderer)
+    reference = document['frames'][0]['verbs'][0]['arguments']['field']['values']
+    record = document['arrays'][reference['array']]
+    assert (record['dtype'], record['offset']) == ('uint16', 1.0)
+    back = decoded(document, reference)
+    assert np.isnan(back[2])
+    np.testing.assert_allclose(back[[0, 1, 3]], values[[0, 1, 3]], atol=record['scale'])
+
+
+def test_an_array_is_recorded_once_and_names_its_coarser_levels() -> None:
+    coarse = np.array([0.0, 2.0])
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    frame.draw_line(Series(x=_X, y=DisplayArray(_Y, levels=[coarse])))
+    frame.draw_markers(Series(x=_X, y=_Y))
+    document = scene(renderer)
+    first, second = (verb['arguments']['series'] for verb in document['frames'][0]['verbs'])
+    assert first['x'] == second['x'], 'the same array is one record'
+    (level,) = document['arrays'][first['y']['array']]['levels']
+    assert decoded(document, {'array': level}).tolist() == coarse.tolist()
+
+
+def test_a_per_frame_value_runs_over_the_declared_axis() -> None:
+    renderer = SceneRenderer()
+    renderer.set_frame_axis(FrameAxis(name='t', quantity='time', values=np.array([0.0, 0.5, 1.0])))
+    renderer.frame().draw_mesh_field(_field(PerFrame([np.arange(4.0) * k for k in range(3)])))
+    document = scene(renderer)
+    axis = document['frame_axis']
+    assert (axis['type'], axis['name'], axis['quantity']) == ('FrameAxis', 't', 'time')
+    assert decoded(document, axis['values']).tolist() == [0.0, 0.5, 1.0]
+    values = document['frames'][0]['verbs'][0]['arguments']['field']['values']
+    assert values['type'] == 'PerFrame'
+    assert decoded(document, values['arrays'][2]).tolist() == [0.0, 2.0, 4.0, 6.0]
+
+
+def test_a_per_frame_value_without_an_axis_or_of_another_count_is_refused() -> None:
+    renderer = SceneRenderer()
+    renderer.frame().draw_line(Series(x=_X, y=PerFrame([_Y, _Y])))
+    with pytest.raises(ValueError, match=r'none is declared: set_frame_axis'):
+        scene(renderer)
+    renderer.set_frame_axis(FrameAxis(name='t', quantity='time', values=[0.0, 1.0, 2.0]))
+    with pytest.raises(ValueError, match=r'holds 2 arrays and the frame axis .t. has 3 values'):
+        scene(renderer)
+
+
+def test_the_primitives_refuse_what_they_cannot_mean() -> None:
+    with pytest.raises(ValueError, match='node or face'):
+        _field(np.arange(4.0), at='edge')
+    with pytest.raises(ValueError, match="at 'face' has 2 values per frame; frame 0 has 4"):
+        _field(np.arange(4.0), at='face')
+    with pytest.raises(TypeError, match='geometry is one for every frame'):
+        MeshField(x=PerFrame([_X]), y=_Y, triangles=_TRIANGLES, values=np.arange(4.0))
+    with pytest.raises(ValueError, match='1-D and non-empty'):
+        FrameAxis(name='t', quantity='time', values=[])
+    with pytest.raises(ValueError, match='no display dtype'):
+        DisplayArray(_X, dtype='float16')
+    with pytest.raises(ValueError, match='png or jpeg'):
+        Image(data=_PNG, format='gif')
+    with pytest.raises(ValueError, match='values or color'):
+        Mesh(vertices=np.zeros((3, 3)), faces=[[0, 1, 2]], color='red', values=[1.0])
+
+
+def test_a_per_frame_value_handed_to_a_static_verb_names_the_verbs_that_animate() -> None:
+    with pytest.raises(TypeError, match='animates only in draw_line'):
+        np.asarray(PerFrame([_X]))
+
+
+def test_an_image_and_a_surface_field_record_with_their_bar() -> None:
+    renderer = SceneRenderer()
+    renderer.frame().draw_image(Image(data=_PNG, extent=(0.0, 1.0, 0.0, 1.0), full='scene:abc'))
+    space = renderer.frame_3d()
+    bar = Colorbar(scale=Scale(cmap='plasma', label='T', vmin=0.0, vmax=1.0))
+    mesh = Mesh(vertices=np.eye(3), faces=[[0, 1, 2]], values=[0.0, 0.5, 1.0], scale=bar.scale)
+    space.draw_meshes([mesh])
+    space.draw_colorbar(bar)
+    document = scene(renderer)
+    image = document['frames'][0]['verbs'][0]['arguments']['image']
+    assert (image['format'], image['full'], image['extent']) == ('png', 'scene:abc', [0.0, 1.0, 0.0, 1.0])
+    assert decoded(document, image['data']).tobytes() == _PNG
+    assert [verb['verb'] for verb in document['frames'][1]['verbs']] == ['draw_meshes', 'draw_colorbar']
+    assert mesh.face_values().tolist() == [0.5]
+
+
+def test_the_null_renderer_accepts_every_new_verb() -> None:
+    renderer = NullRenderer()
+    assert isinstance(renderer, Figure)
+    renderer.set_frame_axis(FrameAxis(name='t', quantity='time', values=[0.0]))
+    frame, space = renderer.frame(), renderer.frame_3d()
+    assert isinstance(frame, Frame)
+    assert isinstance(space, Frame3D)
+    frame.draw_mesh_field(_field(np.arange(4.0)))
+    frame.draw_image(Image(data=_PNG))
+    space.draw_colorbar(Colorbar(scale=Scale(vmin=0.0, vmax=1.0)))
+    assert renderer.frame_axis is not None
+
+
+def test_bokeh_refuses_the_new_verbs_naming_the_scene_viewer() -> None:
+    pytest.importorskip('bokeh')
+    from lab_commons.viz.bokeh import BokehRenderer  # noqa: PLC0415 -- the optional adapter
+
+    renderer = BokehRenderer()
+    with pytest.raises(NotImplementedError, match=r'retiring: record the figure with lab_commons\.viz\.scene'):
+        renderer.set_frame_axis(FrameAxis(name='t', quantity='time', values=[0.0]))
+    with pytest.raises(NotImplementedError, match='draw_mesh_field is not drawn by the bokeh adapter'):
+        renderer.frame().draw_mesh_field(_field(np.arange(4.0)))
+    with pytest.raises(NotImplementedError, match='draw_image is not drawn by the bokeh adapter'):
+        renderer.frame().draw_image(Image(data=_PNG))
