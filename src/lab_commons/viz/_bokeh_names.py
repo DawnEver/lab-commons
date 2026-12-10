@@ -39,7 +39,6 @@ PALETTES: Final[dict[str, str]] = {
     'Reds': 'Reds256',
     'cividis': 'Cividis256',
     'gray': 'Greys256',
-    'grey': 'Greys256',
     'inferno': 'Inferno256',
     'magma': 'Magma256',
     'plasma': 'Plasma256',

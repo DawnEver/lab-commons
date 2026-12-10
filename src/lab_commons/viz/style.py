@@ -1,0 +1,124 @@
+"""The plotting VALUES, read from data: colormaps, categorical palettes and the plot style per theme.
+
+DATA IS SEPARATE FROM CODE. The values live in ``lab_commons/viz/data`` -- ``colormaps.toml`` (256-step lookup
+tables), ``palettes.toml`` (categorical sequences) and ``plot_style.toml`` (background, grid, axis, ticks, type
+sizes and line widths, per theme) -- and ship in the wheel. This module is their ONE reader: every renderer, the
+vocabulary's :class:`~lab_commons.viz.Scale` check and :class:`~lab_commons.viz.Style`'s default palette draw from
+it, so a color changes in one file and every picture follows.
+
+WHAT A SCALE NAMES. A :class:`~lab_commons.viz.Scale`'s ``cmap`` is a colormap or a palette name: a colormap is
+read as its 256 steps, a palette as a listed colormap of its own colors (as matplotlib reads ``tab10``). A name in
+neither table is refused with every name there is.
+
+It imports no plotting library and nothing of :mod:`lab_commons.viz`, which imports it.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, fields
+from functools import cache
+from importlib.resources import files
+from typing import Any
+
+__all__ = [
+    'PlotStyle',
+    'colormap',
+    'colormap_names',
+    'palette',
+    'palette_names',
+    'plot_style',
+    'scale_colors',
+    'themes',
+]
+
+
+@cache
+def _table(name: str) -> dict[str, Any]:
+    """The parsed ``data/<name>.toml``, read once per process."""
+    return tomllib.loads(files('lab_commons.viz').joinpath('data', f'{name}.toml').read_text(encoding='utf-8'))
+
+
+def themes() -> tuple[str, ...]:
+    """Every theme ``plot_style.toml`` states a style for, in file order."""
+    return tuple(_table('plot_style'))
+
+
+def colormap_names() -> tuple[str, ...]:
+    """Every colormap ``colormaps.toml`` carries, in file order."""
+    return tuple(_table('colormaps'))
+
+
+def palette_names() -> tuple[str, ...]:
+    """Every palette ``palettes.toml`` carries, in file order."""
+    return tuple(_table('palettes'))
+
+
+def _unknown(kind: str, name: str, names: tuple[str, ...]) -> str:
+    return f'no {kind} named {name!r}; the tables carry: {", ".join(names)}'
+
+
+def colormap(name: str) -> tuple[str, ...]:
+    """The 256 ``#RRGGBB`` steps of colormap *name*, bottom of the scale first."""
+    table = _table('colormaps')
+    if name not in table:
+        raise ValueError(_unknown('colormap', name, colormap_names()))
+    return tuple(table[name]['colors'])
+
+
+def palette(name: str, theme: str = 'light') -> tuple[str, ...]:
+    """The color sequence of palette *name* for *theme*: its ``dark`` row on a dark theme where it has one."""
+    table = _table('palettes')
+    if name not in table:
+        raise ValueError(_unknown('palette', name, palette_names()))
+    if theme not in themes():
+        raise ValueError(_unknown('theme', theme, themes()))
+    row = table[name]
+    return tuple(row['dark'] if theme == 'dark' and 'dark' in row else row['colors'])
+
+
+def scale_colors(name: str) -> tuple[str, ...]:
+    """The colors a scale named *name* maps values onto: a colormap's 256 steps, else a palette's own colors."""
+    if name in _table('colormaps'):
+        return colormap(name)
+    if name in _table('palettes'):
+        return palette(name)
+    msg = (
+        f'no colormap or palette named {name!r}; colormaps: {", ".join(colormap_names())}; '
+        f'palettes: {", ".join(palette_names())}'
+    )
+    raise ValueError(msg)
+
+
+@dataclass(frozen=True)
+class PlotStyle:
+    """One theme's row of ``plot_style.toml``: colors ``#RRGGBB``, sizes in points stated at ``font_size``."""
+
+    figure_background: str
+    axes_background: str
+    text: str
+    axis: str
+    grid: str
+    tick: str
+    font_size: float
+    label_size: float
+    title_size: float
+    tick_size: float
+    axis_width: float
+    grid_width: float
+    tick_width: float
+    line_width: float
+    marker_size: float
+
+
+def plot_style(theme: str = 'light') -> PlotStyle:
+    """The plot style of *theme*; a row with a missing or an unknown key is refused by the dataclass."""
+    table = _table('plot_style')
+    if theme not in table:
+        raise ValueError(_unknown('theme', theme, themes()))
+    row = table[theme]
+    unknown = sorted(set(row) - {field.name for field in fields(PlotStyle)})
+    if unknown:
+        msg = f'plot_style.toml [{theme}] carries keys PlotStyle does not: {unknown}'
+        raise ValueError(msg)
+    return PlotStyle(**row)

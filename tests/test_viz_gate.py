@@ -410,7 +410,8 @@ class TestTheVizOptIn:
         canvas half, again when the placement rules left the vocabulary module, and again when the
         3D protocol and the one shape only it draws left for ``_three_d.py``, and again when the
         recording adapter (``scene.py``) joined the two that draw, and again when the affordance rule every
-        adapter shares (``_affordances.py``) joined the vocabulary.
+        adapter shares (``_affordances.py``) joined the vocabulary, and again when the plotting values' reader
+        (``style.py``) and the color measures (``legibility.py``) joined it.
         """
         sources = sorted(VIZ_ROOT.glob('*.py'))
         assert {source.name for source in sources} == {
@@ -426,4 +427,6 @@ class TestTheVizOptIn:
             'mpl_frame.py',
             'mpl_frame_3d.py',
             'scene.py',
+            'style.py',
+            'legibility.py',
         }

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
@@ -68,6 +67,11 @@ def _compound_path(rings: Sequence[np.ndarray]) -> Path:
         codes[0], codes[-1] = Path.MOVETO, Path.CLOSEPOLY
         paths.append(Path(vertices, codes))
     return Path.make_compound_path(*paths)
+
+
+def _colormap(scale: Scale) -> ListedColormap:
+    """*scale*'s colors as a matplotlib colormap -- read from the vocabulary's tables, never from matplotlib's own."""
+    return ListedColormap(scale.colors(), name=scale.cmap)
 
 
 def _next_color(drawn: Iterator[int], style: Style, explicit: str | None) -> str:
@@ -249,7 +253,7 @@ class MplFrame:
                 raise ValueError(msg)
             collection = PatchCollection(
                 polygons,
-                cmap=scale.cmap,
+                cmap=_colormap(scale),
                 norm=Normalize(vmin=scale.vmin, vmax=scale.vmax),
                 alpha=parts[0].alpha,
             )
@@ -339,7 +343,7 @@ class MplFrame:
             np.asarray(field.x, dtype=float),
             np.asarray(field.y, dtype=float),
             np.asarray(field.values, dtype=float),
-            cmap=scale.cmap,
+            cmap=_colormap(scale),
             vmin=scale.vmin,
             vmax=scale.vmax,
         )
@@ -362,7 +366,7 @@ class MplFrame:
             grid.cells(),
             origin='lower',
             extent=grid.span(),
-            cmap=scale.cmap,
+            cmap=_colormap(scale),
             vmin=scale.vmin,
             vmax=scale.vmax,
             aspect=self.axes.get_aspect(),
@@ -381,7 +385,7 @@ class MplFrame:
             np.asarray(samples.x, dtype=float),
             np.asarray(samples.y, dtype=float),
             c=np.asarray(samples.values, dtype=float),
-            cmap=scale.cmap,
+            cmap=_colormap(scale),
             vmin=scale.vmin,
             vmax=scale.vmax,
             marker=samples.marker if samples.marker is not None else 'o',
@@ -449,12 +453,12 @@ class MplFrame:
             )
             raise ValueError(msg)
         if bar.ticks is None:
-            mappable = ScalarMappable(cmap=scale.cmap, norm=Normalize(vmin=scale.vmin, vmax=scale.vmax))
+            mappable = ScalarMappable(cmap=_colormap(scale), norm=Normalize(vmin=scale.vmin, vmax=scale.vmax))
             mappable.set_array([])
             self.axes.figure.colorbar(mappable, ax=self.axes, label=scale.label)
             return
         edges, centers = bar.bands()
-        cmap = ListedColormap(plt.get_cmap(scale.cmap)(np.linspace(0.0, 1.0, len(centers) + 2)[1:-1]))
+        cmap = ListedColormap(_colormap(scale)(np.linspace(0.0, 1.0, len(centers) + 2)[1:-1]))
         mappable = ScalarMappable(cmap=cmap, norm=BoundaryNorm(np.asarray(edges, dtype=float), cmap.N))
         mappable.set_array([])
         drawn = self.axes.figure.colorbar(mappable, ax=self.axes, ticks=centers, label=scale.label)

@@ -320,11 +320,11 @@ def test_a_marker_this_adapter_cannot_draw_is_refused_by_name() -> None:
 def test_a_colormap_this_adapter_cannot_draw_is_refused_by_name() -> None:
     """No silent fallback to a default: a substitution would draw a different color scale.
 
-    Measured on the POINT CLOUD, which is the verb here that maps values through a palette -- the
-    field map this used to be measured on is refused before it ever reaches the mapper.
+    Measured on the POINT CLOUD, which is the verb here that maps values through a palette, with a
+    colormap the vocabulary's tables carry and bokeh's palette registry does not.
     """
     frame = BokehRenderer().frame()
-    cloud = Samples(x=[0.0], y=[0.0], values=[1.0], scale=Scale(cmap='definitely-not-a-colormap'))
+    cloud = Samples(x=[0.0], y=[0.0], values=[1.0], scale=Scale(cmap='berlin'))
     with pytest.raises(ValueError, match='no bokeh palette named'):
         frame.draw_samples(cloud)
 

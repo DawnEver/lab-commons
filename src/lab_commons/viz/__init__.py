@@ -80,6 +80,7 @@ from numpy.typing import ArrayLike
 # is re-exported here: it is what a producer and both adapters READ, while the primitives above it
 # are what a picture IS. See `lab_commons.viz._placement` for why the seam is there.
 from lab_commons.viz import _affordances
+from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
 
@@ -120,22 +121,6 @@ __all__ = [
 #: against names rather than a literal, and the refusal can say what a 2-D array is a grid OVER.
 _GRID_AXES: Final = ('rows', 'columns')
 
-#: The ten-color categorical cycle both adapters start from, so a figure does not change color
-#: when its backend changes. The values are the ones matplotlib's ``tab10`` and bokeh's
-#: ``Category10`` already agree on, which is the whole reason to freeze them here.
-_PALETTE: tuple[str, ...] = (
-    '#1f77b4',
-    '#ff7f0e',
-    '#2ca02c',
-    '#d62728',
-    '#9467bd',
-    '#8c564b',
-    '#e377c2',
-    '#7f7f7f',
-    '#bcbd22',
-    '#17becf',
-)
-
 
 @dataclass(frozen=True)
 class Style:
@@ -157,7 +142,10 @@ class Style:
         dpi: dots per inch for raster output.
         font_family: families in preference order — the first one the box actually has is used.
         font_size: the base type size every other size is derived from.
-        palette: the categorical color cycle, index-stable so a series keeps its color.
+        palette: the categorical color cycle, index-stable so a series keeps its color -- by default
+            ``tab10`` of ``data/palettes.toml``, the cycle matplotlib and bokeh already agree on.
+        theme: the row of ``data/plot_style.toml`` the figure's background, axes, grid, ticks and
+            line widths are drawn from (``'light'`` or ``'dark'``).
 
     """
 
@@ -165,7 +153,14 @@ class Style:
     dpi: int = 100
     font_family: tuple[str, ...] = ('Times New Roman', 'STFangsong')
     font_size: float = 10.0
-    palette: tuple[str, ...] = _PALETTE
+    palette: tuple[str, ...] = _style.palette('tab10')
+    theme: str = 'light'
+
+    def __post_init__(self) -> None:
+        """Refuse a theme ``plot_style.toml`` states no style for, naming the ones it does."""
+        if self.theme not in _style.themes():
+            msg = f'no plot style for theme {self.theme!r}; plot_style.toml states: {", ".join(_style.themes())}'
+            raise ValueError(msg)
 
     def color(self, index: int) -> str:
         """The palette color for series *index*, wrapping — deterministic, never a shared cursor."""
@@ -183,7 +178,9 @@ class Scale:
     default for a single run and the wrong choice for a sweep.
 
     Attributes:
-        cmap: a colormap name the adapter's library knows.
+        cmap: a colormap or palette name of ``data/colormaps.toml`` / ``data/palettes.toml``
+            (:mod:`lab_commons.viz.style`); any other name is refused at construction, listing the names
+            there are, so no adapter is left to substitute a scale of its own.
         label: the color bar's text — the quantity's name, and its unit when it has one.
         vmin: the value at the bottom of the scale, or ``None`` to derive it.
         vmax: the value at the top of the scale, or ``None`` to derive it.
@@ -194,6 +191,14 @@ class Scale:
     label: str | None = None
     vmin: float | None = None
     vmax: float | None = None
+
+    def __post_init__(self) -> None:
+        """Resolve ``cmap`` through the tables now, so an unknown name is refused where it was written."""
+        _style.scale_colors(self.cmap)
+
+    def colors(self) -> tuple[str, ...]:
+        """The ``#RRGGBB`` colors this scale maps values onto, bottom of the scale first."""
+        return _style.scale_colors(self.cmap)
 
 
 @dataclass(frozen=True)

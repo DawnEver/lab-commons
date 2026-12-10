@@ -35,6 +35,7 @@ from lab_commons.viz import Frame, Style
 from lab_commons.viz._placement import Rect, _place, _place_3d
 from lab_commons.viz.mpl_frame import MplFrame
 from lab_commons.viz.mpl_frame_3d import MplFrame3D
+from lab_commons.viz.style import plot_style
 
 __all__ = [
     'MplRenderer',
@@ -95,6 +96,11 @@ def apply_style(style: Style | None = None) -> None:
     ``Style(font_size=18)`` rather than a free-form dictionary, and a key that is not a real
     ``rcParam`` is a dataclass field that does not exist rather than a ``KeyError`` at plot time.
 
+    THE COLORS AND SIZES ARE THE TABLE'S. Background, axis, grid, ticks, text, line width and the
+    label, title and tick sizes come from ``plot_style.toml``'s row for ``style.theme``
+    (:func:`lab_commons.viz.style.plot_style`); the type sizes there are stated at the table's
+    ``font_size`` and scale with ``style.font_size``, so a projector figure stays in proportion.
+
     ``rcParams`` IS PROCESS-GLOBAL AND THIS DOES NOT PRETEND OTHERWISE. matplotlib resolves a text
     element's family and size from the global table when the figure is DRAWN, so there is no
     per-figure typography to set and the last style applied wins for everything drawn afterwards.
@@ -102,6 +108,8 @@ def apply_style(style: Style | None = None) -> None:
     function, rather than to subtract from the library.
     """
     chosen = Style() if style is None else style
+    look = plot_style(chosen.theme)
+    sized = chosen.font_size / look.font_size
     mpl.rcParams.update(
         {
             'axes.unicode_minus': True,
@@ -110,9 +118,33 @@ def apply_style(style: Style | None = None) -> None:
             'figure.dpi': chosen.dpi,
             'font.family': list(chosen.font_family),
             'font.size': chosen.font_size,
-            'axes.titlesize': chosen.font_size,
-            'figure.titlesize': chosen.font_size,
+            'axes.titlesize': look.title_size * sized,
+            'axes.labelsize': look.label_size * sized,
+            'xtick.labelsize': look.tick_size * sized,
+            'ytick.labelsize': look.tick_size * sized,
+            'figure.titlesize': look.title_size * sized,
             'legend.fontsize': chosen.font_size,
+            'figure.facecolor': look.figure_background,
+            'savefig.facecolor': look.figure_background,
+            'axes.facecolor': look.axes_background,
+            'axes.edgecolor': look.axis,
+            'axes.linewidth': look.axis_width,
+            'axes.labelcolor': look.text,
+            'axes.titlecolor': look.text,
+            'text.color': look.text,
+            'grid.color': look.grid,
+            'grid.linewidth': look.grid_width,
+            'xtick.color': look.tick,
+            'ytick.color': look.tick,
+            'xtick.labelcolor': look.text,
+            'ytick.labelcolor': look.text,
+            'xtick.major.width': look.tick_width,
+            'ytick.major.width': look.tick_width,
+            'lines.linewidth': look.line_width,
+            'lines.markersize': look.marker_size,
+            'legend.facecolor': look.axes_background,
+            'legend.edgecolor': look.grid,
+            'legend.labelcolor': look.text,
         }
     )
 

@@ -43,5 +43,7 @@ max_age = "3 d"
 'src/lab_commons/*' = ['.py']
 'src/lab_commons/html_assets' = ['.css', '.js']
 'src/lab_commons/tools' = ['.py', '.toml']
+# The plotting values (colormaps, palettes, plot style) are data beside the code that reads them.
+'src/lab_commons/viz/data' = ['.toml']
 'tests' = ['.py']
 'tests/_hpc_fixtures' = ['.txt', '.json']
