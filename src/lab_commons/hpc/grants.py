@@ -51,7 +51,7 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     billed = false                       # true: every job here spends money
     qos = "free"                         # optional: the QOS this account asks where [qos] maps no partition
     budget = { core_time = "1000 h", since = 2026-01-01, until = 2028-01-01 }   # TOTAL core time, until exclusive
-    cores = 90                           # optional: the most cores this account's CI parts hold at once
+    cores = 90                           # optional fallback: the CI ceiling while no GrpTRES cpu is measured
     request_cores = 16                   # optional: the most cores its test REQUESTS hold at once
 
     [[hpc.grant]]
@@ -62,8 +62,8 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     owner = "A. Person"                  # optional: who holds the account
     priority = 0                         # optional; breaks a tie between equally fast grants
     concurrent_cores = 16                # optional override: the most cores its pending + running jobs hold at
-                                         # once; else its slurm account's cores, else 16 on a "verification"
-                                         # grant, none (quota only) on any other
+                                         # once; else its account's MEASURED GrpTRES cpu, else its declared
+                                         # cores, else 16 on a "verification" grant, none (quota only) else
     request_cores = 8                    # optional override of the request cap: else its slurm account's, else
                                          # [hpc] request_cores, else 16
 
@@ -106,9 +106,11 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from lab_commons.config import config_path, section
+from lab_commons.hpc.accountcores import measured_ceiling, recorded
 from lab_commons.hpc.config import Cluster, Cost
 from lab_commons.hpc.retired import RETIRED
 from lab_commons.quantity import Renamed, parse, refuse_renamed
@@ -293,13 +295,18 @@ class Grant:
     exclude_nodes: tuple[str, ...] = ()
     #: The most cores this account's pending and running jobs may hold at once; admission and every throttle
     #: are held to it (:func:`lab_commons.hpc.plan.headroom`), the cluster's own quota still binding below it.
-    #: A declared ``verification`` grant carries :data:`DEFAULT_VERIFICATION_CONCURRENT_CORES` unless it says
-    #: otherwise; a Slurm account's declared ``cores`` (D182/D183, 2026-12-10: a limit of the ACCOUNT, derived
-    #: for each grant on it) binds every grant on it; ``None`` -- any other role undeclared, or a grant built in
-    #: code -- is no ceiling beyond the quota.
+    #: Its precedence (:func:`lab_commons.hpc.accountcores.measured_ceiling`): the grant's own ``concurrent_cores``,
+    #: else its Slurm account's MEASURED ``GrpTRES`` cpu (user ruling 2026-12-10), else the account's declared
+    #: ``cores``, else :data:`DEFAULT_VERIFICATION_CONCURRENT_CORES` on a ``verification`` grant; ``None`` -- any
+    #: other role unmeasured and undeclared, or a grant built in code -- is no ceiling beyond the quota.
     concurrent_cores: int | None = None
-    #: Where :attr:`concurrent_cores` came from, as a refusal names it (``"uon-free cores = 90"``); ``''``: none.
+    #: Where :attr:`concurrent_cores` came from, as a refusal names it (``"uon-free GrpTRES cpu = 96, measured
+    #: 2026-12-10T11:00Z"``); ``''``: none.
     concurrent_cores_source: str = ''
+    #: The grant's own declared ``concurrent_cores`` (an override above any measurement); ``None``: undeclared.
+    cores_override: int | None = None
+    #: Its Slurm account's declared ``cores`` (a fallback below the measured ``GrpTRES`` cpu); ``None``: undeclared.
+    account_cores: int | None = None
     #: The most cores this account's test REQUESTS (outside CI) may hold at once: the grant's ``request_cores``,
     #: else its Slurm account's, else ``[hpc] request_cores``, else :data:`DEFAULT_REQUEST_CORES`.
     request_cores: int = DEFAULT_REQUEST_CORES
@@ -561,6 +568,8 @@ def _grant(
         owner=raw.get('owner', ''),
         concurrent_cores=cores,
         concurrent_cores_source=said,
+        cores_override=raw.get('concurrent_cores'),
+        account_cores=account_cores,
         request_cores=requests,
         request_cores_source=requests_said,
     )
@@ -694,9 +703,11 @@ def load_grants(table: dict[str, Any] | None = None) -> Machine:
     if not reached:
         msg = f'{source}: [hpc] reach {sorted(reach)} holds none of the declared accounts -- {ACCESS_RULE}'
         raise AccessRefused(msg)
+    measured = recorded()  # the account ceilings the standing probe measured (user ruling 2026-12-10)
+    now = datetime.now(UTC)
     return Machine(
         session=_session(source),
-        grants=reached,
+        grants=tuple(measured_ceiling(grant, measured, now=now) for grant in reached),
         paging=_paging(raw.get('paging'), source),
         roles=raw.get('roles', {}),
         refused=tuple(grant for grant in grants if grant.role not in reach),

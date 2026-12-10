@@ -275,13 +275,15 @@ def test_a_grants_ceiling_derives_from_its_slurm_account_and_names_its_source() 
     """D182/D183 (2026-12-10): the core limit is a fact of the Slurm ACCOUNT, derived per grant, never per grant."""
     declared = _verification().replace('billed = false', 'billed = false, cores = 90')
     verifier = load_grants(tomllib.loads(declared)).grants[0]
-    assert (verifier.concurrent_cores, verifier.concurrent_cores_source) == (90, 's cores = 90')
+    assert verifier.concurrent_cores == 90
+    assert verifier.concurrent_cores_source == 's cores = 90 (declared; no GrpTRES cpu measured for s)'
     research = load_grants(tomllib.loads(declared.replace('"verification"', '"r"'))).grants[0]
     assert research.concurrent_cores == 90, "the account's limit binds every role on it"
     override = load_grants(tomllib.loads(declared + 'concurrent_cores = 32\n')).grants[0]
     assert (override.concurrent_cores, override.concurrent_cores_source) == (32, '[[hpc.grant]] concurrent_cores = 32')
     default = load_grants(tomllib.loads(_verification())).grants[0]
-    assert (default.concurrent_cores, default.concurrent_cores_source) == (16, 'verification default 16')
+    assert default.concurrent_cores == 16
+    assert default.concurrent_cores_source == 'verification default 16 (no GrpTRES cpu measured for s)'
 
 
 def test_the_request_cap_is_its_own_field_derived_grant_then_account_then_family() -> None:
