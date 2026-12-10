@@ -7,7 +7,8 @@ vocabulary's :class:`~lab_commons.viz.Scale` check and :class:`~lab_commons.viz.
 it, so a color changes in one file and every picture follows.
 
 WHAT A SCALE NAMES. A :class:`~lab_commons.viz.Scale`'s ``cmap`` is a colormap or a palette name: a colormap is
-read as its 256 steps, a palette as a listed colormap of its own colors (as matplotlib reads ``tab10``). A name in
+read as its 256 steps, a palette as a listed colormap of its own colors (as matplotlib reads ``tab10``). Every colormap
+also reads reversed as ``<name>_r`` (matplotlib's convention) -- one rule, never a second table row. A name in
 neither table is refused with every name there is.
 
 It imports no plotting library and nothing of :mod:`lab_commons.viz`, which imports it.
@@ -59,18 +60,31 @@ def _unknown(kind: str, name: str, names: tuple[str, ...]) -> str:
     return f'no {kind} named {name!r}; the tables carry: {", ".join(names)}'
 
 
-def colormap(name: str) -> tuple[str, ...]:
-    """The 256 ``#RRGGBB`` steps of colormap *name*, bottom of the scale first."""
+def _colormap_row(name: str) -> tuple[str, bool] | None:
+    """The table row colormap *name* reads and whether it reads it reversed (``<row>_r``); None for no row."""
     table = _table('colormaps')
-    if name not in table:
+    if name in table:
+        return name, False
+    if name.endswith('_r') and name[:-2] in table:
+        return name[:-2], True
+    return None
+
+
+def colormap(name: str) -> tuple[str, ...]:
+    """The 256 ``#RRGGBB`` steps of colormap *name*, bottom of the scale first; ``<row>_r`` reads *row* reversed."""
+    row = _colormap_row(name)
+    if row is None:
         raise ValueError(_unknown('colormap', name, colormap_names()))
-    return tuple(table[name]['colors'])
+    colors = tuple(_table('colormaps')[row[0]]['colors'])
+    return colors[::-1] if row[1] else colors
 
 
 def colormap_kind(name: str) -> str:
-    """Whether colormap *name* is ``sequential``, ``diverging`` or ``cyclic``."""
-    colormap(name)
-    return _table('colormaps')[name]['kind']
+    """Whether colormap *name* is ``sequential``, ``diverging`` or ``cyclic`` (a reverse keeps its row's kind)."""
+    row = _colormap_row(name)
+    if row is None:
+        raise ValueError(_unknown('colormap', name, colormap_names()))
+    return _table('colormaps')[row[0]]['kind']
 
 
 def palette(name: str, theme: str = 'light') -> tuple[str, ...]:
@@ -85,12 +99,12 @@ def palette(name: str, theme: str = 'light') -> tuple[str, ...]:
 
 def scale_colors(name: str) -> tuple[str, ...]:
     """The colors a scale named *name* maps values onto: a colormap's 256 steps, else a palette's own colors."""
-    if name in _table('colormaps'):
+    if _colormap_row(name) is not None:
         return colormap(name)
     if name in _table('palettes'):
         return palette(name)
     msg = (
-        f'no colormap or palette named {name!r}; colormaps: {", ".join(colormap_names())}; '
+        f'no colormap or palette named {name!r}; colormaps: {", ".join(colormap_names())} (each also as <name>_r); '
         f'palettes: {", ".join(palette_names())}'
     )
     raise ValueError(msg)

@@ -72,6 +72,26 @@ def test_a_scale_resolves_a_colormap_or_a_palette() -> None:
     assert Scale(cmap='tab10').colors() == style.palette('tab10')
 
 
+def test_every_colormap_reads_reversed_as_its_r_name() -> None:
+    assert Scale(cmap='RdBu_r').colors() == style.colormap('RdBu')[::-1]
+    assert style.colormap_kind('RdBu_r') == style.colormap_kind('RdBu')
+    with pytest.raises(ValueError, match=r"no colormap or palette named 'nope_r'; colormaps: viridis.*RdBu"):
+        Scale(cmap='nope_r')
+    with pytest.raises(ValueError, match='no colormap named'):
+        style.colormap('tab10_r')
+
+
+def test_the_mpl_adapter_draws_a_reversed_colormap_from_the_reversed_row() -> None:
+    pytest.importorskip('matplotlib')
+    from matplotlib.colors import to_hex  # noqa: PLC0415 -- the optional adapter library
+
+    from lab_commons.viz.mpl_frame import _colormap  # noqa: PLC0415
+
+    cmap = _colormap(Scale(cmap='RdBu_r'))
+    assert cmap.name == 'RdBu_r'
+    assert tuple(to_hex(cmap(at)).upper() for at in range(_STEPS)) == style.colormap('RdBu')[::-1]
+
+
 def test_the_style_defaults_come_from_the_tables_and_refuse_an_unknown_theme() -> None:
     assert Style().palette == style.palette('tab10')
     with pytest.raises(ValueError, match=r'no plot style for theme .sepia.; plot_style\.toml states: light, dark'):
