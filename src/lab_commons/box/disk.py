@@ -19,13 +19,16 @@ there) and answers ``(refusal, warning)``:
   byte (two numbers that round alike are still told apart), the floor and who declares it (:func:`declarer`), and
   the largest regenerable holders ON THAT VOLUME, measured, each with its door
   (:mod:`lab_commons.box.reclaimable`) -- never a holder on another volume;
-* a written volume below the WATERMARK -- twice the floor, derived so the machine declares one fact -- a warning,
+* a written volume below the WATERMARK -- twice the floor, derived so the machine declares one fact, but never past
+  halfway from the floor to the volume's size (:func:`watermark`; forge-a1 2026-12-10: a 96 GiB volume under a
+  100 GiB watermark warned at every admission forever) -- a warning,
   still admitted, which names the volume and the floor's declarer and measures no holder (said at every admission);
 * else nothing.
 """
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Final
@@ -35,7 +38,18 @@ from lab_commons.box import reclaimable
 from lab_commons.compute.floor import measure
 from lab_commons.headroom import Floor
 
-__all__ = ['LEDGER', 'STATE_NEED', 'TREE', 'WATERMARK', 'declarer', 'device_of', 'verdict', 'volumes']
+__all__ = [
+    'LEDGER',
+    'STATE_NEED',
+    'TREE',
+    'WATERMARK',
+    'declarer',
+    'device_of',
+    'total_bytes',
+    'verdict',
+    'volumes',
+    'watermark',
+]
 
 #: The warning starts at this multiple of the floor: one declared fact, the watermark derived from it.
 WATERMARK: Final = 2
@@ -74,6 +88,16 @@ def volumes(paths: Mapping[str, Path], device: Callable[[Path], int | None] = de
     return [(here, ' and '.join(roles)) for here, roles in found.values()]
 
 
+def watermark(floor: int, total: int) -> int:
+    """Where a volume of *total* bytes starts warning: :data:`WATERMARK` x *floor*, capped halfway to *total*."""
+    return min(WATERMARK * floor, floor + max(total - floor, 0) // 2)
+
+
+def total_bytes(volume: Path) -> int:
+    """The size of *volume*, in bytes."""
+    return shutil.disk_usage(volume).total
+
+
 def _exact(count: int) -> str:
     return f'{count / _GIB:.3f} GiB ({count} bytes)'
 
@@ -95,6 +119,7 @@ def verdict(
     *,
     state: Path | None = None,
     device: Callable[[Path], int | None] = device_of,
+    size: Callable[[Path], int] = total_bytes,
     budget_s: float | None = None,
 ) -> tuple[str | None, str | None]:
     """``(refusal, warning)`` for a run whose *writes* (role -> path) keep *floor*; each ``None`` when clear.
@@ -125,8 +150,9 @@ def verdict(
         if free < floor.bytes or (files is not None and files[1] < files[0]):
             counted = f', {files[1]} files left of a {files[0]}-file floor' if files else ''
             return refusal(volume, where, free, floor.bytes, counted=counted, who=declarer()), None
-        if free < WATERMARK * floor.bytes:
-            warnings.append(f'{where} has {_exact(free)} free, under the watermark {_exact(WATERMARK * floor.bytes)}')
+        mark = watermark(floor.bytes, size(volume))
+        if free < mark:
+            warnings.append(f'{where} has {_exact(free)} free, under the watermark {_exact(mark)}')
     for volume, roles in volumes({LEDGER: state} if state is not None else {}, device):
         free, _files = measure(volume, Floor(bytes=STATE_NEED))
         if device(volume) not in written and free < STATE_NEED:
