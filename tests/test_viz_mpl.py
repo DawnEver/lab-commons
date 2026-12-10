@@ -368,8 +368,7 @@ def test_one_size_per_sample_is_honored_as_each_mark_its_own() -> None:
 def test_a_field_map_is_drawn_as_a_surface_through_its_samples() -> None:
     """The CONTINUUM shape: drawn as a filled contour over the samples, never as marks at them.
 
-    This is the half the split decided, and the half one adapter cannot draw at all -- see
-    ``test_viz_bokeh`` for that refusal. Measured here on the artist: a filled contour is a
+    This is the half the split decided. Measured here on the artist: a filled contour is a
     collection matplotlib builds from a triangulation, and there is no image and no offset cloud.
     """
     renderer = viz_mpl.MplRenderer()

@@ -13,9 +13,9 @@ WHAT LIVES HERE BESIDE THE RENDERER, and why it is this module rather than the v
 :func:`enable_interactive_backend`, :func:`is_interactive_backend` and :func:`show_or_save` are the
 family's whole display policy -- the ONE place that knows GUI toolkits exist, whether a window may
 open, and whether a figure is a file, a window or both. They are here because they are matplotlib's
-answers: bokeh has no dead-canvas failure mode to guard against (its ``show`` opens a browser and its
-output is HTML), and a policy shared with a library that cannot fail that way would be a policy
-nobody could check.
+answers: the scene recorder has no dead-canvas failure mode to guard against (its output is a
+document an interactive viewer draws), and a policy shared with an adapter that cannot fail that way
+would be a policy nobody could check.
 """
 
 from __future__ import annotations

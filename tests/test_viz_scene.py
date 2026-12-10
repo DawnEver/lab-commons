@@ -1,4 +1,4 @@
-"""The recording adapter: the SAME description an mpl or bokeh canvas takes comes out as one JSON-able scene.
+"""The recording adapter: the SAME description an mpl canvas takes comes out as one JSON-able scene.
 
 A scene is the figure as data for a client that draws for itself. What is measured here is the adapter's own
 datum: it satisfies the protocols, it records every verb in call order under the protocol's parameter names, it

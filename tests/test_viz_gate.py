@@ -28,30 +28,18 @@ VIZ_ROOT = REPO_ROOT / 'src' / 'lab_commons' / 'viz'
 
 #: The extra that gates each adapter, and the ONE distribution that adapter may import beyond the
 #: base runtime set. NAMED, so an extra renamed in ``pyproject.toml`` reds here rather than being
-#: discovered by a consumer whose install stopped delivering an import. ``_bokeh_names.py`` is in
-#: the map rather than in the floor below because it is the OTHER half of the bokeh gate: a module
-#: holding bokeh's spellings for the vocabulary must be covered by the extra that carries bokeh, or
-#: the tables could reach a library the extra does not install and nothing here would notice.
+#: discovered by a consumer whose install stopped delivering an import.
 #:
-#: THE FOUR ADAPTER MODULES ARE TWO PAIRS, and each pair is one adapter: ``mpl.py``/``bokeh.py``
-#: hold the CANVAS half (the figure, its style, its lifecycle) and ``*_frame.py`` the FRAME half
-#: (one coordinate system and every draw verb). Both halves of a pair name the same extra, because
-#: a frame without its canvas is not a tier a consumer can install. ``_bokeh_glyphs.py`` is the
-#: third bokeh module and is here for ``_bokeh_names.py``'s reason: it is machinery of that adapter
-#: -- the four verbs that build DATA rather than calling a glyph -- so it must be covered by the
-#: extra that carries bokeh, not merely by the package. ``mpl_frame_3d.py`` is a FOURTH module of
-#: the matplotlib adapter rather than a third entry for one of the two pairs: the 3D frame is a
-#: protocol of its own (see :data:`PROTOCOLS`), it draws with ``mpl_toolkits.mplot3d`` -- which
-#: ships with matplotlib and so names no dependency of its own -- and no bokeh counterpart exists to
-#: keep in step with it.
+#: THE MATPLOTLIB ADAPTER IS THREE MODULES: ``mpl.py`` holds the CANVAS half (the figure, its style,
+#: its lifecycle), ``mpl_frame.py`` the FRAME half (one coordinate system and every draw verb) and
+#: ``mpl_frame_3d.py`` the 3D frame, a protocol of its own (see :data:`PROTOCOLS`) drawn with
+#: ``mpl_toolkits.mplot3d`` -- which ships with matplotlib and so names no dependency of its own.
+#: All three name the same extra, because a frame without its canvas is not a tier a consumer can
+#: install. The scene recorder (``scene.py``) imports no plotting library and so is vocabulary.
 BACKENDS: dict[str, str] = {
     'mpl.py': 'matplotlib',
     'mpl_frame.py': 'matplotlib',
     'mpl_frame_3d.py': 'matplotlib',
-    'bokeh.py': 'bokeh',
-    'bokeh_frame.py': 'bokeh',
-    '_bokeh_glyphs.py': 'bokeh',
-    '_bokeh_names.py': 'bokeh',
 }
 
 #: WHAT EACH DISTRIBUTION ACTUALLY PROVIDES, where that is more than the module it is named after —
@@ -70,12 +58,6 @@ _PROVIDED: dict[str, frozenset[str]] = {'matplotlib': frozenset({'matplotlib', '
 #: separate checks -- a frame that lost a verb and a canvas that grew one are different defects and
 #: neither hides the other.
 #:
-#: THE THIRD ROW NAMES TWO IMPLEMENTATIONS AND NOT THREE, and that is the peer relationship stated
-#: exactly: no plotting library but matplotlib has a third axis, so ``BokehRenderer`` refuses
-#: ``frame_3d`` at the canvas (there is no frame object to keep in step with) and the equality is
-#: between the two frames that DO exist. The renderers' own verb sets are still checked against
-#: ``Figure``, which is where ``frame_3d`` is declared -- so a canvas that dropped the verb reds
-#: above rather than here.
 PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
     (
         'Figure',
@@ -84,7 +66,6 @@ PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
         (
             ('__init__.py', 'NullRenderer'),
             ('mpl.py', 'MplRenderer'),
-            ('bokeh.py', 'BokehRenderer'),
             ('scene.py', 'SceneRenderer'),
         ),
     ),
@@ -95,7 +76,6 @@ PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
         (
             ('__init__.py', 'NullFrame'),
             ('mpl_frame.py', 'MplFrame'),
-            ('bokeh_frame.py', 'BokehFrame'),
             ('scene.py', 'SceneFrame'),
         ),
     ),
@@ -160,7 +140,7 @@ def _declared_verbs(source: Path, class_name: str) -> frozenset[str]:
     ``isinstance`` against the Protocol asks "is every verb present" and answers it only for an
     object the box could IMPORT, while the count and the extras -- a verb one adapter grew and the
     other did not, a method neither declared -- need the DECLARATION. It also keeps this check
-    runnable on a box where neither plotting library is installed, which is where a parity claim
+    runnable on a box where no plotting library is installed, which is where a parity claim
     that quietly held for one backend would otherwise never be read.
     """
     tree = ast.parse(source.read_text(encoding='utf-8'))
@@ -200,8 +180,8 @@ def _extras() -> dict[str, frozenset[str]]:
     }
 
 
-def _plotting_libraries_loaded_by_viz(source_root: Path) -> tuple[bool, bool]:
-    """``(matplotlib, bokeh)`` -- which one a FRESH interpreter holds after ``import lab_commons.viz``.
+def _matplotlib_loaded_by_viz(source_root: Path) -> bool:
+    """Whether a FRESH interpreter holds matplotlib after ``import lab_commons.viz``.
 
     ``source_root`` is put first on ``sys.path`` so the control can point the same probe at a
     planted copy of the package; the probe also reports where ``lab_commons`` came from, so a
@@ -210,7 +190,7 @@ def _plotting_libraries_loaded_by_viz(source_root: Path) -> tuple[bool, bool]:
     probe = (
         f'import sys; sys.path.insert(0, {str(source_root)!r}); import lab_commons.viz; '
         'print(lab_commons.__file__); '
-        'print("matplotlib" in sys.modules, "bokeh" in sys.modules)'
+        'print("matplotlib" in sys.modules)'
     )
     result = subprocess.run(
         [sys.executable, '-c', probe],
@@ -222,8 +202,7 @@ def _plotting_libraries_loaded_by_viz(source_root: Path) -> tuple[bool, bool]:
     )
     origin, flags = result.stdout.strip().splitlines()
     assert Path(origin).resolve().is_relative_to(source_root.resolve()), f'probe imported {origin}'
-    matplotlib, bokeh = (flag == 'True' for flag in flags.split())
-    return matplotlib, bokeh
+    return flags == 'True'
 
 
 class TestTheVizOptIn:
@@ -235,10 +214,7 @@ class TestTheVizOptIn:
         whatever the real import graph said. ``-c`` inherits the environment, so the child resolves
         ``lab_commons`` exactly as the parent did.
         """
-        probe = (
-            'import sys, lab_commons; '
-            'print("lab_commons.viz" in sys.modules, "matplotlib" in sys.modules, "bokeh" in sys.modules)'
-        )
+        probe = 'import sys, lab_commons; print("lab_commons.viz" in sys.modules, "matplotlib" in sys.modules)'
         result = subprocess.run(
             [sys.executable, '-c', probe],
             capture_output=True,
@@ -247,27 +223,27 @@ class TestTheVizOptIn:
             errors='replace',
             check=True,
         )
-        assert result.stdout.strip() == 'False False False', 'importing lab_commons pulled the viz tier in'
+        assert result.stdout.strip() == 'False False', 'importing lab_commons pulled the viz tier in'
 
     def test_importing_the_vocabulary_loads_no_plotting_library(self) -> None:
-        """``import lab_commons.viz`` leaves bokeh and matplotlib out of ``sys.modules``.
+        """``import lab_commons.viz`` leaves matplotlib out of ``sys.modules``.
 
         The RUNTIME half of the source check below: it sees an import arriving through any path,
         including a module the vocabulary imports transitively. A fresh interpreter for the reason
-        the test above gives; :meth:`test_the_runtime_probe_sees_a_planted_bokeh_import` is its control.
+        the test above gives; :meth:`test_the_runtime_probe_sees_a_planted_matplotlib_import` is its control.
         """
-        assert _plotting_libraries_loaded_by_viz(REPO_ROOT / 'src') == (False, False)
+        assert not _matplotlib_loaded_by_viz(REPO_ROOT / 'src')
 
-    def test_the_runtime_probe_sees_a_planted_bokeh_import(self, tmp_path: Path) -> None:
-        """PLANTED CONTROL: a module-level ``import bokeh`` in ``viz/__init__.py`` reds the probe."""
+    def test_the_runtime_probe_sees_a_planted_matplotlib_import(self, tmp_path: Path) -> None:
+        """PLANTED CONTROL: a module-level ``import matplotlib`` in ``viz/__init__.py`` reds the probe."""
         planted = tmp_path / 'lab_commons'
         shutil.copytree(REPO_ROOT / 'src' / 'lab_commons', planted)
         init = planted / 'viz' / '__init__.py'
-        init.write_text(init.read_text(encoding='utf-8') + '\nimport bokeh  # planted\n', encoding='utf-8')
-        assert _plotting_libraries_loaded_by_viz(tmp_path) == (False, True)
+        init.write_text(init.read_text(encoding='utf-8') + '\nimport matplotlib  # planted\n', encoding='utf-8')
+        assert _matplotlib_loaded_by_viz(tmp_path)
 
     def test_the_vocabulary_module_reaches_no_plotting_library(self) -> None:
-        """The contract half is usable on a box that has neither backend installed.
+        """The contract half is usable on a box that has no backend installed.
 
         EVERY module of the vocabulary, not just the package's own surface: the placement rules are
         the other half of what a producer depends on, and a plotting import that arrived there would
@@ -320,12 +296,11 @@ class TestTheVizOptIn:
             roots = {path.parts[0] for path in installed or () if len(path.parts) > 1}
             assert modules <= roots, f'{distribution} does not provide {sorted(modules - roots)}'
 
-    def test_the_two_extras_are_equal_peers(self) -> None:
-        """Each backend is one extra, and neither pulls the other's library in."""
+    def test_the_backend_extra_names_only_its_library(self) -> None:
+        """The matplotlib backend is one extra, and it names matplotlib alone."""
         declared = _extras()
-        assert {'viz-mpl', 'viz-bokeh'} <= set(declared), f'the viz extras are not declared: {sorted(declared)}'
+        assert 'viz-mpl' in declared, f'the viz extra is not declared: {sorted(declared)}'
         assert declared['viz-mpl'] == {'matplotlib'}, 'the matplotlib extra names something else'
-        assert declared['viz-bokeh'] == {'bokeh'}, 'the bokeh extra names something else'
 
     def test_every_implementation_declares_exactly_its_protocols_verbs(self) -> None:
         """THE NAMED SET, BOTH WAYS: an equality for EACH contract, not the coverage isinstance gives.
@@ -335,7 +310,7 @@ class TestTheVizOptIn:
         so does an adapter that grew a method the protocol never declared -- which is how a peer
         relationship quietly stops being one. The equality names which verb moved, and a verb added
         to either protocol reds here until ALL implementations of that contract carry it, on a box
-        where neither plotting library is installed.
+        where no plotting library is installed.
 
         THE TABLE SAYS WHICH MODULE DECLARES EACH PROTOCOL, because they are no longer all in the
         vocabulary module: the 3D frame's contract lives in ``_three_d.py`` beside the shape only it
@@ -376,7 +351,7 @@ class TestTheVizOptIn:
     def test_no_plotting_library_is_a_runtime_dependency(self) -> None:
         """A consumer inherits every entry of the base list, so a backend may not be one."""
         base = _declared_requirements()
-        assert not base & {'matplotlib', 'bokeh'}, 'a plotting library became an inherited dependency'
+        assert 'matplotlib' not in base, 'a plotting library became an inherited dependency'
 
     def test_every_declared_name_resolves_in_a_fresh_interpreter(self) -> None:
         """``__all__`` is the contract, and this is the one reading that makes it checkable.
@@ -405,11 +380,10 @@ class TestTheVizOptIn:
 
         A NAMED SET AND NOT A COUNT, for the reason the two maps above give: the question is which
         files the checks above actually read, and a module added to this tier has to be named here
-        before any of them covers it -- which is what happened when the bokeh translation tables
-        left the adapter for a module of their own, again when each adapter's frame half left its
+        before any of them covers it -- which is what happened when each adapter's frame half left its
         canvas half, again when the placement rules left the vocabulary module, and again when the
         3D protocol and the one shape only it draws left for ``_three_d.py``, and again when the
-        recording adapter (``scene.py``) joined the two that draw, and again when the affordance rule every
+        recording adapter (``scene.py``) joined the ones that draw, and again when the affordance rule every
         adapter shares (``_affordances.py``) joined the vocabulary, and again when the plotting values' reader
         (``style.py``) and the color measures (``legibility.py``) joined it, and again when scene schema 2's
         large and per-frame data (``_arrays.py``) joined it.
@@ -419,12 +393,8 @@ class TestTheVizOptIn:
             '__init__.py',
             '_affordances.py',
             '_arrays.py',
-            '_bokeh_glyphs.py',
-            '_bokeh_names.py',
             '_placement.py',
             '_three_d.py',
-            'bokeh.py',
-            'bokeh_frame.py',
             'mpl.py',
             'mpl_frame.py',
             'mpl_frame_3d.py',

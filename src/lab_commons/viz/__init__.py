@@ -7,12 +7,11 @@ solver's post-processing step) can declare the picture it wants on a box where n
 exists at all. An adapter is then imported EXPLICITLY, and that import is what opts a consumer in::
 
     from lab_commons.viz.mpl import MplRenderer        # pip install 'lab-commons[viz-mpl]'
-    from lab_commons.viz.bokeh import BokehRenderer    # pip install 'lab-commons[viz-bokeh]'
+    from lab_commons.viz.scene import SceneRenderer    # no plotting library at all
 
-TWO ADAPTERS, EQUAL PEERS. Neither is the second-class spelling of the other: they share this
-vocabulary, they implement the same two protocols, and the same figure description draws the same
-picture through both. Which one a consumer takes is a dependency decision it makes in its own
-manifest, which is why the two live in two extras rather than one.
+TWO ADAPTERS, ONE VOCABULARY. ``mpl`` draws a static figure (a file or a window); ``scene`` records
+the same description as a JSON-able document that an interactive viewer draws for itself. Both
+implement the same protocols, so a producer declares its figure once and the entry point chooses.
 
 A CANVAS IS NOT A COORDINATE SYSTEM, and separating the two is the shape of this tier rather than a
 convenience:
@@ -140,8 +139,8 @@ class Style:
     THIS OBJECT IS WHY THERE IS ONE STYLE AND NOT N. Wiring a plotting library's global defaults by
     hand in several trees is how two figures from the same lab stop matching: the figure size, the
     typeface and the type size are family decisions, they are made here, and an adapter maps this
-    object onto whatever its library actually has (matplotlib's process-global ``rcParams``, bokeh's
-    per-figure properties).
+    object onto whatever its library actually has (matplotlib's process-global ``rcParams``, a scene
+    viewer's per-document properties).
 
     THE DEFAULTS ARE THE SMALLER TYPE SIZE ON PURPOSE. ``font_size`` is 10: it is the readable
     default beside an 8x6in figure, and a consumer presenting on a projector passes
@@ -154,7 +153,7 @@ class Style:
         font_family: families in preference order — the first one the box actually has is used.
         font_size: the base type size every other size is derived from.
         palette: the categorical color cycle, index-stable so a series keeps its color -- by default
-            ``tab10`` of ``data/palettes.toml``, the cycle matplotlib and bokeh already agree on.
+            ``tab10`` of ``data/palettes.toml``, the cycle matplotlib itself defaults to.
         theme: the row of ``data/plot_style.toml`` the figure's background, axes, grid, ticks and
             line widths are drawn from (``'light'`` or ``'dark'``).
 
@@ -315,9 +314,9 @@ class Bars:
     """A bar chart's bars: a position and a height per bar.
 
     THE WIDTH HAS A VALUE HERE RATHER THAN "LET THE RENDERER DECIDE", and it is the one field in this
-    vocabulary that does. The two libraries' own defaults DISAGREE -- matplotlib draws a bar 0.8
-    wide and bokeh draws one 1.0 wide -- so a None would mean a description drawn as different
-    pictures by different backends, which is the one thing this layer exists to prevent. A producer
+    vocabulary that does. Plotting libraries' own defaults DISAGREE -- matplotlib draws a bar 0.8
+    wide, others 1.0 -- so a None would mean a description drawn as different pictures by different
+    backends, which is the one thing this layer exists to prevent. A producer
     with a bar chart whose widths carry meaning states them; one that does not gets the conventional
     gap between bars either way.
 
@@ -357,9 +356,9 @@ class Patch:
         label: the legend entry; a patch with no label is not legended.
         alpha: opacity, ``1.0`` for opaque — a winding layout stacks conductors and reads through.
         hatch: ONE hatch character over the face, e.g. ``'/'``, or ``None`` for a flat fill. It is
-            one character and not a string because that is the whole of what both libraries carry:
-            matplotlib spells density by REPEATING the character and bokeh takes it once, so a
-            two-character pattern is a description the two adapters would draw differently.
+            one character and not a string because that is what every drawing library carries:
+            matplotlib spells density by REPEATING the character and others take it once, so a
+            two-character pattern is a description two renderers would draw differently.
 
     """
 
@@ -738,7 +737,7 @@ class Vectors:
     what makes drawing a field of 10 000 arrows a single call rather than 10 000 of them.
 
     THE LENGTH IN DATA UNITS IS ``|(u, v)| / scale``, which is matplotlib's convention and the one
-    the bokeh adapter computes from. A producer may equally pass already-scaled components and leave
+    a scene viewer computes from. A producer may equally pass already-scaled components and leave
     ``scale`` at its default.
 
     Attributes:
@@ -932,9 +931,8 @@ class Frame(Protocol):
         """Draw a scalar over a CONTINUUM and its color scale — the field map.
 
         The drawing is a surface through the samples, and an adapter whose library has no such glyph
-        over a point set REFUSES this by name rather than substituting one: see
-        :mod:`lab_commons.viz.bokeh`, where the remedy for a cloud of marks is
-        :meth:`draw_samples` and the remedy for a contour is the other adapter.
+        over a point set REFUSES this by name rather than substituting one; the remedy for a cloud of
+        marks is :meth:`draw_samples`.
         """
 
     def draw_grid(self, grid: Grid) -> None:

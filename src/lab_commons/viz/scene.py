@@ -1,9 +1,9 @@
 """THE RECORDING ADAPTER -- a figure as DATA: every verb a producer called, in order, as one JSON-able document.
 
-WHY A THIRD ADAPTER AND NOT A NEW VOCABULARY. A producer already declares its figure once, against the
+WHY AN ADAPTER AND NOT A NEW VOCABULARY. A producer already declares its figure once, against the
 :class:`~lab_commons.viz.Figure` / :class:`~lab_commons.viz.Frame` / :class:`~lab_commons.viz.Frame3D`
-protocols, and the entry point picks what that declaration becomes: a file or a window (``mpl``), a page
-(``bokeh``), nothing (:class:`~lab_commons.viz.NullRenderer`). A client that draws for itself -- a web canvas, a
+protocols, and the entry point picks what that declaration becomes: a file or a window (``mpl``),
+nothing (:class:`~lab_commons.viz.NullRenderer`). A client that draws for itself -- a web canvas, a
 phone, an agent host -- needs the SAME declaration as data it can carry over a wire, and a second description
 format beside the protocols would be one figure with two spellings. So this adapter implements the protocols and
 RECORDS: each verb call becomes ``{verb, arguments}`` on its frame, and :func:`scene` returns the
@@ -507,7 +507,7 @@ class SceneRenderer:
     EXAMPLE (a transport that hands a client the figure instead of drawing it)::
 
         canvas = SceneRenderer()
-        describe(canvas)              # the same callable an mpl or bokeh canvas takes
+        describe(canvas)              # the same callable an mpl canvas takes
         document = scene(canvas)      # plain data; json.dumps(document) is the wire form
     """
 

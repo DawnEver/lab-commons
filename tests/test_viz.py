@@ -2,7 +2,7 @@
 
 THIS FILE IMPORTS NO PLOTTING LIBRARY, which is the layer's own claim being measured rather than
 described: the vocabulary is what a producer depends on, so it has to be usable -- and testable --
-on a box where matplotlib and bokeh were never installed. IT IS ALSO WHERE THE FRAME RULES ARE
+on a box where matplotlib was never installed. IT IS ALSO WHERE THE FRAME RULES ARE
 MEASURED, for the same reason: which rect a twin inherits, which coordinate system a frame is built
 in and which requests are refused are the vocabulary's and not any adapter's, so they are checked
 here, with nothing installed, rather than three times through three libraries.
@@ -82,10 +82,9 @@ def test_the_null_renderer_draws_the_shapes_one_axes_cannot(tmp_path: Path) -> N
     THE SHAPES THAT MADE THIS TIER BE REBUILT, declared here on a box with no plotting library at
     all: totality is not a formality, because the box that draws nothing is exactly the box where a
     figure that CANNOT be declared would go unnoticed until it was run somewhere else. ``draw_field``
-    is among them on purpose: bokeh refuses to DRAW a continuum, and a renderer that refused to
-    ACCEPT it would move an ``if plot:`` branch back into every producer. ``draw_space`` is the same
-    statement one protocol further out -- one adapter draws a third axis, and the default declares it
-    anyway.
+    is among them on purpose: a renderer that refused to ACCEPT a continuum would move an
+    ``if plot:`` branch back into every producer. ``draw_space`` is the same statement one protocol
+    further out -- the default declares a third axis.
     """
     renderer = NullRenderer()
     draw_panels(renderer)

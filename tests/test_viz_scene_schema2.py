@@ -2,8 +2,8 @@
 
 Measured through the recording adapter: each array is recorded once under its hash in its display dtype and decodes
 back to its values (quantized ones to within a step); a PerFrame is checked against the declared frame axis; the new
-verbs record their primitives. Through the null renderer and the bokeh adapter: the null one accepts every new verb,
-bokeh refuses each by name with the scene viewer as the door. The mpl drawing of the same verbs is
+verbs record their primitives. Through the null renderer: it accepts every new verb.
+The mpl drawing of the same verbs is
 ``test_viz_mpl_schema2``.
 """
 
@@ -175,19 +175,6 @@ def test_the_null_renderer_accepts_every_new_verb() -> None:
     assert renderer.frame_axis is not None
 
 
-def test_bokeh_refuses_the_new_verbs_naming_the_scene_viewer() -> None:
-    pytest.importorskip('bokeh')
-    from lab_commons.viz.bokeh import BokehRenderer  # noqa: PLC0415 -- the optional adapter
-
-    renderer = BokehRenderer()
-    with pytest.raises(NotImplementedError, match=r'retiring: record the figure with lab_commons\.viz\.scene'):
-        renderer.set_frame_axis(FrameAxis(name='t', quantity='time', values=[0.0]))
-    with pytest.raises(NotImplementedError, match='draw_mesh_field is not drawn by the bokeh adapter'):
-        renderer.frame().draw_mesh_field(_field(np.arange(4.0)))
-    with pytest.raises(NotImplementedError, match='draw_image is not drawn by the bokeh adapter'):
-        renderer.frame().draw_image(Image(data=_PNG))
-
-
 def test_grid_contours_record_their_grid_extent_and_levels() -> None:
     renderer = SceneRenderer()
     values = np.arange(6.0).reshape(2, 3)
@@ -210,11 +197,3 @@ def test_grid_contours_read_values_and_extent_exactly_as_grid() -> None:
     with pytest.raises(ValueError, match='2-D array'):
         GridContours(values=[1.0, 2.0]).cells()
     NullRenderer().frame().draw_grid_contours(contours)
-
-
-def test_bokeh_refuses_grid_contours_naming_the_scene_viewer() -> None:
-    pytest.importorskip('bokeh')
-    from lab_commons.viz.bokeh import BokehRenderer  # noqa: PLC0415 -- the optional adapter
-
-    with pytest.raises(NotImplementedError, match='draw_grid_contours is not drawn by the bokeh adapter'):
-        BokehRenderer().frame().draw_grid_contours(GridContours(values=[[0.0, 1.0], [1.0, 2.0]]))
