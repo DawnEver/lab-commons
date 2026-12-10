@@ -38,7 +38,8 @@ THE FRAME AXIS. ``set_frame_axis`` declares the axis the figure runs over; a val
 :class:`~lab_commons.viz.PerFrame` is recorded ``{"type": "PerFrame", "arrays": [<array>, ...]}``, one per axis
 value, and :func:`scene` refuses one whose count is not the axis's. New verbs: ``draw_mesh_field``
 (:class:`~lab_commons.viz.MeshField`), ``draw_image`` (:class:`~lab_commons.viz.Image`, the over-budget
-fallback, its bytes an array and ``full`` the reference that loads the data) and, in space, ``draw_colorbar``
+fallback, its bytes an array and ``full`` the reference that loads the data), ``draw_grid_contours``
+(:class:`~lab_commons.viz.GridContours`, isolines of a regular-grid field) and, in space, ``draw_colorbar``
 beside meshes that carry ``values``.
 
 AFFORDANCES (PROPOSED; the viz owner rules the words) are what a client may DO with an item already drawn, recorded
@@ -94,6 +95,7 @@ if TYPE_CHECKING:
         Field,
         Frame,
         Grid,
+        GridContours,
         Image,
         Label,
         Mesh,
@@ -323,6 +325,10 @@ class SceneFrame(_Recording):
     def draw_contours(self, contours: Contours) -> None:
         """Record ``draw_contours``; nothing is drawn."""
         self._record('draw_contours', contours=contours)
+
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """Record ``draw_grid_contours``; nothing is drawn."""
+        self._record('draw_grid_contours', contours=contours)
 
     def draw_vectors(self, vectors: Vectors) -> None:
         """Record ``draw_vectors``; nothing is drawn."""

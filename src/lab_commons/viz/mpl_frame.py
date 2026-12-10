@@ -40,6 +40,7 @@ from lab_commons.viz import (
     Contours,
     Field,
     Grid,
+    GridContours,
     Image,
     Label,
     MeshField,
@@ -457,6 +458,23 @@ class MplFrame:
             np.asarray(contours.y, dtype=float),
             np.asarray(contours.values, dtype=float),
             levels=contours.levels,
+            colors=None if contours.color is None else [contours.color],
+            linewidths=contours.width,
+            alpha=contours.alpha,
+        )
+
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """Draw isolines of a regular-grid field over its extent, with no fill.
+
+        ``contour`` with ``origin='lower'`` and the grid's span reads the extent as ``imshow`` does, so the
+        lines sit over the very rectangle :meth:`draw_grid` paints from the same values and extent.
+        """
+        levels = contours.levels
+        self.axes.contour(
+            contours.cells(),
+            levels=levels if isinstance(levels, int) else [float(level) for level in levels],
+            origin='lower',
+            extent=contours.span(),
             colors=None if contours.color is None else [contours.color],
             linewidths=contours.width,
             alpha=contours.alpha,

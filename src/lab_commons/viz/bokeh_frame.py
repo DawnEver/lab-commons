@@ -35,6 +35,7 @@ from lab_commons.viz import (
     Contours,
     Field,
     Grid,
+    GridContours,
     Image,
     Label,
     MeshField,
@@ -380,6 +381,11 @@ class BokehFrame:
         that reached for a color would be a second source for the figure's sequence.
         """
         glyphs.vectors(self.figure, vectors, self._next_color(vectors.color), y_range_name=self._y_range_name)
+
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """Refused: a verb of scene schema 2, which the scene viewer draws."""
+        msg = f'draw_grid_contours {RETIRING}'
+        raise NotImplementedError(msg)
 
     def draw_mesh_field(self, field: MeshField) -> None:
         """Refused: a verb of scene schema 2, which the scene viewer draws."""

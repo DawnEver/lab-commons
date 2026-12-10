@@ -17,7 +17,7 @@ from matplotlib import animation
 from matplotlib.collections import TriMesh
 from PIL import Image as PILImage
 
-from lab_commons.viz import Colorbar, FrameAxis, Image, Mesh, MeshField, PerFrame, Scale, Series
+from lab_commons.viz import Colorbar, FrameAxis, GridContours, Image, Mesh, MeshField, PerFrame, Scale, Series
 from lab_commons.viz.mpl import MplRenderer
 
 _X, _Y = np.array([0.0, 1.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0, 1.0])
@@ -117,3 +117,20 @@ def test_an_mp4_needs_ffmpeg_and_names_the_gif_door(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match=r'write a \.gif instead'):
         renderer.save(tmp_path / 'a.mp4')
     renderer.close()
+
+
+def test_grid_contours_are_lines_over_the_grid_extent() -> None:
+    renderer = MplRenderer()
+    try:
+        frame = renderer.frame()
+        values = np.add.outer(np.arange(5.0), np.arange(4.0))
+        frame.draw_grid_contours(GridContours(values=values, extent=(0.0, 3.0, 10.0, 14.0), levels=[2.0, 4.0]))
+        (artist,) = frame.axes.collections
+        assert list(artist.levels) == [2.0, 4.0]
+        vertices = np.concatenate([path.vertices for path in artist.get_paths() if len(path.vertices)])
+        assert vertices[:, 0].min() >= 0.0
+        assert vertices[:, 0].max() <= 3.0
+        assert vertices[:, 1].min() >= 10.0
+        assert vertices[:, 1].max() <= 14.0
+    finally:
+        renderer.close()

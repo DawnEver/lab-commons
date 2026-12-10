@@ -103,6 +103,7 @@ __all__ = [
     'Frame3D',
     'FrameAxis',
     'Grid',
+    'GridContours',
     'Image',
     'Label',
     'Mesh',
@@ -688,6 +689,43 @@ class Contours:
 
 
 @dataclass(frozen=True)
+class GridContours:
+    """The ISOLINES of a 2-D field sampled on a REGULAR grid -- :class:`Contours` for a :class:`Grid`'s array.
+
+    :class:`Contours` is the scattered form: a point set the adapter triangulates. A field a producer already
+    holds on a regular grid (a potential sampled over a mesh's bounding box) is contoured on that grid as it
+    stands; flattening it into a point set only to triangulate it again would throw away the very regularity
+    a renderer contours fastest. ``values`` and ``extent`` mean EXACTLY what they mean on :class:`Grid` --
+    row 0 at the smallest y, the extent the rectangle the cells span, a masked cell or a NaN a void the lines
+    stop at -- and are read through it, so the two shapes cannot drift apart.
+
+    Attributes:
+        values: the 2-D array, shape ``(nrows, ncols)``, as :class:`Grid`'s.
+        extent: ``(x0, x1, y0, y1)`` or ``None`` for the indices, as :class:`Grid`'s.
+        levels: how many levels to draw between the smallest and largest value, or the levels themselves.
+        color: the line color, or ``None`` for the library's own cycle.
+        width: the line width in points, or ``None`` for the library's own default.
+        alpha: opacity, ``1.0`` for opaque.
+
+    """
+
+    values: ArrayLike
+    extent: tuple[float, float, float, float] | None = None
+    levels: int | Sequence[float] = 10
+    color: str | None = None
+    width: float | None = None
+    alpha: float = 1.0
+
+    def cells(self) -> np.ma.MaskedArray:
+        """The values as a 2-D masked float array -- :meth:`Grid.cells`."""
+        return Grid(values=self.values, extent=self.extent).cells()
+
+    def span(self) -> tuple[float, float, float, float]:
+        """The rectangle the grid covers in data coordinates -- :meth:`Grid.span`."""
+        return Grid(values=self.values, extent=self.extent).span()
+
+
+@dataclass(frozen=True)
 class Vectors:
     """A vector sampled at points — the quiver: one arrow per sample, its direction and length.
 
@@ -912,6 +950,9 @@ class Frame(Protocol):
     def draw_contours(self, contours: Contours) -> None:
         """Draw *contours* as isolines, with no fill and no color bar of their own."""
 
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """PROPOSED. Draw isolines of a regular-grid field, with no fill and no color bar -- :class:`GridContours`."""
+
     def draw_vectors(self, vectors: Vectors) -> None:
         """Draw *vectors* as arrows — the quiver, one head per sample."""
 
@@ -1120,6 +1161,9 @@ class NullFrame:
         """Accepted and ignored."""
 
     def draw_contours(self, contours: Contours) -> None:
+        """Accepted and ignored."""
+
+    def draw_grid_contours(self, contours: GridContours) -> None:
         """Accepted and ignored."""
 
     def draw_vectors(self, vectors: Vectors) -> None:

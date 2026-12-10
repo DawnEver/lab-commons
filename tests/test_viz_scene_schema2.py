@@ -21,6 +21,7 @@ from lab_commons.viz import (
     Frame,
     Frame3D,
     FrameAxis,
+    GridContours,
     Image,
     Mesh,
     MeshField,
@@ -185,3 +186,35 @@ def test_bokeh_refuses_the_new_verbs_naming_the_scene_viewer() -> None:
         renderer.frame().draw_mesh_field(_field(np.arange(4.0)))
     with pytest.raises(NotImplementedError, match='draw_image is not drawn by the bokeh adapter'):
         renderer.frame().draw_image(Image(data=_PNG))
+
+
+def test_grid_contours_record_their_grid_extent_and_levels() -> None:
+    renderer = SceneRenderer()
+    values = np.arange(6.0).reshape(2, 3)
+    renderer.frame().draw_grid_contours(GridContours(values=values, extent=(0.0, 3.0, 0.0, 2.0), levels=[1.0, 2.5]))
+    document = scene(renderer)
+    verb = document['frames'][0]['verbs'][0]
+    assert verb['verb'] == 'draw_grid_contours'
+    contours = verb['arguments']['contours']
+    assert contours['type'] == 'GridContours'
+    assert contours['extent'] == [0.0, 3.0, 0.0, 2.0]
+    assert contours['levels'] == [1.0, 2.5]
+    assert decoded(document, contours['values']).tolist() == values.tolist()
+
+
+def test_grid_contours_read_values_and_extent_exactly_as_grid() -> None:
+    contours = GridContours(values=[[1.0, float('nan')], [3.0, 4.0]])
+    assert contours.span() == (-0.5, 1.5, -0.5, 1.5)
+    assert contours.cells().mask.tolist() == [[False, True], [False, False]]
+    assert contours.levels == 10
+    with pytest.raises(ValueError, match='2-D array'):
+        GridContours(values=[1.0, 2.0]).cells()
+    NullRenderer().frame().draw_grid_contours(contours)
+
+
+def test_bokeh_refuses_grid_contours_naming_the_scene_viewer() -> None:
+    pytest.importorskip('bokeh')
+    from lab_commons.viz.bokeh import BokehRenderer  # noqa: PLC0415 -- the optional adapter
+
+    with pytest.raises(NotImplementedError, match='draw_grid_contours is not drawn by the bokeh adapter'):
+        BokehRenderer().frame().draw_grid_contours(GridContours(values=[[0.0, 1.0], [1.0, 2.0]]))
