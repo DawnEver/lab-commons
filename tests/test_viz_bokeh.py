@@ -342,8 +342,8 @@ def test_affordances_are_accepted_and_draw_nothing() -> None:
     frame.draw_line(trace)
     drawn = len(frame.figure.renderers)
     frame.pickable(trace, 'a')
-    frame.handle(trace, 'b', axis='xy', bounds=((0.0, 1.0), (0.0, 1.0)))
+    frame.handle(trace, 'b', quantity='length', axis='xy', bounds=((0.0, 1.0), (0.0, 1.0)))
     frame.port(trace, 'c', kind='k')
     assert len(frame.figure.renderers) == drawn
     with pytest.raises(ValueError, match='unknown handle axis'):
-        frame.handle(trace, 'b', axis='w', bounds=(0.0, 1.0))
+        frame.handle(trace, 'b', quantity='length', axis='w', bounds=(0.0, 1.0))

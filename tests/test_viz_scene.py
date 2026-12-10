@@ -108,7 +108,7 @@ def test_each_affordance_kind_is_recorded_against_where_its_item_was_drawn() -> 
     frame.draw_line(trace)
     frame.draw_circles(circles)
     frame.pickable(trace, 'stator.slot.width')
-    frame.handle(circles[1], 'rotor.angle', axis='x', bounds=(0.0, 5.0), step=0.5)
+    frame.handle(circles[1], 'rotor.angle', quantity='angle', axis='x', bounds=(0.0, 5.0), step=0.5)
     frame.port(circles[0], 'phase.a', kind='electric')
     (recorded,) = scene(renderer)['frames']
     assert recorded['affordances'] == [
@@ -119,6 +119,7 @@ def test_each_affordance_kind_is_recorded_against_where_its_item_was_drawn() -> 
             'key': 'rotor.angle',
             'axis': 'x',
             'bounds': [0.0, 5.0],
+            'quantity': 'angle',
             'step': 0.5,
         },
         {'kind': 'port', 'item': {'verb': 2, 'element': 0}, 'key': 'phase.a', 'port': 'electric'},
@@ -131,8 +132,8 @@ def test_a_planar_drag_and_a_vector_drag_record_their_shapes() -> None:
     frame = renderer.frame()
     trace = Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]))
     frame.draw_markers(trace)
-    frame.handle(trace, 'free', axis='xy', bounds=((0.0, 1.0), (-1.0, 1.0)))
-    frame.handle(trace, 'diagonal', axis=(0.6, 0.8), bounds=(0.0, 2.0))
+    frame.handle(trace, 'free', quantity='length', axis='xy', bounds=((0.0, 1.0), (-1.0, 1.0)))
+    frame.handle(trace, 'diagonal', quantity='length', axis=(0.6, 0.8), bounds=(0.0, 2.0))
     first, second = scene(renderer)['frames'][0]['affordances']
     assert (first['axis'], first['bounds'], first['step']) == ('xy', [[0.0, 1.0], [-1.0, 1.0]], None)
     assert (second['axis'], second['bounds']) == ([0.6, 0.8], [0.0, 2.0])
@@ -143,9 +144,9 @@ def test_an_open_end_records_as_null_and_a_fully_open_drag_is_valid() -> None:
     frame = renderer.frame()
     trace = Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]))
     frame.draw_markers(trace)
-    frame.handle(trace, 'minimum', axis='x', bounds=(0.5, None))
-    frame.handle(trace, 'maximum', axis='y', bounds=(None, 2.0))
-    frame.handle(trace, 'free', axis='xy', bounds=((None, None), (0.0, None)))
+    frame.handle(trace, 'minimum', quantity='length', axis='x', bounds=(0.5, None))
+    frame.handle(trace, 'maximum', quantity='length', axis='y', bounds=(None, 2.0))
+    frame.handle(trace, 'free', quantity='length', axis='xy', bounds=((None, None), (0.0, None)))
     first, second, third = json.loads(json.dumps(scene(renderer), allow_nan=False))['frames'][0]['affordances']
     assert first['bounds'] == [0.5, None]
     assert second['bounds'] == [None, 2.0]
@@ -157,7 +158,7 @@ def test_a_space_frame_records_affordances_too() -> None:
     frame = renderer.frame_3d()
     cloud = Series(x=np.array([0.0]), y=np.array([0.0]), z=np.array([0.0]))
     frame.draw_markers(cloud)
-    frame.handle(cloud, 'lift', axis=(0.0, 0.0, 1.0), bounds=(0.0, 1.0))
+    frame.handle(cloud, 'lift', quantity='length', axis=(0.0, 0.0, 1.0), bounds=(0.0, 1.0))
     (affordance,) = scene(renderer)['frames'][0]['affordances']
     assert affordance['axis'] == [0.0, 0.0, 1.0]
 
@@ -194,4 +195,15 @@ def test_a_handle_a_client_could_not_honor_is_refused_naming_the_fix(
     trace = Series(x=np.array([0.0]), y=np.array([0.0]))
     frame.draw_line(trace)
     with pytest.raises(ValueError, match=fix):
-        frame.handle(trace, 'k', axis=axis, bounds=bounds, step=step)
+        frame.handle(trace, 'k', quantity='length', axis=axis, bounds=bounds, step=step)
+
+
+@pytest.mark.parametrize('renderer', [SceneRenderer, NullRenderer])
+def test_a_handle_without_a_named_quantity_is_refused_naming_the_fix(
+    renderer: type[SceneRenderer | NullRenderer],
+) -> None:
+    frame = renderer().frame()
+    trace = Series(x=np.array([0.0]), y=np.array([0.0]))
+    frame.draw_line(trace)
+    with pytest.raises(ValueError, match='affordance quantity is a non-empty string'):
+        frame.handle(trace, 'k', quantity='', axis='x', bounds=(0.0, 1.0))

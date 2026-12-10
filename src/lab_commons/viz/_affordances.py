@@ -7,8 +7,9 @@ page has no hands, so the drawing adapters accept and ignore it, and the recordi
 (:mod:`lab_commons.viz.scene`) records it for a client that draws for itself. Three kinds:
 
 - ``pickable(item, key)`` -- the item answers a pick with *key*.
-- ``handle(item, key, axis=, bounds=, step=)`` -- the item may be dragged along *axis* within *bounds*; a drag
-  yields ``(key, value)``; the client previews locally and commits once, on release.
+- ``handle(item, key, axis=, bounds=, quantity=, step=)`` -- the item may be dragged along *axis* within *bounds*;
+  a drag yields ``(key, value)``, a value of the named physical *quantity* in SI;
+  the client previews locally and commits once, on release.
 - ``port(item, key, kind=)`` -- a connection end; two ports connect into ``(key_a, key_b)``.
 
 *key* and *kind* are OPAQUE strings the producer chooses (a parameter path, a terminal name): the client hands
@@ -93,15 +94,18 @@ def handle(
     *,
     axis: Axis,
     bounds: Bounds,
+    quantity: str,
     step: float | None = None,
     dimensions: int = 2,
 ) -> dict[str, object]:
-    """The handle annotation on *item*, checked: ``{kind, item, key, axis, bounds, step}``.
+    """The handle annotation on *item*, checked: ``{kind, item, key, axis, bounds, quantity, step}``.
 
     *bounds* is ``(low, high)`` along *axis* -- a coordinate for ``'x'`` / ``'y'``, the distance along the vector
     for a unit vector -- and ``((x_low, x_high), (y_low, y_high))`` for ``'xy'``. Either end may be ``None``: that
     side is open (recorded as JSON ``null``); a fully open interval is a valid drag. *step*, when given, is the
-    positive increment a drag snaps to.
+    positive increment a drag snaps to. *quantity* names the physical quantity the dragged value is (``'length'``,
+    ``'angle'``, ...): the caller's word, opaque here, so a client shows and converts the value without guessing;
+    the value and *bounds* stay in SI.
     """
     direction = _direction(axis, dimensions)
     if direction == 'xy':
@@ -124,6 +128,7 @@ def handle(
         'key': _text('key', key),
         'axis': direction,
         'bounds': interval,
+        'quantity': _text('quantity', quantity),
         'step': step,
     }
 

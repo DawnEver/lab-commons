@@ -827,7 +827,9 @@ class Frame(Protocol):
     def pickable(self, item: object, key: str) -> None:
         """PROPOSED. A client may pick *item* -- a primitive a draw verb of this frame drew; a pick yields *key*."""
 
-    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
         """PROPOSED. A client may drag *item* along *axis* within *bounds*; a drag yields ``(key, value)``.
 
         *axis* is ``'x'``, ``'y'``, ``'xy'`` or a unit vector; the client previews locally and commits once,
@@ -1022,9 +1024,11 @@ class NullFrame:
         """Checked by the shared rule, then ignored: a picture has no hands."""
         _affordances.pickable(item, key)
 
-    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
         """Checked by the shared rule, then ignored: a picture has no hands."""
-        _affordances.handle(item, key, axis=axis, bounds=bounds, step=step)
+        _affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step)
 
     def port(self, item: object, key: str, *, kind: str) -> None:
         """Checked by the shared rule, then ignored: a picture has no hands."""

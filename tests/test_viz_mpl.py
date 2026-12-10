@@ -470,13 +470,13 @@ def test_affordances_are_accepted_and_draw_nothing() -> None:
     frame.draw_line(trace)
     drawn = len(frame.axes.get_children())
     frame.pickable(trace, 'a')
-    frame.handle(trace, 'b', axis='y', bounds=(0.0, 1.0))
+    frame.handle(trace, 'b', quantity='length', axis='y', bounds=(0.0, 1.0))
     frame.port(trace, 'c', kind='k')
     assert len(frame.axes.get_children()) == drawn
     space = renderer.frame_3d()
     space.pickable(trace, 'a')
-    space.handle(trace, 'b', axis=(0.0, 0.0, 1.0), bounds=(0.0, 1.0))
+    space.handle(trace, 'b', quantity='length', axis=(0.0, 0.0, 1.0), bounds=(0.0, 1.0))
     space.port(trace, 'c', kind='k')
     with pytest.raises(ValueError, match='inverted or empty'):
-        frame.handle(trace, 'b', axis='x', bounds=(1.0, 0.0))
+        frame.handle(trace, 'b', quantity='length', axis='x', bounds=(1.0, 0.0))
     renderer.close()

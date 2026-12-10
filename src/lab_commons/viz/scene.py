@@ -25,8 +25,9 @@ the drawing adapters check and ignore them). The producer names the item by pass
 of the same frame took, and the record names it by POSITION: the draw verb's index in ``verbs`` and, when that verb
 took a sequence (``parts``, ``circles``, ...), the member's index in it -- so no draw verb grew an id. Beyond
 ``{kind, item, key}`` a ``handle`` carries ``axis`` (``"x"`` | ``"y"`` | ``"xy"`` | a unit vector), ``bounds``
-(``[low, high]``, or ``[[x_low, x_high], [y_low, y_high]]`` for ``"xy"``; an open end is ``null``) and
-``step`` (a positive increment or ``null``); a drag yields ``(key, value)``, previewed by the client and committed
+(``[low, high]``, or ``[[x_low, x_high], [y_low, y_high]]`` for ``"xy"``; an open end is ``null``),
+``quantity`` (the caller's name of the physical quantity the value is; value and bounds stay SI) and ``step``
+(a positive increment or ``null``); a drag yields ``(key, value)``, previewed by the client and committed
 once, on release. A ``port`` carries ``port``, the producer's opaque connection kind; two ports connect into
 ``(key_a, key_b)``.
 
@@ -249,9 +250,11 @@ class SceneFrame(_Recording):
         """Check by the shared rule and record ``pickable`` as an affordance; nothing is drawn."""
         self._annotate(_affordances.pickable(item, key))
 
-    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
         """Check by the shared rule and record ``handle`` as an affordance; nothing is drawn."""
-        self._annotate(_affordances.handle(item, key, axis=axis, bounds=bounds, step=step))
+        self._annotate(_affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step))
 
     def port(self, item: object, key: str, *, kind: str) -> None:
         """Check by the shared rule and record ``port`` as an affordance; nothing is drawn."""
@@ -317,9 +320,13 @@ class SceneFrame3D(_Recording):
         """Check by the shared rule and record ``pickable`` as an affordance; nothing is drawn."""
         self._annotate(_affordances.pickable(item, key))
 
-    def handle(self, item: object, key: str, *, axis: Axis, bounds: Bounds, step: float | None = None) -> None:
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
         """Check by the shared rule and record ``handle`` as an affordance; nothing is drawn."""
-        self._annotate(_affordances.handle(item, key, axis=axis, bounds=bounds, step=step, dimensions=3))
+        self._annotate(
+            _affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step, dimensions=3)
+        )
 
     def port(self, item: object, key: str, *, kind: str) -> None:
         """Check by the shared rule and record ``port`` as an affordance; nothing is drawn."""
