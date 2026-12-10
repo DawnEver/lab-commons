@@ -51,6 +51,8 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     billed = false                       # true: every job here spends money
     qos = "free"                         # optional: the QOS this account asks where [qos] maps no partition
     budget = { core_time = "1000 h", since = 2026-01-01, until = 2028-01-01 }   # TOTAL core time, until exclusive
+    cores = 90                           # optional: the most cores this account's CI parts hold at once
+    request_cores = 16                   # optional: the most cores its test REQUESTS hold at once
 
     [[hpc.grant]]
     user = "me"
@@ -59,8 +61,11 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     role = "research"                    # matched against [hpc] reach
     owner = "A. Person"                  # optional: who holds the account
     priority = 0                         # optional; breaks a tie between equally fast grants
-    concurrent_cores = 16                # optional: the most cores its pending + running jobs hold at once;
-                                         # default 16 on a "verification" grant, none (quota only) on any other
+    concurrent_cores = 16                # optional override: the most cores its pending + running jobs hold at
+                                         # once; else its slurm account's cores, else 16 on a "verification"
+                                         # grant, none (quota only) on any other
+    request_cores = 8                    # optional override of the request cap: else its slurm account's, else
+                                         # [hpc] request_cores, else 16
 
     [hpc.paging]                         # optional; undeclared, placement ignores size and region
     page_cpus = 8                        # one page: a SMALL task fits it
@@ -126,6 +131,10 @@ VERIFICATION_ROLE: Final = 'verification'
 #: 2026-12-04 "16 cores because verification's main job is testing -- research accounts get no cap"). A grant of
 #: any other role has no ceiling unless it declares one.
 DEFAULT_VERIFICATION_CONCURRENT_CORES: Final = 16
+#: The cores test REQUESTS made outside CI (``forge request``, seat-filed runs) may hold at once on a grant when
+#: neither the grant, its Slurm account nor ``[hpc] request_cores`` declares one (user 2026-12-10, translated:
+#: "16 cores is the cap for test requests allowed outside CI"); CI parts read the account's ``cores``.
+DEFAULT_REQUEST_CORES: Final = 16
 
 #: The rule a refusal of an unreached account names.
 ACCESS_RULE: Final = 'HPC-ACCESS-BY-ROLE'
@@ -285,8 +294,17 @@ class Grant:
     #: The most cores this account's pending and running jobs may hold at once; admission and every throttle
     #: are held to it (:func:`lab_commons.hpc.plan.headroom`), the cluster's own quota still binding below it.
     #: A declared ``verification`` grant carries :data:`DEFAULT_VERIFICATION_CONCURRENT_CORES` unless it says
-    #: otherwise; ``None`` -- any other role undeclared, or a grant built in code -- is no ceiling beyond the quota.
+    #: otherwise; a Slurm account's declared ``cores`` (D182/D183, 2026-12-10: a limit of the ACCOUNT, derived
+    #: for each grant on it) binds every grant on it; ``None`` -- any other role undeclared, or a grant built in
+    #: code -- is no ceiling beyond the quota.
     concurrent_cores: int | None = None
+    #: Where :attr:`concurrent_cores` came from, as a refusal names it (``"uon-free cores = 90"``); ``''``: none.
+    concurrent_cores_source: str = ''
+    #: The most cores this account's test REQUESTS (outside CI) may hold at once: the grant's ``request_cores``,
+    #: else its Slurm account's, else ``[hpc] request_cores``, else :data:`DEFAULT_REQUEST_CORES`.
+    request_cores: int = DEFAULT_REQUEST_CORES
+    #: Where :attr:`request_cores` came from, as a refusal names it (``"request_cores = 16 (family default)"``).
+    request_cores_source: str = ''
     #: The QOS this Slurm account asks wherever :attr:`qos` maps no partition (``uon-free`` holds only ``free``).
     account_qos: str = ''
 
@@ -392,7 +410,9 @@ class Machine:
 
 
 #: The keys a ``[[hpc.grant]]`` table may carry: who, which cluster and account, its role. The rest is the cluster's.
-_GRANT_KEYS: Final = frozenset({'user', 'cluster', 'slurm_account', 'role', 'owner', 'priority', 'concurrent_cores'})
+_GRANT_KEYS: Final = frozenset(
+    {'user', 'cluster', 'slurm_account', 'role', 'owner', 'priority', 'concurrent_cores', 'request_cores'}
+)
 #: The keys of one ``[hpc.clusters.<name>]``.
 _CLUSTER_KEYS: Final = frozenset(
     {'hosts', 'partitions', 'qos', 'setup', 'exclude_nodes', 'architecture', 'root', 'slurm_accounts'}
@@ -400,14 +420,25 @@ _CLUSTER_KEYS: Final = frozenset(
 #: What a node name may not hold: ``--exclude`` is comma-joined, and a hostlist range would never match a probed name.
 _NOT_IN_A_NODE_NAME: Final = re.compile(r'[\s,\[\]]')
 #: The keys of one ``[hpc.clusters.<name>.slurm_accounts.<account>]``.
-_ACCOUNT_KEYS: Final = frozenset({'billed', 'budget', 'qos'})
+_ACCOUNT_KEYS: Final = frozenset({'billed', 'budget', 'qos', 'cores', 'request_cores'})
 #: Unit-suffixed keys retired by the 2026-11-25 ruling, refused with the line that replaces them; never read.
 _BUDGET_RENAMED: Final = {'core_hours': Renamed('core_time', 'h')}
 _PAGING_RENAMED: Final = {'page_mem_gb': Renamed('page_mem', 'GiB'), 'movable_minutes': Renamed('movable', 'min')}
 _GIB: Final = 1024**3
 #: The keys of ``[hpc]``.
 _HPC_KEYS: Final = frozenset(
-    {'reach', 'session_reach', 'session_verifier', 'clusters', 'cluster_reach', 'grant', 'paging', 'roles', 'ssh'}
+    {
+        'reach',
+        'session_reach',
+        'session_verifier',
+        'clusters',
+        'cluster_reach',
+        'grant',
+        'paging',
+        'roles',
+        'ssh',
+        'request_cores',
+    }
 )
 
 
@@ -421,13 +452,23 @@ def _refuse_keys(raw: Mapping[str, Any], known: frozenset[str], where: str, sour
         raise ValueError(msg)
 
 
-def _account(facts: object, where: str, source: str) -> tuple[bool, Budget | None, str]:
+def _cores(value: object, where: str, source: str) -> int | None:
+    """*value* as a core ceiling: ``None`` (undeclared) or a whole number >= 1, else refused naming *where*."""
+    if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 1):
+        msg = f'{source}: {where} is a whole number of cores >= 1, got {value!r}'
+        raise ValueError(msg)
+    return value
+
+
+def _account(facts: object, where: str, source: str) -> tuple[bool, Budget | None, str, int | None, int | None]:
     billed, budget = _billing(facts, where, source)
     qos = facts.get('qos', '')  # type: ignore[union-attr] -- _billing proved a dict
     if not isinstance(qos, str):
         msg = f'{source}: {where} qos names the one QOS this account asks (qos = "free"), got {qos!r}'
         raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
-    return billed, budget, qos
+    cores = _cores(facts.get('cores'), f'{where} cores', source)  # type: ignore[union-attr]
+    requests = _cores(facts.get('request_cores'), f'{where} request_cores', source)  # type: ignore[union-attr]
+    return billed, budget, qos, cores, requests
 
 
 def _billing(facts: object, where: str, source: str) -> tuple[bool, Budget | None]:
@@ -462,7 +503,7 @@ def _exclude_nodes(value: object, where: str, source: str) -> None:
 
 
 def _clusters(raw: object, source: str) -> dict[str, dict[str, Any]]:
-    """Each declared cluster's table, its Slurm accounts resolved to ``{account: (billed, budget, qos)}``."""
+    """Each declared cluster's table, its Slurm accounts resolved to (billed, budget, qos, cores, request_cores)."""
     if not isinstance(raw, dict) or not all(isinstance(table, dict) for table in raw.values()):
         msg = f'{source}: [hpc.clusters] holds one [hpc.clusters.<name>] table per cluster'
         raise ValueError(msg)
@@ -480,7 +521,9 @@ def _clusters(raw: object, source: str) -> dict[str, dict[str, Any]]:
     return clusters
 
 
-def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], source: str) -> Grant:
+def _grant(
+    raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], source: str, family_requests: int | None = None
+) -> Grant:
     _refuse_keys(raw, _GRANT_KEYS, '[[hpc.grant]]', source)
     user, name, account = raw.get('user', ''), raw.get('cluster', ''), raw.get('slurm_account', '')
     if not raw.get('role'):
@@ -496,12 +539,9 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
             f'[hpc.clusters.{name}] slurm_accounts {sorted(cluster["slurm_accounts"])}'
         )
         raise ValueError(msg)
-    billed, budget, account_qos = cluster['slurm_accounts'][account]
-    capped = DEFAULT_VERIFICATION_CONCURRENT_CORES if raw['role'] == VERIFICATION_ROLE else None
-    cores = raw.get('concurrent_cores', capped)
-    if cores is not None and (not isinstance(cores, int) or isinstance(cores, bool) or cores < 1):
-        msg = f'{source}: [[hpc.grant]] {user!r} concurrent_cores is a whole number of cores >= 1, got {cores!r}'
-        raise ValueError(msg)
+    billed, budget, account_qos, account_cores, account_requests = cluster['slurm_accounts'][account]
+    cores, said = _ceiling(raw, account, account_cores, source)
+    requests, requests_said = _request_cap(raw, account, account_requests, family_requests, source)
     return Grant(
         user=user,
         hosts=tuple(cluster['hosts']),
@@ -520,7 +560,39 @@ def _grant(raw: dict[str, Any], clusters: Mapping[str, Mapping[str, Any]], sourc
         root=cluster.get('root', '').replace('{user}', user),
         owner=raw.get('owner', ''),
         concurrent_cores=cores,
+        concurrent_cores_source=said,
+        request_cores=requests,
+        request_cores_source=requests_said,
     )
+
+
+def _ceiling(raw: Mapping[str, Any], account: str, account_cores: int | None, source: str) -> tuple[int | None, str]:
+    """A grant's concurrent-core ceiling and where it came from (D182/D183).
+
+    Its own ``concurrent_cores`` override, else its Slurm account's ``cores``, else the role default.
+    """
+    own = _cores(raw.get('concurrent_cores'), f'[[hpc.grant]] {raw.get("user", "")!r} concurrent_cores', source)
+    if own is not None:
+        return own, f'[[hpc.grant]] concurrent_cores = {own}'
+    if account_cores is not None:
+        return account_cores, f'{account} cores = {account_cores}'
+    if raw['role'] == VERIFICATION_ROLE:
+        return DEFAULT_VERIFICATION_CONCURRENT_CORES, f'verification default {DEFAULT_VERIFICATION_CONCURRENT_CORES}'
+    return None, ''
+
+
+def _request_cap(
+    raw: Mapping[str, Any], account: str, account_cap: int | None, family_cap: int | None, source: str
+) -> tuple[int, str]:
+    """A grant's request cap and where it came from: its own, else its account's, else the family's, else 16."""
+    own = _cores(raw.get('request_cores'), f'[[hpc.grant]] {raw.get("user", "")!r} request_cores', source)
+    if own is not None:
+        return own, f'[[hpc.grant]] request_cores = {own}'
+    if account_cap is not None:
+        return account_cap, f'{account} request_cores = {account_cap}'
+    if family_cap is not None:
+        return family_cap, f'[hpc] request_cores = {family_cap}'
+    return DEFAULT_REQUEST_CORES, f'request_cores = {DEFAULT_REQUEST_CORES} (family default)'
 
 
 def _roles_list(value: object) -> bool:
@@ -593,7 +665,8 @@ def declared_grants(table: dict[str, Any] | None = None) -> tuple[tuple[Grant, .
         msg = f'{source}: [hpc.roles] holds one [hpc.roles.<name>] table per role'
         raise ValueError(msg)
     clusters = _clusters(raw.get('clusters', {}), source)
-    grants = tuple(_grant(g, clusters, source) for g in raw.get('grant', []))
+    family_requests = _cores(raw.get('request_cores'), '[hpc] request_cores', source)
+    grants = tuple(_grant(g, clusters, source, family_requests) for g in raw.get('grant', []))
     if not grants:
         msg = f'{source}: no [[hpc.grant]] -- this machine reaches no account'
         raise ValueError(msg)

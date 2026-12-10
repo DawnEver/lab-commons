@@ -402,8 +402,9 @@ def plan_on(
         held = ', '.join(f'{tag or "untagged"}={h.cpus:g}' for tag, h in sorted(snapshot.usage.items()))
         msg = (
             f'{grant.name}: headroom {room} CPU < {cost.cpus} per item '
-            f'(quota {snapshot.quota.cpus}, concurrent_cores {grant.concurrent_cores}, held {held or "nothing"}); '
-            "it waits for held cores to end, or the grant's concurrent_cores is raised in its [[hpc.grant]]"
+            f'(quota {snapshot.quota.cpus}, concurrent_cores {grant.concurrent_cores} '
+            f'from {grant.concurrent_cores_source or "nothing"}, held {held or "nothing"}); '
+            'it waits for held cores to end, or the ceiling is raised where it comes from'
         )
         raise Unplaceable(msg)
     try:

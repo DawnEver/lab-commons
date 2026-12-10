@@ -122,6 +122,7 @@ def _grant(**extra: object) -> str:
         (_grant().replace('cluster = "c"', 'cluster = "elsewhere"'), 'names cluster'),
         (_grant().replace('{ s = {', '{ t = {'), 'names slurm_account'),
         (_grant().replace('billed = false', _BUDGETED), 'a budget belongs to a billed account'),
+        (_grant().replace('billed = false', 'billed = false, cores = 0'), 'cores is a whole number of cores >= 1'),
         (_grant().replace('reach = ["r"]\n', ''), 'reach must list the roles'),
         (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = "comp047"'), r'\] exclude_nodes lists'),
         (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [""]'), r'\] exclude_nodes lists'),
@@ -268,6 +269,34 @@ def test_only_a_verification_grant_is_capped_by_default_and_a_declared_ceiling_w
     assert load_grants(tomllib.loads(_grant())).grants[0].concurrent_cores is None, 'research: quota only'
     assert load_grants(tomllib.loads(_grant(concurrent_cores='48'))).grants[0].concurrent_cores == 48
     assert load_grants(tomllib.loads(_verification(concurrent_cores='32'))).grants[0].concurrent_cores == 32
+
+
+def test_a_grants_ceiling_derives_from_its_slurm_account_and_names_its_source() -> None:
+    """D182/D183 (2026-12-10): the core limit is a fact of the Slurm ACCOUNT, derived per grant, never per grant."""
+    declared = _verification().replace('billed = false', 'billed = false, cores = 90')
+    verifier = load_grants(tomllib.loads(declared)).grants[0]
+    assert (verifier.concurrent_cores, verifier.concurrent_cores_source) == (90, 's cores = 90')
+    research = load_grants(tomllib.loads(declared.replace('"verification"', '"r"'))).grants[0]
+    assert research.concurrent_cores == 90, "the account's limit binds every role on it"
+    override = load_grants(tomllib.loads(declared + 'concurrent_cores = 32\n')).grants[0]
+    assert (override.concurrent_cores, override.concurrent_cores_source) == (32, '[[hpc.grant]] concurrent_cores = 32')
+    default = load_grants(tomllib.loads(_verification())).grants[0]
+    assert (default.concurrent_cores, default.concurrent_cores_source) == (16, 'verification default 16')
+
+
+def test_the_request_cap_is_its_own_field_derived_grant_then_account_then_family() -> None:
+    """User 2026-12-10: 16 cores caps test requests OUTSIDE CI; CI parts read the account's ``cores``."""
+    declared = _verification().replace('billed = false', 'billed = false, cores = 90')
+    plain = load_grants(tomllib.loads(declared)).grants[0]
+    assert (plain.request_cores, plain.request_cores_source) == (16, 'request_cores = 16 (family default)')
+    assert plain.concurrent_cores == 90, 'CI still reads the account cores'
+    family = load_grants(tomllib.loads('request_cores = 12' + chr(10) + declared)).grants[0]
+    assert (family.request_cores, family.request_cores_source) == (12, '[hpc] request_cores = 12')
+    account = declared.replace('cores = 90', 'cores = 90, request_cores = 10')
+    by_account = load_grants(tomllib.loads(account)).grants[0]
+    assert (by_account.request_cores, by_account.request_cores_source) == (10, 's request_cores = 10')
+    own = load_grants(tomllib.loads(account + 'request_cores = 8' + chr(10))).grants[0]
+    assert (own.request_cores, own.request_cores_source) == (8, '[[hpc.grant]] request_cores = 8')
 
 
 # -- allocation ------------------------------------------------------------------------------------------
