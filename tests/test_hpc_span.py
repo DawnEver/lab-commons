@@ -533,8 +533,10 @@ FREE7 = Grant(user='b', hosts=('b',), slurm_account='acct-free', partitions=('de
 def test_a_free_grant_dropped_from_the_candidates_is_not_an_outage(tmp_path: Path) -> None:
     """``_place`` drops a grant whose tree cannot be built: costed still takes only a wall free cannot hold."""
     machine, logins = _paid()
-    with pytest.raises(ValueError, match='free tier holds this work'):
+    with pytest.raises(ValueError, match='free tier holds this work') as refused:
         jobs.tiered(_config(tmp_path), 4, (COSTED,), machine=machine, reach=_reach(logins))
+    assert 'is not for that' not in str(refused.value), 'the refusal names its door'
+    assert 'policy] grants' in str(refused.value)
     placed = jobs.tiered(_config(tmp_path, LONG), 4, (COSTED,), machine=machine, reach=_reach(logins))
     assert [p.grant for p in placed] == [COSTED]
 
@@ -729,3 +731,15 @@ def test_a_fresh_submission_is_not_settled_but_unknown_is_not_active_for_retry_a
     assert not jobs.settled([(NEAR.name, {'UNKNOWN': 1})])
     assert jobs.settled([(NEAR.name, {'COMPLETED': 1, 'FAILED': 1})]), 'PLANTED CONTROL: terminal is settled'
     assert 'UNKNOWN' not in jobs.ACTIVE
+
+
+def test_two_free_accounts_one_on_a_costed_qos_are_one_free_tier_never_called_billed(tmp_path: Path) -> None:
+    """User ruling 2026-11-12: an account NAMED costed, under QOS costed, declared billed = false is free."""
+    logins = {'near': _Login('near'), 'b': _Login('b', cluster=HOLDS_COSTED)}
+    machine = Machine(session=None, grants=(NEAR, FREE7))
+    assert not any(g.billed for g in machine.grants)
+    assert [p.grant for p in jobs.plan_job(_config(tmp_path, LONG), 4, machine, _reach(logins))] == [FREE7]
+    with pytest.raises(Unplaceable) as refused:
+        jobs.plan_job(_config(tmp_path, Cost(cpus=500, mem_gb=2, seconds=600)), 4, machine, _reach(logins))
+    assert 'billed' not in str(refused.value)
+    assert 'charged' not in str(refused.value)
