@@ -232,8 +232,9 @@ def _in_items(placement: Placement, grant: Grant, shape: _Shape, config: Config,
 def _wider_nodes(cpus: int, grant: Grant, snapshot: Snapshot) -> str | None:
     """Why an exclusive task of *cpus* may not run on *grant*: a node of its partitions is wider; else ``None``.
 
-    Slurm charges an exclusive task its WHOLE node, so a task priced below the node's CPUs would spend quota
-    the plan never counted. A narrower node cannot hold the task at all, so it is no risk.
+    Slurm allocates an exclusive task its WHOLE node and counts it against the account's quota (free or billed),
+    so a task priced below the node's CPUs would spend quota the plan never counted. A narrower node cannot
+    hold the task at all, so it is no risk.
     """
     names = set(grant.cluster().partitions or snapshot.partitions)
     wider = {
@@ -244,7 +245,8 @@ def _wider_nodes(cpus: int, grant: Grant, snapshot: Snapshot) -> str | None:
     if not wider:
         return None
     return (
-        f'{grant.name}: an exclusive task of {cpus} CPU would be charged a whole {max(wider)}-CPU node; '
+        f'{grant.name}: an exclusive task of {cpus} CPU would hold a whole {max(wider)}-CPU node, counted against '
+        f'the account in full; '
         f'set [cost] cpus to the node, or cut it into lanes with [task] lane_domains'
     )
 
@@ -307,7 +309,10 @@ def tiered(
     if holders:
         mine = [(g, s) for g, s in holders if g in grants]
         if not mine:
-            msg = 'the free tier holds this work but none of its grants is a candidate; billed is not for that'
+            msg = (
+                'the free tier holds this work but none of its grants is a candidate, and a billed grant runs only '
+                'what no free grant can hold; name a free grant in [policy] grants'
+            )
             raise ValueError(msg)
         return over(mine)
     if not billed:
