@@ -34,10 +34,12 @@ declared ``stamp`` inside the keyed build, right after ``build`` (a stamp that f
 declared ``check`` in EVERY sha's tree before any part runs: a native missing its stamp or stamped for other inputs
 stops the run with :data:`lab_commons.hpc.shell.BUILD_FAILED`. ``stamp`` is part of the native key, so a build made
 before its stamp was declared is never reused unstamped. They are declared together or not at all.
-UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`, every consumer benefits with no config): the consumer's
-:data:`NATIVE_SPEC` door names its one editable native, its inputs, build, stamp and check, and the shared
-lock-keyed env skips that package (``--no-install-package``) so no sha imports another tree's build. A repo with a
-native whose spec cannot be derived is refused before any part runs; a declared ``native`` table overrides.
+UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`, every consumer benefits with no config) IN PROCESS from
+the commit's files read by ``git show`` -- the workstation runs no interpreter for it (user ruling 2026-10-09): the
+one editable path source (or the root project) with a ``Cargo.toml`` is the native, its cargo workspace its input,
+:data:`NATIVE_STAMP`/:data:`NATIVE_CHECK` its stamp and check, and the shared lock-keyed env skips that package
+(``--no-install-package``) so no sha imports another tree's build. A repo with a native whose spec cannot be derived is
+refused before any part runs; a declared ``native`` table overrides.
 
 A key is a SHA-256 over the git object ids of the declared inputs AT THE COMMIT (``git rev-parse
 <sha>:<path>`` -- a read-only call; an absent path keys as absent) plus the build command and the
@@ -53,14 +55,13 @@ the first, because the venv was keyed by the tree alone.
 from __future__ import annotations
 
 import hashlib
-import json
 import math
+import posixpath
 import shutil
-import sys
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import lab_commons.launch as _door
 from lab_commons.extras import sync_command
@@ -68,7 +69,7 @@ from lab_commons.hpc.declared import InvalidDeclaration, kit_tables
 from lab_commons.quantity import QuantityRefused, Renamed, form, parse, refuse_renamed
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
 __all__ = [
     'FULL',
@@ -86,9 +87,10 @@ __all__ = [
 ]
 
 _GIT: Final = shutil.which('git') or 'git'
-#: The consumer's door printing its DERIVED native spec at a commit (dev-lab ``nativespec``), run as a subprocess:
-#: lab-commons never imports dev-lab. Absent (a repo off dev-lab), a repo tracking no ``Cargo.toml`` has no native.
-NATIVE_SPEC: list[str] = [sys.executable, '-m', 'dev_lab.dev.nativespec', '--at']
+#: The doors a DERIVED native is stamped with and checked by on the cluster (the family's ``buildidentity``):
+#: command lines run in the job, never here -- lab-commons neither imports nor runs dev-lab on the workstation.
+NATIVE_STAMP: Final = 'python -m dev_lab.dev.buildidentity --stamp-target "$LAB_CI_NATIVE"'
+NATIVE_CHECK: Final = 'python -m dev_lab.dev.buildidentity --check-target "$LAB_CI_NATIVE"'
 
 #: Hex digits of a build key -- enough to never collide among one user's builds, short in a path.
 _KEY_HEX: Final = 24
@@ -395,47 +397,82 @@ def _oids(repo: Path, sha: str, paths: tuple[str, ...]) -> dict[str, str]:
     return out
 
 
-def _tracks_cargo(repo: Path, sha: str) -> bool:
-    listed = _door.run(
-        [_GIT, '-C', str(repo), 'ls-tree', '-r', '--name-only', sha],
+def _show(repo: Path, sha: str, path: str) -> str | None:
+    """The text of *path* at commit *sha* (a read-only ``git show``); ``None`` when the commit does not carry it."""
+    done = _door.run(
+        [_GIT, '-C', str(repo), 'show', f'{sha}:{path}'],
         capture_output=True,
         text=True,
         encoding='utf-8',
-        check=True,
-    ).stdout
-    return any(name.rsplit('/', 1)[-1] == 'Cargo.toml' for name in listed.splitlines())
+        check=False,
+    )
+    return None if done.returncode else str(done.stdout)
+
+
+def _cargo_root(read: Callable[[str], str | None], source: str) -> tuple[str, bool]:
+    """The cargo workspace enclosing *source* (else *source*), and whether *source* is a cargo native at all."""
+
+    def manifest(here: str) -> str | None:
+        return read(posixpath.join(here, 'Cargo.toml') if here != '.' else 'Cargo.toml')
+
+    here = source
+    while True:
+        if '[workspace]' in (manifest(here) or ''):
+            return here, True
+        if here == '.':
+            break
+        here = posixpath.dirname(here) or '.'
+    return source, manifest(source) is not None
 
 
 def derived_native(repo: Path, sha: str, builds: Builds) -> Builds:
-    """*builds* with the native the consumer's :data:`NATIVE_SPEC` door derives at *sha*; as is when it has none.
+    """*builds* with the native derived from commit *sha*'s own files; as is when it has none.
+
+    The candidates are the root project (unless ``[tool.uv] package = false``) and every editable ``path`` source;
+    one with a ``Cargo.toml`` is a native, keyed by its whole cargo workspace (``Cargo.lock`` included).
 
     Raises:
-        InvalidDeclaration: the repo has a native (the door refused, or is absent while the commit tracks a
-            ``Cargo.toml``) but no spec follows -- a run would import another tree's build or none.
+        InvalidDeclaration: more than one editable native -- the cluster builds one per run, so no spec follows.
 
     """
-    done = _door.run([*NATIVE_SPEC, sha], cwd=repo, capture_output=True, text=True, encoding='utf-8', check=False)
-    door = ' '.join(['python', *NATIVE_SPEC[1:], sha])
-    if done.returncode:
-        if 'No module named' in str(done.stderr) and not _tracks_cargo(repo, sha):
-            return builds
-        why = (str(done.stderr).strip().splitlines() or ['no output'])[-1]
+
+    def read(path: str) -> str | None:
+        return _show(repo, sha, path)
+
+    text = read('pyproject.toml')
+    if text is None:
+        return builds
+    doc = tomllib.loads(text)
+    uv: dict[str, Any] = doc.get('tool', {}).get('uv', {})
+    candidates: dict[str, str] = {}
+    if isinstance(own := doc.get('project', {}).get('name'), str) and uv.get('package', True) is not False:
+        candidates[own] = '.'
+    for name, row in uv.get('sources', {}).items():
+        if isinstance(row, dict) and row.get('editable') and isinstance(path := row.get('path'), str):
+            candidates[name] = posixpath.normpath(path)
+    natives = {
+        name: (source, root)
+        for name, source in candidates.items()
+        for root, native in [_cargo_root(read, source)]
+        if native
+    }
+    if len(natives) > 1:
         msg = (
-            f'{sha[:12]} has a native the cluster cannot derive a build for ({door} exited {done.returncode}: {why}), '
-            'so a run would import another tree`s native or none. Door: make that door print the spec (dev-lab '
-            'nativespec), or declare [tool.lab_commons.hpc] native = {inputs, build, stamp, check}'
+            f'{sha[:12]} has {len(natives)} editable natives ({", ".join(sorted(natives))}): the cluster builds one '
+            'native per run, so no spec follows. Door: declare [tool.lab_commons.hpc] native = '
+            '{inputs, build, stamp, check}'
         )
         raise InvalidDeclaration(msg)
-    spec = json.loads(done.stdout or '{}')
-    if not spec:
+    if not natives:
         return builds
+    ((package, (source, root)),) = natives.items()
     return replace(
         builds,
-        native_inputs=tuple(spec['inputs']),
-        native_build=spec['build'],
-        native_stamp=spec['stamp'],
-        native_check=spec['check'],
-        install=f'{builds.install} --no-install-package {spec["package"]}',
+        native_inputs=(root,),
+        native_build=f'uv pip install -q --no-deps --target "$LAB_CI_NATIVE" ./{source}',
+        native_stamp=NATIVE_STAMP,
+        native_check=NATIVE_CHECK,
+        install=f'{builds.install} --no-install-package {package}',
     )
 
 
