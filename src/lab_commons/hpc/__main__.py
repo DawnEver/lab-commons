@@ -81,8 +81,8 @@ from lab_commons.hpc.jobs import (
     selected_items,
     settled,
     shard_counts,
-    shard_counts_of,
     status_lines,
+    status_view,
     submit_job,
     unsettled,
 )
@@ -262,30 +262,36 @@ def _selection(only: str | None) -> list[int] | None:
 
 def _status_view(
     configs: list[Config], records: list[dict[str, Any]], machine: Machine, reach: Reach
-) -> tuple[list[str], bool]:
-    """One line per placement of every job (prefixed by its job file when several), and whether all are settled."""
-    found = shard_counts_of(records, machine, reach)
+) -> tuple[list[str], list[str], bool]:
+    """Each placement's line (prefixed by its job file when several), the grants' notes, whether all are settled.
+
+    The notes say why pending shards wait: the limits that apply and what the account runs and queues.
+    """
+    view = status_view(records, machine, reach)
     named = len(configs) > 1
     lines = [
         f'{config.source.stem if config.source else "job"}: {line}' if named else line
-        for config, rows in zip(configs, found, strict=True)
-        for line in status_lines(rows)
+        for config, rows in zip(configs, view.lines, strict=True)
+        for line in rows
     ]
-    return lines, all(settled(rows) for rows in found)
+    return lines, view.notes, all(settled(rows) for rows in view.found)
 
 
 def _status(configs: list[Config], machine: Machine, reach: Reach, *, watch_minutes: float | None) -> int:
-    """``status``: every job's shards now; with *watch_minutes*, block until any line changes -- bounded."""
+    """``status``: every job's shards now and why the pending ones wait; *watch_minutes* blocks until a line changes.
+
+    Bounded. Only placement lines count as a change: a grant's notes (its account's load) move every poll.
+    """
     records = [_record(config) for config in configs]
-    lines, done = _status_view(configs, records, machine, reach)
-    for line in lines:
+    lines, notes, done = _status_view(configs, records, machine, reach)
+    for line in (*lines, *notes):
         _out(line)
     if watch_minutes is None or done:
         return 0
     poll = min(config.policy.poll_seconds for config in configs)
     for _ in range(max(1, int(watch_minutes * 60 // poll))):
         _sleep(poll)
-        now, _done = _status_view(configs, records, machine, reach)
+        now, _notes, _done = _status_view(configs, records, machine, reach)
         changed = [line for line in now if line not in lines]
         if changed:
             for line in changed:
