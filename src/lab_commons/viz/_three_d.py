@@ -39,7 +39,7 @@ from numpy.typing import ArrayLike
 
 from lab_commons.viz import _affordances
 from lab_commons.viz._affordances import Axis, Bounds
-from lab_commons.viz._arrays import PerFrame, at_frame
+from lab_commons.viz._arrays import MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import Rect
 
 if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and a cycle is not a type
@@ -88,6 +88,9 @@ class Mesh:
         at: ``'node'`` or ``'face'``, where *values* sit. A per-vertex value is drawn on each face as
             the mean of its corners where a library colors only faces.
         scale: what the color means, when *values* is given; its bar is :meth:`Frame3D.draw_colorbar`.
+        levels: PROPOSED (scene schema 2) -- coarser TRIANGULATED versions of the whole surface, finer first,
+            each a :class:`~lab_commons.viz.MeshLevel` with ``(n, 3)`` points and values at *at* exactly when the
+            mesh has values; a client draws one while zoomed out or orbiting. A drawing adapter ignores them.
 
     """
 
@@ -100,15 +103,17 @@ class Mesh:
     values: ArrayLike | PerFrame | None = None
     at: str = 'node'
     scale: Scale | None = None
+    levels: tuple[MeshLevel, ...] = ()
 
     def __post_init__(self) -> None:
-        """Refuse a surface field that also names one color, or a location a mesh has not."""
+        """Refuse a surface field that also names one color, a location a mesh has not, or a level unlike it."""
         if self.values is not None and self.color is not None:
             msg = 'a Mesh colored by its values takes no color as well -- pass one of values or color'
             raise ValueError(msg)
         if self.at not in ('node', 'face'):
             msg = f"a Mesh's values sit at 'node' or 'face'; got {self.at!r}"
             raise ValueError(msg)
+        check_levels(self.levels, dimensions=3, at=self.at, valued=self.values is not None)
 
     def face_values(self, index: int = 0) -> np.ndarray:
         """Frame *index*'s values, one per face: a per-face array as is, a per-vertex one as each face's mean."""

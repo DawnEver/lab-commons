@@ -42,6 +42,14 @@ fallback, its bytes an array and ``full`` the reference that loads the data), ``
 (:class:`~lab_commons.viz.GridContours`, isolines of a regular-grid field) and, in space, ``draw_colorbar``
 beside meshes that carry ``values``.
 
+MESH LEVELS (PROPOSED). A coarser MESH changes its points, triangles and values together, which an array's
+``levels`` (each keeping every index of one array) cannot say. A :class:`~lab_commons.viz.Mesh` and a
+:class:`~lab_commons.viz.MeshField` carry ``levels``, finer first, recorded on the primitive as
+``"levels": [{"points": <array>, "triangles": <array>, "values": <array> | <PerFrame> | null}, ...]`` through the
+same array table; ``values`` sit where the parent's ``at`` says, and are ``null`` exactly when the parent has none.
+A client picks a level by screen-space triangle density and fetches its arrays on demand; the drawing adapters
+ignore levels and draw full resolution.
+
 AFFORDANCES (PROPOSED; the viz owner rules the words) are what a client may DO with an item already drawn, recorded
 by ``pickable`` / ``handle`` / ``port`` (:mod:`lab_commons.viz._affordances` holds the rule every adapter shares;
 the drawing adapters check and ignore them). The producer names the item by passing the very primitive a draw verb
@@ -81,7 +89,7 @@ import numpy as np
 
 from lab_commons.viz import _affordances
 from lab_commons.viz._affordances import Axis, Bounds
-from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame
+from lab_commons.viz._arrays import DisplayArray, FrameAxis, MeshLevel, PerFrame
 from lab_commons.viz._placement import _place, _place_3d
 
 if TYPE_CHECKING:
@@ -142,7 +150,8 @@ class _Arrays:
             return self._referenced(np.frombuffer(value, dtype=np.uint8), 'uint8', ())
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             fields = {field.name: self.encoded(getattr(value, field.name)) for field in dataclasses.fields(value)}
-            return {'type': type(value).__name__, **fields}
+            # a mesh level is a record of the mesh it belongs to, not a primitive of its own
+            return fields if isinstance(value, MeshLevel) else {'type': type(value).__name__, **fields}
         if isinstance(value, np.generic):
             return self.encoded(value.item())
         if isinstance(value, np.ndarray):

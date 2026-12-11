@@ -17,7 +17,18 @@ from matplotlib import animation
 from matplotlib.collections import TriMesh
 from PIL import Image as PILImage
 
-from lab_commons.viz import Colorbar, FrameAxis, GridContours, Image, Mesh, MeshField, PerFrame, Scale, Series
+from lab_commons.viz import (
+    Colorbar,
+    FrameAxis,
+    GridContours,
+    Image,
+    Mesh,
+    MeshField,
+    MeshLevel,
+    PerFrame,
+    Scale,
+    Series,
+)
 from lab_commons.viz.mpl import MplRenderer
 
 _X, _Y = np.array([0.0, 1.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0, 1.0])
@@ -132,5 +143,17 @@ def test_grid_contours_are_lines_over_the_grid_extent() -> None:
         assert vertices[:, 0].max() <= 3.0
         assert vertices[:, 1].min() >= 10.0
         assert vertices[:, 1].max() <= 14.0
+    finally:
+        renderer.close()
+
+
+def test_mesh_levels_are_ignored_and_full_resolution_is_drawn() -> None:
+    level = MeshLevel(points=np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]), triangles=[[0, 1, 2]], values=[7.0])
+    field = MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=[1.0, 2.0], at='face', levels=(level,))
+    renderer = MplRenderer()
+    try:
+        frame = renderer.frame()
+        frame.draw_mesh_field(field)
+        assert frame.axes.collections[0].get_array().tolist() == [1.0, 2.0]
     finally:
         renderer.close()

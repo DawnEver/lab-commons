@@ -81,7 +81,7 @@ from numpy.typing import ArrayLike
 from lab_commons.viz import _affordances
 from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
-from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame, at_frame
+from lab_commons.viz._arrays import DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
@@ -107,6 +107,7 @@ __all__ = [
     'Label',
     'Mesh',
     'MeshField',
+    'MeshLevel',
     'NullFrame',
     'NullFrame3D',
     'NullRenderer',
@@ -781,6 +782,8 @@ class MeshField:
         at: ``'node'`` or ``'face'``, where the values sit (:data:`MESH_LOCATIONS`).
         scale: what the color means -- colormap, label and range.
         edgecolor: the triangle outlines' color, or ``None`` for none.
+        levels: PROPOSED -- coarser versions of the whole mesh, finer first, each a :class:`MeshLevel` with
+            ``(n, 2)`` points and values at *at*; a client draws one while zoomed out. A drawing adapter ignores them.
 
     """
 
@@ -791,6 +794,7 @@ class MeshField:
     at: str = 'node'
     scale: Scale | None = None
     edgecolor: str | None = None
+    levels: tuple[MeshLevel, ...] = ()
 
     def __post_init__(self) -> None:
         """Refuse a location, a moving geometry or a value count the mesh does not have."""
@@ -812,6 +816,7 @@ class MeshField:
                 found = np.asarray(array).size
                 msg = f'a MeshField at {self.at!r} has {expected} values per frame; frame {index} has {found}'
                 raise ValueError(msg)
+        check_levels(self.levels, dimensions=2, at=self.at, valued=True)
 
     def values_at(self, index: int) -> np.ndarray:
         """The values of frame *index* (frame 0 is a static drawing's), as floats."""

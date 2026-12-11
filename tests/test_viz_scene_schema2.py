@@ -25,6 +25,7 @@ from lab_commons.viz import (
     Image,
     Mesh,
     MeshField,
+    MeshLevel,
     NullRenderer,
     PerFrame,
     Scale,
@@ -197,3 +198,64 @@ def test_grid_contours_read_values_and_extent_exactly_as_grid() -> None:
     with pytest.raises(ValueError, match='2-D array'):
         GridContours(values=[1.0, 2.0]).cells()
     NullRenderer().frame().draw_grid_contours(contours)
+
+
+_LEVEL_POINTS_2D = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+_LEVEL_TRIANGLE = np.array([[0, 1, 2]])
+
+
+def test_a_mesh_field_records_its_levels_through_the_array_table() -> None:
+    level = MeshLevel(points=_LEVEL_POINTS_2D, triangles=_LEVEL_TRIANGLE, values=np.array([1.0, 2.0, 3.0]))
+    renderer = SceneRenderer()
+    renderer.frame().draw_mesh_field(
+        MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=np.arange(4.0), levels=(level,))
+    )
+    document = scene(renderer)
+    (recorded,) = document['frames'][0]['verbs'][0]['arguments']['field']['levels']
+    assert set(recorded) == {'points', 'triangles', 'values'}
+    np.testing.assert_allclose(decoded(document, recorded['points']), _LEVEL_POINTS_2D)
+    assert decoded(document, recorded['triangles']).tolist() == _LEVEL_TRIANGLE.tolist()
+    np.testing.assert_allclose(decoded(document, recorded['values']), [1.0, 2.0, 3.0])
+    assert json.loads(json.dumps(document, allow_nan=False)) == document
+
+
+def test_a_mesh_records_levels_finer_first_and_null_values_when_it_has_none() -> None:
+    vertices = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]])
+    finer = MeshLevel(points=vertices, triangles=_TRIANGLES)
+    coarser = MeshLevel(points=vertices[:3], triangles=_LEVEL_TRIANGLE)
+    renderer = SceneRenderer()
+    renderer.frame_3d().draw_meshes([Mesh(vertices=vertices, faces=_TRIANGLES, color='C0', levels=(finer, coarser))])
+    document = scene(renderer)
+    levels = document['frames'][0]['verbs'][0]['arguments']['meshes'][0]['levels']
+    assert [level['values'] for level in levels] == [None, None]
+    assert [decoded(document, level['triangles']).shape[0] for level in levels] == [2, 1]
+
+
+def test_a_level_follows_the_parents_face_kind() -> None:
+    face = MeshLevel(points=_LEVEL_POINTS_2D, triangles=_LEVEL_TRIANGLE, values=np.array([5.0]))
+    MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=np.arange(2.0), at='face', levels=(face,))
+    with pytest.raises(ValueError, match=r"mesh level 0 at 'node' has 3 values per frame; frame 0 has 1"):
+        MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=np.arange(4.0), levels=(face,))
+
+
+@pytest.mark.parametrize(
+    ('level', 'error', 'match'),
+    [
+        (MeshLevel(points=_LEVEL_POINTS_2D, triangles=np.array([[0, 1, 3]])), ValueError, r'index points \[0, 3\)'),
+        (MeshLevel(points=_LEVEL_POINTS_2D, triangles=np.array([[0, -1, 2]])), ValueError, r'index points'),
+        (MeshLevel(points=_LEVEL_POINTS_2D, triangles=np.array([0, 1, 2])), ValueError, r'\(m, 3\) triangles'),
+        (MeshLevel(points=np.zeros((3, 3)), triangles=_LEVEL_TRIANGLE), ValueError, r'\(n, 2\) points'),
+        (MeshLevel(points=_LEVEL_POINTS_2D, triangles=_LEVEL_TRIANGLE), ValueError, 'parent carries values'),
+        ('coarse', TypeError, 'level 0 is str'),
+    ],
+)
+def test_a_mesh_field_refuses_a_level_unlike_it(level: object, error: type[Exception], match: str) -> None:
+    with pytest.raises(error, match=match):
+        MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=np.arange(4.0), levels=(level,))  # pyright: ignore[reportArgumentType]
+
+
+def test_a_plain_mesh_refuses_a_level_with_values() -> None:
+    vertices = np.zeros((3, 3))
+    level = MeshLevel(points=vertices, triangles=_LEVEL_TRIANGLE, values=np.zeros(3))
+    with pytest.raises(ValueError, match='parent carries none'):
+        Mesh(vertices=vertices, faces=_LEVEL_TRIANGLE, color='C0', levels=(level,))

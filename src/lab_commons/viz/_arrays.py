@@ -11,6 +11,8 @@ Three shapes, each usable wherever a primitive takes an array:
   them. Only the verbs that animate take it: ``draw_line``, ``draw_markers`` (a :class:`~lab_commons.viz.Series`'s
   x, y), ``draw_mesh_field`` (its values) and ``draw_meshes`` (a :class:`~lab_commons.viz.Mesh`'s values); any
   other verb meets its ``__array__`` refusal, which names those.
+* :class:`MeshLevel` -- one coarser version of a WHOLE mesh (points, triangles and values together), because a
+  coarser mesh changes all three at once and a per-array level keeps the indices of one axis only.
 """
 
 from __future__ import annotations
@@ -24,12 +26,25 @@ from numpy.typing import ArrayLike
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-__all__ = ['DISPLAY_DTYPES', 'DisplayArray', 'FrameAxis', 'PerFrame', 'at_frame', 'frame_count']
+__all__ = [
+    'DISPLAY_DTYPES',
+    'DisplayArray',
+    'FrameAxis',
+    'MeshLevel',
+    'PerFrame',
+    'at_frame',
+    'check_levels',
+    'frame_count',
+]
 
 #: The dtypes a scene sends an array as. ``uint16`` is quantized: ``value = q * scale + offset``, 65535 non-finite.
 DISPLAY_DTYPES: Final = ('float32', 'float64', 'uint16', 'uint32')
 #: The verbs that animate a :class:`PerFrame`, named by the refusal every other verb meets.
 _ANIMATED: Final = 'draw_line / draw_markers (Series x, y), draw_mesh_field (values), draw_meshes (Mesh values)'
+#: The two axes a level's point table and its triangle table each have.
+_TABLE_RANK: Final = 2
+#: A triangle's corner count.
+_CORNERS: Final = 3
 
 
 @dataclass(frozen=True)
@@ -136,3 +151,65 @@ def frame_count(*values: object) -> int | None:
         msg = f'the PerFrame values of one primitive hold different frame counts: {sorted(counts)}'
         raise ValueError(msg)
     return counts.pop() if counts else None
+
+
+@dataclass(frozen=True)
+class MeshLevel:
+    """PROPOSED (scene schema 2). One coarser level of detail of a mesh: its own points, triangles and values.
+
+    A :class:`DisplayArray`'s ``levels`` decimate one array and keep every index into it; a coarser MESH has fewer
+    points, so its triangles and its values change with them. A level therefore carries all three, and a client
+    that draws it swaps the whole mesh. A drawing adapter ignores levels and draws full resolution.
+
+    Attributes:
+        points: the level's nodes, ``(n, d)`` -- ``d`` the parent's coordinate count (3 for a
+            :class:`~lab_commons.viz.Mesh`, 2 for a :class:`~lab_commons.viz.MeshField`).
+        triangles: the level's connectivity, ``(m, 3)`` indices into *points*.
+        values: one value per node or per face of THIS level, as the parent's ``at`` says (a :class:`PerFrame`
+            when the parent's values are one), or ``None`` exactly when the parent carries no values.
+
+    """
+
+    points: ArrayLike
+    triangles: ArrayLike
+    values: ArrayLike | PerFrame | None = None
+
+
+def check_levels(levels: Sequence[MeshLevel], *, dimensions: int, at: str, valued: bool) -> None:
+    """Refuse a level that is not a :class:`MeshLevel` or does not fit its parent.
+
+    Raises:
+        TypeError: when a level is not a :class:`MeshLevel`.
+        ValueError: when its points are not ``(n, dimensions)``, its triangles not ``(m, 3)`` or indexing outside
+            its points, or its values missing, present without the parent's, or not one per node / face of the
+            level itself (as *at* says).
+
+    """
+    for index, level in enumerate(levels):
+        if not isinstance(level, MeshLevel):
+            msg = f'a mesh level is a MeshLevel(points, triangles, values); level {index} is {type(level).__name__}'
+            raise TypeError(msg)
+        points, triangles = np.asarray(level.points), np.asarray(level.triangles)
+        if points.ndim != _TABLE_RANK or points.shape[1] != dimensions:
+            msg = f'mesh level {index} has (n, {dimensions}) points; got {points.shape}'
+            raise ValueError(msg)
+        if triangles.ndim != _TABLE_RANK or triangles.shape[1] != _CORNERS:
+            msg = f'mesh level {index} has (m, 3) triangles; got {triangles.shape}'
+            raise ValueError(msg)
+        if triangles.size and (triangles.min() < 0 or triangles.max() >= len(points)):
+            low, high = triangles.min(), triangles.max()
+            msg = f'mesh level {index} triangles index points [0, {len(points)}); they span [{low}, {high}]'
+            raise ValueError(msg)
+        if (level.values is None) == valued:
+            parent = 'carries values' if valued else 'carries none'
+            msg = f'mesh level {index} carries values exactly when its parent does, and the parent {parent}'
+            raise ValueError(msg)
+        if level.values is None:
+            continue
+        expected = len(points) if at == 'node' else len(triangles)
+        arrays = level.values.arrays if isinstance(level.values, PerFrame) else [level.values]
+        for frame, array in enumerate(arrays):
+            if np.asarray(array).size != expected:
+                found = np.asarray(array).size
+                msg = f'mesh level {index} at {at!r} has {expected} values per frame; frame {frame} has {found}'
+                raise ValueError(msg)
