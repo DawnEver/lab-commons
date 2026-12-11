@@ -271,6 +271,8 @@ def test_the_native_stamp_and_check_are_declared_together_and_the_stamp_keys_the
     for half in ('stamp = "python -m s --stamp"', 'check = "python -m s --check"'):
         with pytest.raises(ValueError, match='stamp and check are declared together'):
             read_builds(PYPROJECT.replace('build = "make" }', f'build = "make", {half} }}'))
+    alone = read_builds(NO_NATIVE_TABLE + DOORS)
+    assert (alone.native_build, alone.native_stamp) == ('', 'python -m s --stamp'), 'doors alone: build derived'
     plain = builds_at(
         repo, _commit(repo, {'pyproject.toml': PYPROJECT, 'uv.lock': 'a', 'rust/lib.rs': 'r'}), python='3.13'
     )
@@ -279,7 +281,10 @@ def test_the_native_stamp_and_check_are_declared_together_and_the_stamp_keys_the
 
 
 NO_NATIVE_TABLE: Final = PYPROJECT.replace('native = { inputs = ["rust"], build = "make" }\n', '')
-EDITABLE_NATIVE: Final = NO_NATIVE_TABLE + '[tool.uv.sources]\nx-native = { path = "rust/pybind", editable = true }\n'
+#: The consumer's own identity doors, declared alone: inputs and build are derived, stamp and check never are.
+DOORS: Final = 'native = { stamp = "python -m s --stamp", check = "python -m s --check" }\n'
+SOURCES: Final = '[tool.uv.sources]\nx-native = { path = "rust/pybind", editable = true }\n'
+EDITABLE_NATIVE: Final = NO_NATIVE_TABLE + DOORS + SOURCES
 WORKSPACE: Final = {'rust/Cargo.toml': '[workspace]\n', 'rust/pybind/Cargo.toml': '[package]\n'}
 
 
@@ -289,8 +294,7 @@ def test_an_undeclared_native_is_derived_and_kept_out_of_the_shared_env(repo: Pa
     builds = builds_at(repo, sha, python='3.13')
     assert builds.native_inputs == ('rust',), 'the whole cargo workspace is the input'
     assert builds.native_build == 'uv pip install -q --no-deps --target "$LAB_CI_NATIVE" ./rust/pybind'
-    assert 'buildidentity --stamp-target' in builds.native_stamp
-    assert 'buildidentity --check-target' in builds.native_check
+    assert (builds.native_stamp, builds.native_check) == ('python -m s --stamp', 'python -m s --check')
     assert builds.install.endswith('--no-install-package x-native'), 'the lock-keyed env never holds a tree native'
     assert builds.native_key
     moved = builds_at(repo, _commit(repo, {'rust/lib.rs': 's'}), python='3.13')
@@ -314,7 +318,7 @@ def test_the_spec_is_derived_in_process_running_only_read_only_git(repo: Path, m
 
 
 def test_a_declared_native_overrides_the_derived_one(repo: Path) -> None:
-    sha = _commit(repo, {'pyproject.toml': PYPROJECT + EDITABLE_NATIVE[len(NO_NATIVE_TABLE) :], **WORKSPACE})
+    sha = _commit(repo, {'pyproject.toml': PYPROJECT + SOURCES, **WORKSPACE})
     assert builds_at(repo, sha, python='3.13').native_build == 'make', 'the declaration wins'
 
 
@@ -322,8 +326,10 @@ def test_a_repo_without_a_native_derives_none(repo: Path) -> None:
     builds = builds_at(repo, _commit(repo, {'pyproject.toml': NO_NATIVE_TABLE, 'uv.lock': 'a'}), python='3.13')
     assert (builds.native_key, builds.native_build) == ('', '')
     # planted control: an editable source with no Cargo.toml is a Python package, not a native
-    plain = builds_at(repo, _commit(repo, {'pyproject.toml': EDITABLE_NATIVE}), python='3.13')
+    plain = builds_at(repo, _commit(repo, {'pyproject.toml': NO_NATIVE_TABLE + SOURCES}), python='3.13')
     assert plain.native_key == ''
+    with pytest.raises(ValueError, match=r'no native to stamp.*Door: '):
+        builds_at(repo, _commit(repo, {'pyproject.toml': EDITABLE_NATIVE}), python='3.13')
 
 
 def test_a_native_whose_spec_cannot_be_derived_is_refused_naming_cause_and_door(repo: Path) -> None:
