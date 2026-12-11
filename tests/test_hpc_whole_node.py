@@ -90,7 +90,9 @@ def test_two_domain_lanes_on_the_architecture_are_twelve_cpus_by_eight() -> None
     assert all(a % 8 == 0 for a, _ in plan.shards), 'a shard starts on a lane boundary'
     rounds = max(-(-(b - a) // 8) for a, b in plan.shards)
     assert plan.minutes == rounds * 15, 'each round of 8 lanes is one item: 600 s x 1.5'
-    four = _plan(_config(Task(lane_domains=4)), 20)
+    # 16 items on 4 lanes are 4 rounds, 60 min: one whole node at a time packs them in one task, and a task packed
+    # past longest_shard is refused (#1748).
+    four = _plan(_config(Task(lane_domains=4)), 16)
     assert (four.lanes, four.lane_cpus[1]) == (4, '24-47')
     # Planted control: one item a task is planned per item, never exclusive, never bound.
     narrow = _plan(_config(Task(), Cost(cpus=12, mem_gb=40, seconds=600)), 20)
@@ -135,8 +137,9 @@ def test_a_lane_that_does_not_tile_the_node_is_refused() -> None:
 def test_an_exclusive_one_item_task_narrower_than_its_nodes_is_refused() -> None:
     """Slurm charges an exclusive task the whole node: a plan priced at less would overrun the quota."""
     with pytest.raises(Unplaceable, match='96-CPU node'):
-        _plan(_config(Task(exclusive=True), Cost(cpus=48, mem_gb=40, seconds=600)), 8)
-    whole = _plan(_config(Task(exclusive=True), Cost(cpus=96, mem_gb=40, seconds=600)), 8)
+        _plan(_config(Task(exclusive=True), Cost(cpus=48, mem_gb=40, seconds=600)), 4)
+    # 4 items, one node at a time: one 60-min task, inside longest_shard (#1748).
+    whole = _plan(_config(Task(exclusive=True), Cost(cpus=96, mem_gb=40, seconds=600)), 4)
     assert (whole.cpus, whole.lanes, whole.lane_cpus) == (96, 1, ())
 
 

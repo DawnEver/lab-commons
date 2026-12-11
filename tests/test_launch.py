@@ -27,6 +27,10 @@ def _seen_flags(monkeypatch: pytest.MonkeyPatch, call: str, *, console: bool, **
     def spy(*_args: object, **kw: object) -> None:
         seen.update(kw)
 
+    # The flag is the Windows branch of the door (e4cdbc63): read it on every platform, with the job ownership --
+    # a Windows-only ctypes call -- stubbed.
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(launch, '_own_windows', lambda **_kw: None)
     monkeypatch.setattr(launch, 'console_attached', lambda: console)
     if call == 'run':
         monkeypatch.setattr(subprocess, 'run', spy)
@@ -113,6 +117,9 @@ def test_the_overlay_reaches_the_child_only(monkeypatch: pytest.MonkeyPatch, cal
     """A fake subprocess sees the composed env; this process's environment is unchanged; no overlay, no ``env``."""
     seen: dict[str, object] = {}
     monkeypatch.setattr(subprocess, 'run' if call == 'run' else 'Popen', lambda *_a, **kw: seen.update(kw))
+    # The fake Popen returns no child, and a POSIX popen keeps its child in the owned groups, which the NEXT popen
+    # sweeps: a list of this test's own, emptied before each later spawn, so the None never reaches a sweep.
+    monkeypatch.setattr(launch, '_GROUPS', [])
     for name, value in _fluent_parent().items():
         monkeypatch.setenv(name, value)
     spawn = launch.run if call == 'run' else launch.popen
@@ -127,8 +134,10 @@ def test_the_overlay_reaches_the_child_only(monkeypatch: pytest.MonkeyPatch, cal
     assert os.environ['SLURM_JOB_ID'] == '7'
     assert 'I_MPI_HYDRA_BOOTSTRAP' not in os.environ or os.environ['I_MPI_HYDRA_BOOTSTRAP'] != 'fork'
     seen.clear()
+    launch._GROUPS.clear()
     spawn(['x'], env={'SLURM_X': '1', 'K': 'v'}, env_unset_prefixes=('SLURM_',))
     assert seen['env'] == {'K': 'v'}, "a caller's own env is the base when given"
     seen.clear()
+    launch._GROUPS.clear()
     spawn(['x'])
     assert 'env' not in seen, 'no overlay: the child inherits as before'

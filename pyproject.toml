@@ -283,6 +283,12 @@ ignore = [
 # (the family base is dev_lab/dev/ci_base.toml), rendered in full.
 [tool.dev_lab.ci."ci.yml"]
 
+# The family base puts the runner's box ledger at <workspace>/../lab-commons/ -- a sibling of a checkout named
+# otherwise, but THIS checkout for lab-commons (its workspace is .../lab-commons/lab-commons): the ledger and its
+# inflight/ landed in the tree and broke its declared layout (tests/base, 2026-12-10). A sibling no repo is named.
+[tool.dev_lab.ci."ci.yml".jobs.part.env]
+LAB_COMMONS_BOX = "${{ github.workspace }}/../box/box.sqlite"
+
 [tool.dev_lab.render]
 # What the family renderers read from this repo (dev_lab.dev.famfiles.RENDERERS); a relock re-runs each one due.
 deltas = "tests/_famconfig_delta.py"

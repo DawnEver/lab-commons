@@ -44,6 +44,10 @@ def cluster(tmp_path: Path) -> tuple[Runner, Path, str, list[str]]:
     queue: list[str] = []
     (stub / 'squeue').write_text('#!/bin/sh\ncat "$HOME/queue.txt" 2>/dev/null\n', encoding='utf-8', newline='\n')
     (stub / 'squeue').chmod(0o755)  # Linux runs only an executable stub; Git Bash runs any shebang file
+    if shutil.which('flock') is None:
+        # The scripts hold each shared cache under util-linux ``flock`` (c7677441); Git Bash ships none. One process
+        # runs here, so a lock that always succeeds is what the real one does uncontended.
+        (stub / 'flock').write_text('#!/bin/sh\nexit 0\n', encoding='utf-8', newline='\n')
     bash = bash_executable()
 
     def run(command: str, stdin: str | None = None) -> str:
@@ -129,7 +133,9 @@ def test_the_reaper_keeps_live_and_busy_trees_and_removes_and_logs_the_rest(
     assert log.name == '2027-01-15.jsonl'
     entry = json.loads(log.read_text(encoding='utf-8'))
     assert (entry['sha'], entry['why'], entry['when']) == (old, 'every lease expired', int(NOW))
-    worktrees = _git('--git-dir', str(next((home / 'cache/git').iterdir())), 'worktree', 'list', cwd=home)
+    # The mirror is the one directory: its fetch lock (``<mirror>.lock``, shell.py's flock) is a file beside it.
+    mirror = next(p for p in (home / 'cache/git').iterdir() if p.is_dir())
+    worktrees = _git('--git-dir', str(mirror), 'worktree', 'list', cwd=home)
     assert old[:7] not in worktrees, 'the cache forgot the reaped worktree'
 
 
