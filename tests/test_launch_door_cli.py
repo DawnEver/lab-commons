@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -86,10 +87,27 @@ def test_the_door_answers_its_command_s_exit_code_and_a_missing_command_is_named
 
 
 _BASH = shutil.which('bash')
-_TIMEOUT = shutil.which('timeout')
 
 
-@pytest.mark.skipif(not (_BASH and _TIMEOUT), reason='the repro needs bash and timeout on PATH')
+def _msys_timeout() -> str | None:
+    r"""The MSYS ``timeout`` of the bash on PATH: the one whose defect the repro plants (5e9212af, measured there).
+
+    Only on Windows: GNU ``timeout`` on POSIX signals its whole process group, so the forked runs die with the line
+    and the defect does not exist there; and ``System32\timeout.exe`` (first on a hosted runner's PATH) is a pause,
+    not a bound. Looked for beside bash (``usr/bin``) and in Git's ``usr/bin`` when bash is Git's ``bin`` shim.
+    """
+    if sys.platform != 'win32' or _BASH is None:
+        return None
+    home = Path(_BASH).parent
+    return next((str(p) for d in (home, home.parent / 'usr' / 'bin') if (p := d / 'timeout.exe').is_file()), None)
+
+
+_TIMEOUT = _msys_timeout()
+
+
+@pytest.mark.skipif(
+    not (_BASH and _TIMEOUT), reason='the repro is MSYS timeout + bash (Windows); GNU timeout ends its process group'
+)
 def test_the_repro_plain_timeout_leaves_orphans_and_the_door_does_not() -> None:
     """``timeout 3 bash -c 'x & x & wait'``: both forked runs outlive the bound; through the door neither does."""
     exe = sys.executable.replace('\\', '/')

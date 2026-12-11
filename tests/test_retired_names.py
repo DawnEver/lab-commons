@@ -10,10 +10,25 @@ from __future__ import annotations
 import importlib
 
 import pytest
-from dev_lab.dev.retirementclass import refusals
+from dev_lab.dev.retired import FAMILY, Row, row_defects
 
 from lab_commons.hpc import retired as hpc_retired
 from lab_commons.retired import Registry, Retired, RetiredName
+
+#: The class rules of dev_lab.dev.retired (D625) judged over the kit's ``(replacement, decision, class)`` rows;
+#: the rows carry no date, so a fixed one stands in and only the class rules can fail.
+_SINCE = '2026-12-10'
+
+
+def refusals(rows: dict[str, tuple[str, str, str]]) -> list[str]:
+    found = []
+    for spelling, (new, why, cls) in rows.items():
+        row = Row(
+            'public-name', spelling, cls, _SINCE, FAMILY, door=new, new=new if cls == 'renamed' else '', ruling=why
+        )
+        found += [f'{spelling!r}: {defect}' for defect in row_defects(row)]
+    return found
+
 
 ROWS = [
     {'name': 'case run', 'replacement': 'case solve', 'note': 'D90: verbs are stages'},

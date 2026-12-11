@@ -15,7 +15,7 @@ __all__ = ['COMPUTE', 'classified']
 def classified(decision: str, rows: dict[str, str], *, lost: str = 'baggage') -> dict[str, tuple[str, str, str]]:
     """Each ``spelling -> replacement`` of one *decision* as ``(replacement, decision, class)``.
 
-    The class is ``dev_lab.dev.retirementclass``'s (keep-valuable-options): a row naming a successor is
+    The class is ``dev_lab.dev.retired``'s (keep-valuable-options): a row naming a successor is
     ``renamed``; a row whose replacement is ``nothing`` lost what it named, which is *lost* -- ``baggage`` by
     default, ``capability-dropped`` only where *decision* cites the user ruling that dropped it.
     """
