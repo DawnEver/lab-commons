@@ -1,0 +1,37 @@
+# Plot style per theme: the colors and sizes a renderer gives the parts of a figure that are not data. Sizes are
+# points, stated at `font_size`; a figure drawn at another base size scales every type size with it. Read through
+# lab_commons.viz.style.
+
+[light]
+figure_background = "#FFFFFF"
+axes_background = "#FFFFFF"
+text = "#182230"
+axis = "#7C8B9D"
+grid = "#D5DDE6"
+tick = "#526174"
+font_size = 10
+label_size = 10
+title_size = 11
+tick_size = 9
+axis_width = 1.0
+grid_width = 0.75
+tick_width = 0.75
+line_width = 1.75
+marker_size = 5
+
+[dark]
+figure_background = "#11161E"
+axes_background = "#11161E"
+text = "#E8EDF5"
+axis = "#63758C"
+grid = "#394657"
+tick = "#AAB8C9"
+font_size = 10
+label_size = 10
+title_size = 11
+tick_size = 9
+axis_width = 1.0
+grid_width = 0.75
+tick_width = 0.75
+line_width = 1.75
+marker_size = 5

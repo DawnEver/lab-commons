@@ -37,12 +37,15 @@ from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 import numpy as np
 from numpy.typing import ArrayLike
 
+from lab_commons.viz import _affordances
+from lab_commons.viz._affordances import Axis, Bounds
+from lab_commons.viz._arrays import MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import Rect
 
 if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and a cycle is not a type
     from collections.abc import Sequence
 
-    from lab_commons.viz import Series
+    from lab_commons.viz import Colorbar, Scale, Series
 
 #: The three axes a :class:`Mesh` has, BY NAME — so the rank check in :meth:`Mesh.polygons` compares
 #: against names rather than a literal, and the refusal can say what a vertex is a point IN.
@@ -79,6 +82,17 @@ class Mesh:
         edgecolor: the color of the face outlines, or ``None`` for none.
         label: the legend entry; a mesh with no label is not legended.
         alpha: opacity, ``1.0`` for opaque — a set of bodies is read through itself.
+        values: PROPOSED (scene schema 2) -- a SURFACE FIELD: a value per vertex or per face (as *at*
+            says) colored through *scale* instead of one *color*; a :class:`~lab_commons.viz.PerFrame`
+            of such arrays runs over the canvas's frames. ``None`` for a plain surface.
+        at: ``'node'`` or ``'face'``, where *values* sit. A per-vertex value is drawn on each face as
+            the mean of its corners where a library colors only faces.
+        scale: what the color means, when *values* is given; its bar is :meth:`Frame3D.draw_colorbar`.
+        levels: PROPOSED (scene schema 2) -- coarser TRIANGULATED versions of the whole surface, finer first,
+            each a :class:`~lab_commons.viz.MeshLevel` with ``(n, 3)`` points and values at *at* exactly when the
+            mesh has values; a client draws one while zoomed out or orbiting. A drawing adapter ignores them.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -88,6 +102,34 @@ class Mesh:
     edgecolor: str | None = None
     label: str | None = None
     alpha: float = 1.0
+    values: ArrayLike | PerFrame | None = None
+    at: str = 'node'
+    scale: Scale | None = None
+    levels: tuple[MeshLevel, ...] = ()
+    label_id: str | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a surface field that also names one color, a location a mesh has not, or a level unlike it."""
+        if self.values is not None and self.color is not None:
+            msg = 'a Mesh colored by its values takes no color as well -- pass one of values or color'
+            raise ValueError(msg)
+        if self.at not in ('node', 'face'):
+            msg = f"a Mesh's values sit at 'node' or 'face'; got {self.at!r}"
+            raise ValueError(msg)
+        check_levels(self.levels, dimensions=3, at=self.at, valued=self.values is not None)
+
+    def face_values(self, index: int = 0) -> np.ndarray:
+        """Frame *index*'s values, one per face: a per-face array as is, a per-vertex one as each face's mean."""
+        if self.values is None:
+            msg = 'this Mesh carries no values to color its faces by'
+            raise ValueError(msg)
+        values = np.asarray(at_frame(self.values, index), dtype=float)
+        faces = np.asarray(self.faces, dtype=int)
+        expected = len(faces) if self.at == 'face' else len(np.asarray(self.vertices))
+        if values.size != expected:
+            msg = f'a Mesh with values at {self.at!r} carries {expected} per frame; frame {index} has {values.size}'
+            raise ValueError(msg)
+        return values if self.at == 'face' else values[faces].mean(axis=1)
 
     def polygons(self) -> np.ndarray:
         """The faces as point lists, shape ``(m, k, 3)`` — THE ONE PLACE THE TWO ARRAYS ARE READ.
@@ -194,6 +236,24 @@ class Frame3D(Protocol):
     def draw_meshes(self, meshes: Sequence[Mesh]) -> None:
         """Draw *meshes* as surfaces — each its own body, with its own vertices and faces."""
 
+    def draw_colorbar(self, bar: Colorbar) -> None:
+        """PROPOSED. Draw *bar*, the color bar of the surface fields this frame drew -- the plane frame's verb."""
+
+    def pickable(self, item: object, key: str) -> None:
+        """PROPOSED. A client may pick *item* -- a primitive a draw verb of this frame drew; a pick yields *key*."""
+
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
+        """PROPOSED. A client may drag *item* along *axis* within *bounds*; a drag yields ``(key, value)``.
+
+        *axis* is ``'x'``, ``'y'``, ``'xy'`` or a unit vector; the client previews locally and commits once,
+        on release. The rule is :func:`lab_commons.viz._affordances.handle`'s, shared by every adapter.
+        """
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """PROPOSED. *item* is a connection end of producer-chosen *kind*; two ports connect into ``(key_a, key_b)``."""
+
 
 class NullFrame3D:
     """A 3D coordinate system that accepts every verb and draws nothing — what the default hands back.
@@ -251,3 +311,20 @@ class NullFrame3D:
 
     def draw_meshes(self, meshes: Sequence[Mesh]) -> None:
         """Accepted and ignored."""
+
+    def draw_colorbar(self, bar: Colorbar) -> None:
+        """Accepted and ignored."""
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step, dimensions=3)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

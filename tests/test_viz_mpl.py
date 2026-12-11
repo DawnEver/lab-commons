@@ -368,8 +368,7 @@ def test_one_size_per_sample_is_honored_as_each_mark_its_own() -> None:
 def test_a_field_map_is_drawn_as_a_surface_through_its_samples() -> None:
     """The CONTINUUM shape: drawn as a filled contour over the samples, never as marks at them.
 
-    This is the half the split decided, and the half one adapter cannot draw at all -- see
-    ``test_viz_bokeh`` for that refusal. Measured here on the artist: a filled contour is a
+    This is the half the split decided. Measured here on the artist: a filled contour is a
     collection matplotlib builds from a triangulation, and there is no image and no offset cloud.
     """
     renderer = viz_mpl.MplRenderer()
@@ -461,3 +460,32 @@ def test_apply_style_is_the_one_place_rcparams_are_set() -> None:
         assert mpl.rcParams['font.size'] == Style().font_size
     finally:
         mpl.rcParams.update(before)
+
+
+def test_affordances_are_accepted_and_draw_nothing() -> None:
+    renderer = viz_mpl.MplRenderer()
+    frame = renderer.frame()
+    trace = Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]))
+    frame.draw_line(trace)
+    drawn = len(frame.axes.get_children())
+    frame.pickable(trace, 'a')
+    frame.handle(trace, 'b', quantity='length', axis='y', bounds=(0.0, 1.0))
+    frame.port(trace, 'c', kind='k')
+    assert len(frame.axes.get_children()) == drawn
+    space = renderer.frame_3d()
+    space.pickable(trace, 'a')
+    space.handle(trace, 'b', quantity='length', axis=(0.0, 0.0, 1.0), bounds=(0.0, 1.0))
+    space.port(trace, 'c', kind='k')
+    with pytest.raises(ValueError, match='inverted or empty'):
+        frame.handle(trace, 'b', quantity='length', axis='x', bounds=(1.0, 0.0))
+    renderer.close()
+
+
+def test_a_label_id_is_ignored_and_the_legend_draws_the_label() -> None:
+    """The id is for a client with its own text table; the picture reads ``label``."""
+    renderer = viz_mpl.MplRenderer()
+    frame = renderer.frame()
+    frame.draw_line(Series(x=[0.0, 1.0], y=[0.0, 1.0], label='phase U', label_id='terms.phase'))
+    frame.legend()
+    assert [text.get_text() for text in frame.axes.get_legend().get_texts()] == ['phase U']
+    renderer.close()

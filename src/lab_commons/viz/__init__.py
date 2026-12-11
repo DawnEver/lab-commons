@@ -7,12 +7,11 @@ solver's post-processing step) can declare the picture it wants on a box where n
 exists at all. An adapter is then imported EXPLICITLY, and that import is what opts a consumer in::
 
     from lab_commons.viz.mpl import MplRenderer        # pip install 'lab-commons[viz-mpl]'
-    from lab_commons.viz.bokeh import BokehRenderer    # pip install 'lab-commons[viz-bokeh]'
+    from lab_commons.viz.scene import SceneRenderer    # no plotting library at all
 
-TWO ADAPTERS, EQUAL PEERS. Neither is the second-class spelling of the other: they share this
-vocabulary, they implement the same two protocols, and the same figure description draws the same
-picture through both. Which one a consumer takes is a dependency decision it makes in its own
-manifest, which is why the two live in two extras rather than one.
+TWO ADAPTERS, ONE VOCABULARY. ``mpl`` draws a static figure (a file or a window); ``scene`` records
+the same description as a JSON-able document that an interactive viewer draws for itself. Both
+implement the same protocols, so a producer declares its figure once and the entry point chooses.
 
 A CANVAS IS NOT A COORDINATE SYSTEM, and separating the two is the shape of this tier rather than a
 convenience:
@@ -62,6 +61,9 @@ WHAT A PRODUCER MAY ASSUME, stated once here because a consumer reads no other p
 EMPTY — frames are created by :meth:`Figure.frame` and there is no implicit one — and every frame
 draws in its own coordinate system while sharing the canvas's style and palette cursor. ``save`` and
 ``show`` publish the whole canvas, whatever frames it holds.
+
+SCENE SCHEMA 2 (PROPOSED) types an array for display: a :class:`DisplayArray` names the dtype a scene
+sends it as, one of :data:`DISPLAY_DTYPES` -- the one public set a downstream reader checks against.
 """
 
 from __future__ import annotations
@@ -79,6 +81,10 @@ from numpy.typing import ArrayLike
 # that resolves a ``frame(...)`` request and the panel-grid arithmetic — lives in its own module and
 # is re-exported here: it is what a producer and both adapters READ, while the primitives above it
 # are what a picture IS. See `lab_commons.viz._placement` for why the seam is there.
+from lab_commons.viz import _affordances
+from lab_commons.viz import style as _style
+from lab_commons.viz._affordances import Axis, Bounds
+from lab_commons.viz._arrays import DISPLAY_DTYPES, DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
@@ -87,22 +93,30 @@ from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, pan
 from lab_commons.viz._three_d import Frame3D, Mesh, NullFrame3D
 
 __all__ = [
+    'DISPLAY_DTYPES',
     'PROJECTIONS',
     'Bars',
     'Circle',
     'Colorbar',
     'Contours',
+    'DisplayArray',
     'Field',
     'Figure',
     'Frame',
     'Frame3D',
+    'FrameAxis',
     'Grid',
+    'GridContours',
+    'Image',
     'Label',
     'Mesh',
+    'MeshField',
+    'MeshLevel',
     'NullFrame',
     'NullFrame3D',
     'NullRenderer',
     'Patch',
+    'PerFrame',
     'Rect',
     'Samples',
     'Scale',
@@ -117,22 +131,10 @@ __all__ = [
 #: The two axes a :class:`Grid` has, BY NAME — so the rank check in :meth:`Grid.cells` compares
 #: against names rather than a literal, and the refusal can say what a 2-D array is a grid OVER.
 _GRID_AXES: Final = ('rows', 'columns')
-
-#: The ten-color categorical cycle both adapters start from, so a figure does not change color
-#: when its backend changes. The values are the ones matplotlib's ``tab10`` and bokeh's
-#: ``Category10`` already agree on, which is the whole reason to freeze them here.
-_PALETTE: tuple[str, ...] = (
-    '#1f77b4',
-    '#ff7f0e',
-    '#2ca02c',
-    '#d62728',
-    '#9467bd',
-    '#8c564b',
-    '#e377c2',
-    '#7f7f7f',
-    '#bcbd22',
-    '#17becf',
-)
+#: Where a :class:`MeshField`'s values sit: one per node, or one per triangle.
+MESH_LOCATIONS: Final = ('node', 'face')
+#: The encodings an :class:`Image` may carry.
+IMAGE_FORMATS: Final = ('png', 'jpeg')
 
 
 @dataclass(frozen=True)
@@ -142,8 +144,8 @@ class Style:
     THIS OBJECT IS WHY THERE IS ONE STYLE AND NOT N. Wiring a plotting library's global defaults by
     hand in several trees is how two figures from the same lab stop matching: the figure size, the
     typeface and the type size are family decisions, they are made here, and an adapter maps this
-    object onto whatever its library actually has (matplotlib's process-global ``rcParams``, bokeh's
-    per-figure properties).
+    object onto whatever its library actually has (matplotlib's process-global ``rcParams``, a scene
+    viewer's per-document properties).
 
     THE DEFAULTS ARE THE SMALLER TYPE SIZE ON PURPOSE. ``font_size`` is 10: it is the readable
     default beside an 8x6in figure, and a consumer presenting on a projector passes
@@ -155,7 +157,10 @@ class Style:
         dpi: dots per inch for raster output.
         font_family: families in preference order — the first one the box actually has is used.
         font_size: the base type size every other size is derived from.
-        palette: the categorical color cycle, index-stable so a series keeps its color.
+        palette: the categorical color cycle, index-stable so a series keeps its color -- by default
+            ``tab10`` of ``data/palettes.toml``, the cycle matplotlib itself defaults to.
+        theme: the row of ``data/plot_style.toml`` the figure's background, axes, grid, ticks and
+            line widths are drawn from (``'light'`` or ``'dark'``).
 
     """
 
@@ -163,7 +168,14 @@ class Style:
     dpi: int = 100
     font_family: tuple[str, ...] = ('Times New Roman', 'STFangsong')
     font_size: float = 10.0
-    palette: tuple[str, ...] = _PALETTE
+    palette: tuple[str, ...] = _style.palette('tab10')
+    theme: str = 'light'
+
+    def __post_init__(self) -> None:
+        """Refuse a theme ``plot_style.toml`` states no style for, naming the ones it does."""
+        if self.theme not in _style.themes():
+            msg = f'no plot style for theme {self.theme!r}; plot_style.toml states: {", ".join(_style.themes())}'
+            raise ValueError(msg)
 
     def color(self, index: int) -> str:
         """The palette color for series *index*, wrapping — deterministic, never a shared cursor."""
@@ -181,10 +193,14 @@ class Scale:
     default for a single run and the wrong choice for a sweep.
 
     Attributes:
-        cmap: a colormap name the adapter's library knows.
+        cmap: a colormap or palette name of ``data/colormaps.toml`` / ``data/palettes.toml``
+            (:mod:`lab_commons.viz.style`); any other name is refused at construction, listing the names
+            there are, so no adapter is left to substitute a scale of its own.
         label: the color bar's text — the quantity's name, and its unit when it has one.
         vmin: the value at the bottom of the scale, or ``None`` to derive it.
         vmax: the value at the top of the scale, or ``None`` to derive it.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -192,6 +208,15 @@ class Scale:
     label: str | None = None
     vmin: float | None = None
     vmax: float | None = None
+    label_id: str | None = None
+
+    def __post_init__(self) -> None:
+        """Resolve ``cmap`` through the tables now, so an unknown name is refused where it was written."""
+        _style.scale_colors(self.cmap)
+
+    def colors(self) -> tuple[str, ...]:
+        """The ``#RRGGBB`` colors this scale maps values onto, bottom of the scale first."""
+        return _style.scale_colors(self.cmap)
 
 
 @dataclass(frozen=True)
@@ -277,6 +302,8 @@ class Series:
         marker: the symbol :meth:`Frame.draw_markers` draws, e.g. ``'o'``, ``'s'``, ``'^'``.
         size: the symbol size in points, or ``None`` for the library's own default.
         alpha: opacity, ``1.0`` for opaque — a trace behind another is read through it.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -290,6 +317,7 @@ class Series:
     marker: str | None = None
     size: float | None = None
     alpha: float = 1.0
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -297,9 +325,9 @@ class Bars:
     """A bar chart's bars: a position and a height per bar.
 
     THE WIDTH HAS A VALUE HERE RATHER THAN "LET THE RENDERER DECIDE", and it is the one field in this
-    vocabulary that does. The two libraries' own defaults DISAGREE -- matplotlib draws a bar 0.8
-    wide and bokeh draws one 1.0 wide -- so a None would mean a description drawn as different
-    pictures by different backends, which is the one thing this layer exists to prevent. A producer
+    vocabulary that does. Plotting libraries' own defaults DISAGREE -- matplotlib draws a bar 0.8
+    wide, others 1.0 -- so a None would mean a description drawn as different pictures by different
+    backends, which is the one thing this layer exists to prevent. A producer
     with a bar chart whose widths carry meaning states them; one that does not gets the conventional
     gap between bars either way.
 
@@ -310,6 +338,8 @@ class Bars:
         label: the legend entry; a chart with no label is not legended.
         color: an explicit color, or ``None`` to take the next palette color.
         alpha: opacity, ``1.0`` for opaque.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -319,6 +349,7 @@ class Bars:
     label: str | None = None
     color: str | None = None
     alpha: float = 1.0
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -339,9 +370,11 @@ class Patch:
         label: the legend entry; a patch with no label is not legended.
         alpha: opacity, ``1.0`` for opaque — a winding layout stacks conductors and reads through.
         hatch: ONE hatch character over the face, e.g. ``'/'``, or ``None`` for a flat fill. It is
-            one character and not a string because that is the whole of what both libraries carry:
-            matplotlib spells density by REPEATING the character and bokeh takes it once, so a
-            two-character pattern is a description the two adapters would draw differently.
+            one character and not a string because that is what every drawing library carries:
+            matplotlib spells density by REPEATING the character and others take it once, so a
+            two-character pattern is a description two renderers would draw differently.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -353,6 +386,7 @@ class Patch:
     alpha: float = 1.0
     hatch: str | None = None
     holes: Sequence[ArrayLike] = ()
+    label_id: str | None = None
 
     def rings(self) -> tuple[np.ndarray, ...]:
         """Exterior then holes as finite float arrays of shape ``(n, 2)``, with at least three rows.
@@ -391,6 +425,8 @@ class Circle:
         color: the face color, or ``None`` to leave it unfilled.
         edgecolor: the boundary color, or ``None`` for no outline.
         label: the legend entry; a circle with no label is not legended.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -400,6 +436,7 @@ class Circle:
     color: str | None = None
     edgecolor: str | None = None
     label: str | None = None
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -417,6 +454,8 @@ class Segment:
         style: the line style — ``'-'``, ``'--'``, ``':'``, ``'-.'``.
         arrow: draw a head at the END point, which is what makes direction readable.
         alpha: opacity, ``1.0`` for opaque.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -430,6 +469,7 @@ class Segment:
     style: str = '-'
     arrow: bool = False
     alpha: float = 1.0
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -445,6 +485,11 @@ class Label:
         halign: the horizontal anchor — ``'left'``, ``'center'`` or ``'right'``.
         valign: the vertical anchor — ``'top'``, ``'center'`` or ``'bottom'``.
         box: draw a translucent chip between the text and what is under it.
+        label_id: a translation id naming what the label names, for a client that renders text in its
+            reader's language, or ``None``; *text* stays what a drawing adapter draws, so the id only ADDS.
+        value: the number the label states after its name, in *unit*, or ``None`` for a name alone; a
+            client with *label_id* shows ``<its name> = <value in its reader's number format> <unit>``.
+        unit: the unit *value* is stated in (``'mm'``, ``'deg'``), or ``None`` for a pure number.
 
     THE ANCHORS ARE SPELLED OUT rather than left at matplotlib's ``ha``/``va``: a two-letter name is
     one unit symbol away from a quantity, and this vocabulary is data a producer reads without the
@@ -465,6 +510,9 @@ class Label:
     halign: str = 'center'
     valign: str = 'center'
     box: bool = False
+    label_id: str | None = None
+    value: float | None = None
+    unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -671,6 +719,43 @@ class Contours:
 
 
 @dataclass(frozen=True)
+class GridContours:
+    """The ISOLINES of a 2-D field sampled on a REGULAR grid -- :class:`Contours` for a :class:`Grid`'s array.
+
+    :class:`Contours` is the scattered form: a point set the adapter triangulates. A field a producer already
+    holds on a regular grid (a potential sampled over a mesh's bounding box) is contoured on that grid as it
+    stands; flattening it into a point set only to triangulate it again would throw away the very regularity
+    a renderer contours fastest. ``values`` and ``extent`` mean EXACTLY what they mean on :class:`Grid` --
+    row 0 at the smallest y, the extent the rectangle the cells span, a masked cell or a NaN a void the lines
+    stop at -- and are read through it, so the two shapes cannot drift apart.
+
+    Attributes:
+        values: the 2-D array, shape ``(nrows, ncols)``, as :class:`Grid`'s.
+        extent: ``(x0, x1, y0, y1)`` or ``None`` for the indices, as :class:`Grid`'s.
+        levels: how many levels to draw between the smallest and largest value, or the levels themselves.
+        color: the line color, or ``None`` for the library's own cycle.
+        width: the line width in points, or ``None`` for the library's own default.
+        alpha: opacity, ``1.0`` for opaque.
+
+    """
+
+    values: ArrayLike
+    extent: tuple[float, float, float, float] | None = None
+    levels: int | Sequence[float] = 10
+    color: str | None = None
+    width: float | None = None
+    alpha: float = 1.0
+
+    def cells(self) -> np.ma.MaskedArray:
+        """The values as a 2-D masked float array -- :meth:`Grid.cells`."""
+        return Grid(values=self.values, extent=self.extent).cells()
+
+    def span(self) -> tuple[float, float, float, float]:
+        """The rectangle the grid covers in data coordinates -- :meth:`Grid.span`."""
+        return Grid(values=self.values, extent=self.extent).span()
+
+
+@dataclass(frozen=True)
 class Vectors:
     """A vector sampled at points — the quiver: one arrow per sample, its direction and length.
 
@@ -683,7 +768,7 @@ class Vectors:
     what makes drawing a field of 10 000 arrows a single call rather than 10 000 of them.
 
     THE LENGTH IN DATA UNITS IS ``|(u, v)| / scale``, which is matplotlib's convention and the one
-    the bokeh adapter computes from. A producer may equally pass already-scaled components and leave
+    a scene viewer computes from. A producer may equally pass already-scaled components and leave
     ``scale`` at its default.
 
     Attributes:
@@ -706,6 +791,94 @@ class Vectors:
     color: str | None = None
     width: float | None = None
     alpha: float = 1.0
+
+
+@dataclass(frozen=True)
+class MeshField:
+    """PROPOSED (scene schema 2). A scalar on a TRIANGULATED plane mesh -- the field on the mesh it was computed on.
+
+    WHY THIS IS NOT A :class:`Field`. A field is a point set the adapter triangulates for itself; a mesh field
+    carries ITS OWN triangles, so a value per face (an element result) is drawn as a flat face and a value per node
+    is interpolated across each triangle -- the solver's own discretization, not a re-triangulation of it.
+
+    THE VALUES MAY RUN OVER FRAMES. ``values`` may be a :class:`PerFrame` (one array per frame of the canvas's
+    :class:`FrameAxis`); the geometry is one and refuses it. Like a field, the verb draws the scale's color bar.
+
+    Attributes:
+        x: the node abscissae, ``(n,)``.
+        y: the node ordinates, ``(n,)``.
+        triangles: the connectivity, ``(m, 3)`` node indices.
+        values: ``(n,)`` per node or ``(m,)`` per face, as *at* says -- or a :class:`PerFrame` of such arrays.
+        at: ``'node'`` or ``'face'``, where the values sit (:data:`MESH_LOCATIONS`).
+        scale: what the color means -- colormap, label and range.
+        edgecolor: the triangle outlines' color, or ``None`` for none.
+        levels: PROPOSED -- coarser versions of the whole mesh, finer first, each a :class:`MeshLevel` with
+            ``(n, 2)`` points and values at *at*; a client draws one while zoomed out. A drawing adapter ignores them.
+
+    """
+
+    x: ArrayLike
+    y: ArrayLike
+    triangles: ArrayLike
+    values: ArrayLike | PerFrame
+    at: str = 'node'
+    scale: Scale | None = None
+    edgecolor: str | None = None
+    levels: tuple[MeshLevel, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Refuse a location, a moving geometry or a value count the mesh does not have."""
+        if self.at not in MESH_LOCATIONS:
+            msg = f"a MeshField's values sit at {' or '.join(MESH_LOCATIONS)}; got {self.at!r}"
+            raise ValueError(msg)
+        for name in ('x', 'y', 'triangles'):
+            if isinstance(getattr(self, name), PerFrame):
+                msg = f"a MeshField's geometry is one for every frame; {name} may not be a PerFrame -- only values"
+                raise TypeError(msg)
+        nodes, triangles = np.asarray(self.x).size, np.asarray(self.triangles)
+        if triangles.ndim != len(_GRID_AXES) or triangles.shape[1] != 3:  # noqa: PLR2004 -- a triangle's corners
+            msg = f"a MeshField's triangles are (m, 3) node indices; got {triangles.shape}"
+            raise ValueError(msg)
+        expected = nodes if self.at == 'node' else len(triangles)
+        arrays = self.values.arrays if isinstance(self.values, PerFrame) else [self.values]
+        for index, array in enumerate(arrays):
+            if np.asarray(array).size != expected:
+                found = np.asarray(array).size
+                msg = f'a MeshField at {self.at!r} has {expected} values per frame; frame {index} has {found}'
+                raise ValueError(msg)
+        check_levels(self.levels, dimensions=2, at=self.at, valued=True)
+
+    def values_at(self, index: int) -> np.ndarray:
+        """The values of frame *index* (frame 0 is a static drawing's), as floats."""
+        return np.asarray(at_frame(self.values, index), dtype=float)
+
+
+@dataclass(frozen=True)
+class Image:
+    """PROPOSED (scene schema 2). A rendered picture standing in for data -- the over-budget fallback.
+
+    A frame whose data would exceed what a client may load carries the picture instead, placed where the data
+    would be, and *full* names where the full data is (a scene, an object hash, a URL): a client that wants it
+    loads it from there. A drawing adapter draws the picture.
+
+    Attributes:
+        data: the encoded image bytes.
+        format: their encoding, one of :data:`IMAGE_FORMATS`.
+        extent: ``(left, right, bottom, top)`` in data coordinates, or ``None`` to place it by pixel index.
+        full: the reference that loads the full data, or ``None`` when there is none.
+
+    """
+
+    data: bytes
+    format: str = 'png'
+    extent: tuple[float, float, float, float] | None = None
+    full: str | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse an encoding no client is promised to decode."""
+        if self.format not in IMAGE_FORMATS:
+            msg = f'an Image is {" or ".join(IMAGE_FORMATS)}; got {self.format!r}'
+            raise ValueError(msg)
 
 
 @runtime_checkable
@@ -793,9 +966,8 @@ class Frame(Protocol):
         """Draw a scalar over a CONTINUUM and its color scale — the field map.
 
         The drawing is a surface through the samples, and an adapter whose library has no such glyph
-        over a point set REFUSES this by name rather than substituting one: see
-        :mod:`lab_commons.viz.bokeh`, where the remedy for a cloud of marks is
-        :meth:`draw_samples` and the remedy for a contour is the other adapter.
+        over a point set REFUSES this by name rather than substituting one; the remedy for a cloud of
+        marks is :meth:`draw_samples`.
         """
 
     def draw_grid(self, grid: Grid) -> None:
@@ -811,8 +983,17 @@ class Frame(Protocol):
     def draw_contours(self, contours: Contours) -> None:
         """Draw *contours* as isolines, with no fill and no color bar of their own."""
 
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """PROPOSED. Draw isolines of a regular-grid field, with no fill and no color bar -- :class:`GridContours`."""
+
     def draw_vectors(self, vectors: Vectors) -> None:
         """Draw *vectors* as arrows — the quiver, one head per sample."""
+
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """PROPOSED. Draw a scalar on its own triangulated mesh and its color bar -- see :class:`MeshField`."""
+
+    def draw_image(self, image: Image) -> None:
+        """PROPOSED. Draw a rendered picture where its data would be -- the over-budget fallback, :class:`Image`."""
 
     def draw_colorbar(self, bar: Colorbar) -> None:
         """Draw *bar* as a color bar for a scale the figure itself set.
@@ -821,6 +1002,21 @@ class Frame(Protocol):
         rather than inventing one: see :class:`Colorbar`, where the alternative to a refusal is a
         legend whose extent is a guess. A bar with ticks is drawn in DISCRETE bands, one per tick.
         """
+
+    def pickable(self, item: object, key: str) -> None:
+        """PROPOSED. A client may pick *item* -- a primitive a draw verb of this frame drew; a pick yields *key*."""
+
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
+        """PROPOSED. A client may drag *item* along *axis* within *bounds*; a drag yields ``(key, value)``.
+
+        *axis* is ``'x'``, ``'y'``, ``'xy'`` or a unit vector; the client previews locally and commits once,
+        on release. The rule is :func:`lab_commons.viz._affordances.handle`'s, shared by every adapter.
+        """
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """PROPOSED. *item* is a connection end of producer-chosen *kind*; two ports connect into ``(key_a, key_b)``."""
 
 
 @runtime_checkable
@@ -880,6 +1076,13 @@ class Figure(Protocol):
 
         ``None`` means nothing was written. The resolution is the style's ``dpi``, for the reason
         the frame verbs give above.
+        """
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """PROPOSED. Declare the axis this canvas's frames run over; :class:`PerFrame` values step along it.
+
+        A static output shows frame 0; an animated one (a GIF or MP4 of the mpl adapter, the scene viewer's
+        playback) steps through every value. Declared once: a second call replaces the first.
         """
 
     def frame_3d(self, *, rect: Rect | None = None) -> Frame3D:
@@ -993,7 +1196,16 @@ class NullFrame:
     def draw_contours(self, contours: Contours) -> None:
         """Accepted and ignored."""
 
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """Accepted and ignored."""
+
     def draw_vectors(self, vectors: Vectors) -> None:
+        """Accepted and ignored."""
+
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """Accepted and ignored."""
+
+    def draw_image(self, image: Image) -> None:
         """Accepted and ignored."""
 
     def draw_colorbar(self, bar: Colorbar) -> None:
@@ -1002,6 +1214,20 @@ class NullFrame:
         An adapter that DRAWS the bar refuses an unpinned range; this one has nothing to read it for,
         and raising would make a description refuse to exist rather than refuse to be drawn.
         """
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)
 
 
 class NullRenderer:
@@ -1035,6 +1261,11 @@ class NullRenderer:
     def __init__(self) -> None:
         """Build an empty canvas — the frames a producer creates are the only thing it holds."""
         self._frames: list[NullFrame | NullFrame3D] = []
+        self.frame_axis: FrameAxis | None = None
+
+    def set_frame_axis(self, axis: FrameAxis) -> None:
+        """Kept, and nothing drawn: the axis is the description."""
+        self.frame_axis = axis
 
     def frame(
         self,

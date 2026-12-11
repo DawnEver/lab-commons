@@ -25,8 +25,10 @@ import numpy as np
 from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 
-from lab_commons.viz import Mesh, Rect, Series, Style
-from lab_commons.viz.mpl_frame import _next_color
+from lab_commons.viz import Colorbar, Mesh, Rect, Scale, Series, Style, _affordances
+from lab_commons.viz._affordances import Axis, Bounds
+from lab_commons.viz._arrays import frame_count
+from lab_commons.viz.mpl_frame import Animations, _colorbar, _colormap, _next_color
 
 __all__ = ['MplFrame3D']
 
@@ -53,13 +55,15 @@ class MplFrame3D:
         projection: str,
         style: Style,
         drawn: Iterator[int],
+        animations: Animations,
     ) -> None:
-        """Bind a 3D axes to the canvas's style and to the canvas's palette cursor."""
+        """Bind a 3D axes to the canvas's style, palette cursor and animation registry."""
         self.axes = axes
         self.rect = rect
         self.projection = projection
         self._style = style
         self._drawn = drawn
+        self._animations = animations
 
     def set_title(self, text: str) -> None:
         """Set this frame's title."""
@@ -174,9 +178,29 @@ class MplFrame3D:
                 edgecolors=mesh.edgecolor,
                 alpha=mesh.alpha,
             )
+            if mesh.values is not None:
+                self._color_by_values(collection, mesh)
             if mesh.label is not None:
                 collection.set_label(mesh.label)
             self.axes.add_collection3d(collection)
+
+    def draw_colorbar(self, bar: Colorbar) -> None:
+        """Draw *bar* beside this frame -- the plane frame's rule, :func:`~lab_commons.viz.mpl_frame._colorbar`."""
+        _colorbar(self.axes, bar)
+
+    def _color_by_values(self, collection: Poly3DCollection, mesh: Mesh) -> None:
+        """Color *collection*'s faces by *mesh*'s values through its scale, and step them through the frames.
+
+        THE SURFACE FIELD IS PER FACE HERE: this library colors a 3D polygon collection face by face, so a
+        per-vertex value is drawn as its face's corner mean (:meth:`~lab_commons.viz.Mesh.face_values`).
+        """
+        scale = Scale() if mesh.scale is None else mesh.scale
+        collection.set_cmap(_colormap(scale))
+        collection.set_array(mesh.face_values(0))
+        collection.set_clim(scale.vmin, scale.vmax)
+        count = frame_count(mesh.values)
+        if count is not None:
+            self._animations.append((count, lambda k: collection.set_array(mesh.face_values(k))))
 
     def _space(self, series: Series) -> np.ndarray:
         """*series* as ``(k, 3)`` points — and a trace with no ``z`` is REFUSED, never drawn at zero.
@@ -199,3 +223,17 @@ class MplFrame3D:
     def _width(self, width: float | None) -> float:
         """*width*, or this library's own line width — a collection has no per-artist default to take."""
         return mpl.rcParams['lines.linewidth'] if width is None else width
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step, dimensions=3)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

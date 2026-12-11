@@ -97,11 +97,11 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "Build and stamp the natives",
-          "run": "uv run --no-sync python -m dev_lab.dev.buildidentity -- uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv run --no-sync python -m dev_lab.dev.buildidentity -- uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "Install the normal measurement hooks",
@@ -151,7 +151,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "id": "pending",
@@ -209,7 +209,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "Install the GNU userland on macOS",
@@ -290,7 +290,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "Fetch the shard records",
@@ -390,7 +390,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "tests/security",
@@ -431,7 +431,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "head gates",
@@ -481,7 +481,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "id": "ready",
@@ -536,7 +536,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "Promote main",
@@ -586,7 +586,7 @@
         },
         {
           "name": "Sync the environment",
-          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl --extra viz-bokeh"
+          "run": "uv sync --frozen ${{ runner.os == 'macOS' && '--python \"$(brew --prefix python@3.14)/bin/python3.14\" --no-managed-python' || '--python 3.14 --managed-python' }} --extra units --extra paths --extra io --extra structured --extra viz --extra viz-mpl"
         },
         {
           "name": "Install the GNU userland on macOS",
