@@ -212,7 +212,8 @@ def test_a_mesh_field_records_its_levels_through_the_array_table() -> None:
     )
     document = scene(renderer)
     (recorded,) = document['frames'][0]['verbs'][0]['arguments']['field']['levels']
-    assert set(recorded) == {'points', 'triangles', 'values'}
+    assert set(recorded) == {'type', 'points', 'triangles', 'values'}
+    assert recorded['type'] == 'MeshLevel'
     np.testing.assert_allclose(decoded(document, recorded['points']), _LEVEL_POINTS_2D)
     assert decoded(document, recorded['triangles']).tolist() == _LEVEL_TRIANGLE.tolist()
     np.testing.assert_allclose(decoded(document, recorded['values']), [1.0, 2.0, 3.0])
