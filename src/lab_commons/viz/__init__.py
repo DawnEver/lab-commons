@@ -199,6 +199,8 @@ class Scale:
         label: the color bar's text — the quantity's name, and its unit when it has one.
         vmin: the value at the bottom of the scale, or ``None`` to derive it.
         vmax: the value at the top of the scale, or ``None`` to derive it.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -206,6 +208,7 @@ class Scale:
     label: str | None = None
     vmin: float | None = None
     vmax: float | None = None
+    label_id: str | None = None
 
     def __post_init__(self) -> None:
         """Resolve ``cmap`` through the tables now, so an unknown name is refused where it was written."""
@@ -299,6 +302,8 @@ class Series:
         marker: the symbol :meth:`Frame.draw_markers` draws, e.g. ``'o'``, ``'s'``, ``'^'``.
         size: the symbol size in points, or ``None`` for the library's own default.
         alpha: opacity, ``1.0`` for opaque — a trace behind another is read through it.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -312,6 +317,7 @@ class Series:
     marker: str | None = None
     size: float | None = None
     alpha: float = 1.0
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -332,6 +338,8 @@ class Bars:
         label: the legend entry; a chart with no label is not legended.
         color: an explicit color, or ``None`` to take the next palette color.
         alpha: opacity, ``1.0`` for opaque.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -341,6 +349,7 @@ class Bars:
     label: str | None = None
     color: str | None = None
     alpha: float = 1.0
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -364,6 +373,8 @@ class Patch:
             one character and not a string because that is what every drawing library carries:
             matplotlib spells density by REPEATING the character and others take it once, so a
             two-character pattern is a description two renderers would draw differently.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -375,6 +386,7 @@ class Patch:
     alpha: float = 1.0
     hatch: str | None = None
     holes: Sequence[ArrayLike] = ()
+    label_id: str | None = None
 
     def rings(self) -> tuple[np.ndarray, ...]:
         """Exterior then holes as finite float arrays of shape ``(n, 2)``, with at least three rows.
@@ -413,6 +425,8 @@ class Circle:
         color: the face color, or ``None`` to leave it unfilled.
         edgecolor: the boundary color, or ``None`` for no outline.
         label: the legend entry; a circle with no label is not legended.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -422,6 +436,7 @@ class Circle:
     color: str | None = None
     edgecolor: str | None = None
     label: str | None = None
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -439,6 +454,8 @@ class Segment:
         style: the line style — ``'-'``, ``'--'``, ``':'``, ``'-.'``.
         arrow: draw a head at the END point, which is what makes direction readable.
         alpha: opacity, ``1.0`` for opaque.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -452,6 +469,7 @@ class Segment:
     style: str = '-'
     arrow: bool = False
     alpha: float = 1.0
+    label_id: str | None = None
 
 
 @dataclass(frozen=True)

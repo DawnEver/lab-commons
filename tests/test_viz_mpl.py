@@ -479,3 +479,13 @@ def test_affordances_are_accepted_and_draw_nothing() -> None:
     with pytest.raises(ValueError, match='inverted or empty'):
         frame.handle(trace, 'b', quantity='length', axis='x', bounds=(1.0, 0.0))
     renderer.close()
+
+
+def test_a_label_id_is_ignored_and_the_legend_draws_the_label() -> None:
+    """The id is for a client with its own text table; the picture reads ``label``."""
+    renderer = viz_mpl.MplRenderer()
+    frame = renderer.frame()
+    frame.draw_line(Series(x=[0.0, 1.0], y=[0.0, 1.0], label='phase U', label_id='terms.phase'))
+    frame.legend()
+    assert [text.get_text() for text in frame.axes.get_legend().get_texts()] == ['phase U']
+    renderer.close()

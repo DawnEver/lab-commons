@@ -63,6 +63,11 @@ took a sequence (``parts``, ``circles``, ...), the member's index in it -- so no
 once, on release. A ``port`` carries ``port``, the producer's opaque connection kind; two ports connect into
 ``(key_a, key_b)``.
 
+TEXT BY ID. Every primitive that carries a ``label`` (``Series``, ``Bars``, ``Patch``, ``Circle``, ``Segment``,
+``Mesh``, ``Scale``) also carries ``label_id``: a translation id, or ``null``. A client that renders text in its
+reader's language shows the text its own table holds for the id and falls back to ``label``; the drawing adapters
+draw ``label`` and ignore the id.
+
 A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
 has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
 verb called by keyword record identically.

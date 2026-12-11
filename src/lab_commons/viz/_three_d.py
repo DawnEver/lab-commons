@@ -91,6 +91,8 @@ class Mesh:
         levels: PROPOSED (scene schema 2) -- coarser TRIANGULATED versions of the whole surface, finer first,
             each a :class:`~lab_commons.viz.MeshLevel` with ``(n, 3)`` points and values at *at* exactly when the
             mesh has values; a client draws one while zoomed out or orbiting. A drawing adapter ignores them.
+        label_id: a translation id naming *label* for a client that renders text in its reader's
+            language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
 
     """
 
@@ -104,6 +106,7 @@ class Mesh:
     at: str = 'node'
     scale: Scale | None = None
     levels: tuple[MeshLevel, ...] = ()
+    label_id: str | None = None
 
     def __post_init__(self) -> None:
         """Refuse a surface field that also names one color, a location a mesh has not, or a level unlike it."""

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from _viz_figure import draw_everything, draw_panels, draw_space, draw_twin
 
-from lab_commons.viz import Circle, Figure, Frame, Frame3D, NullRenderer, Series
+from lab_commons.viz import Bars, Circle, Figure, Frame, Frame3D, Mesh, NullRenderer, Patch, Scale, Segment, Series
 from lab_commons.viz.scene import SCHEMA, SceneRenderer, decoded, scene
 
 
@@ -213,3 +213,37 @@ def test_a_handle_without_a_named_quantity_is_refused_naming_the_fix(
     frame.draw_line(trace)
     with pytest.raises(ValueError, match='affordance quantity is a non-empty string'):
         frame.handle(trace, 'k', quantity='', axis='x', bounds=(0.0, 1.0))
+
+
+def test_every_labeled_primitive_carries_its_label_id_into_the_scene() -> None:
+
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    frame.draw_line(Series(x=np.array([0.0, 1.0]), y=np.array([0.0, 1.0]), label='trace', label_id='terms.trace'))
+    frame.draw_bars(Bars(x=np.array([0.0]), height=np.array([1.0]), label='bars', label_id='terms.bars'))
+    frame.draw_patches(
+        [
+            Patch(
+                vertices=np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+                value=1.0,
+                label='region',
+                label_id='terms.region',
+            )
+        ],
+        scale=Scale(label='flux', label_id='terms.flux'),
+    )
+    frame.draw_circles([Circle(x=0.0, y=0.0, radius=1.0, label='circle', label_id='terms.circle')])
+    frame.draw_segments([Segment(x0=0.0, y0=0.0, x1=1.0, y1=1.0, label='segment')])
+    renderer.frame_3d().draw_meshes(
+        [Mesh(vertices=np.eye(3), faces=np.array([[0, 1, 2]]), color='C0', label='body', label_id='terms.body')]
+    )
+    document = json.loads(json.dumps(scene(renderer), allow_nan=False))
+    plane, space = (frame['verbs'] for frame in document['frames'])
+    arguments = [verb['arguments'] for verb in plane]
+    assert arguments[0]['series']['label_id'] == 'terms.trace'
+    assert arguments[1]['bars']['label_id'] == 'terms.bars'
+    assert arguments[2]['parts'][0]['label_id'] == 'terms.region'
+    assert arguments[2]['scale']['label_id'] == 'terms.flux'
+    assert arguments[3]['circles'][0]['label_id'] == 'terms.circle'
+    assert arguments[4]['segments'][0] == {**arguments[4]['segments'][0], 'label': 'segment', 'label_id': None}
+    assert space[0]['arguments']['meshes'][0]['label_id'] == 'terms.body'
