@@ -14,7 +14,9 @@ import json
 import numpy as np
 import pytest
 
+from lab_commons import viz
 from lab_commons.viz import (
+    DISPLAY_DTYPES,
     Colorbar,
     DisplayArray,
     Figure,
@@ -260,3 +262,12 @@ def test_a_plain_mesh_refuses_a_level_with_values() -> None:
     level = MeshLevel(points=vertices, triangles=_LEVEL_TRIANGLE, values=np.zeros(3))
     with pytest.raises(ValueError, match='parent carries none'):
         Mesh(vertices=vertices, faces=_LEVEL_TRIANGLE, color='C0', levels=(level,))
+
+
+def test_the_display_dtypes_are_public_and_are_what_the_recorder_accepts() -> None:
+    assert 'DISPLAY_DTYPES' in viz.__all__
+    for dtype in DISPLAY_DTYPES:
+        assert DisplayArray(_X, dtype=dtype).dtype == dtype
+    for dtype in ('float16', 'uint8', 'int32', 'int64'):
+        with pytest.raises(ValueError, match='no display dtype'):
+            DisplayArray(_X, dtype=dtype)

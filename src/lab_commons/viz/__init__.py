@@ -61,6 +61,9 @@ WHAT A PRODUCER MAY ASSUME, stated once here because a consumer reads no other p
 EMPTY — frames are created by :meth:`Figure.frame` and there is no implicit one — and every frame
 draws in its own coordinate system while sharing the canvas's style and palette cursor. ``save`` and
 ``show`` publish the whole canvas, whatever frames it holds.
+
+SCENE SCHEMA 2 (PROPOSED) types an array for display: a :class:`DisplayArray` names the dtype a scene
+sends it as, one of :data:`DISPLAY_DTYPES` -- the one public set a downstream reader checks against.
 """
 
 from __future__ import annotations
@@ -81,7 +84,7 @@ from numpy.typing import ArrayLike
 from lab_commons.viz import _affordances
 from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
-from lab_commons.viz._arrays import DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
+from lab_commons.viz._arrays import DISPLAY_DTYPES, DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
@@ -90,6 +93,7 @@ from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, pan
 from lab_commons.viz._three_d import Frame3D, Mesh, NullFrame3D
 
 __all__ = [
+    'DISPLAY_DTYPES',
     'PROJECTIONS',
     'Bars',
     'Circle',
