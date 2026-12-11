@@ -34,6 +34,10 @@ declared ``stamp`` inside the keyed build, right after ``build`` (a stamp that f
 declared ``check`` in EVERY sha's tree before any part runs: a native missing its stamp or stamped for other inputs
 stops the run with :data:`lab_commons.hpc.shell.BUILD_FAILED`. ``stamp`` is part of the native key, so a build made
 before its stamp was declared is never reused unstamped. They are declared together or not at all.
+UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`, every consumer benefits with no config): the consumer's
+:data:`NATIVE_SPEC` door names its one editable native, its inputs, build, stamp and check, and the shared
+lock-keyed env skips that package (``--no-install-package``) so no sha imports another tree's build. A repo with a
+native whose spec cannot be derived is refused before any part runs; a declared ``native`` table overrides.
 
 A key is a SHA-256 over the git object ids of the declared inputs AT THE COMMIT (``git rev-parse
 <sha>:<path>`` -- a read-only call; an absent path keys as absent) plus the build command and the
@@ -49,8 +53,10 @@ the first, because the venv was keyed by the tree alone.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import shutil
+import sys
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -80,6 +86,9 @@ __all__ = [
 ]
 
 _GIT: Final = shutil.which('git') or 'git'
+#: The consumer's door printing its DERIVED native spec at a commit (dev-lab ``nativespec``), run as a subprocess:
+#: lab-commons never imports dev-lab. Absent (a repo off dev-lab), a repo tracking no ``Cargo.toml`` has no native.
+NATIVE_SPEC: list[str] = [sys.executable, '-m', 'dev_lab.dev.nativespec', '--at']
 
 #: Hex digits of a build key -- enough to never collide among one user's builds, short in a path.
 _KEY_HEX: Final = 24
@@ -386,6 +395,50 @@ def _oids(repo: Path, sha: str, paths: tuple[str, ...]) -> dict[str, str]:
     return out
 
 
+def _tracks_cargo(repo: Path, sha: str) -> bool:
+    listed = _door.run(
+        [_GIT, '-C', str(repo), 'ls-tree', '-r', '--name-only', sha],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        check=True,
+    ).stdout
+    return any(name.rsplit('/', 1)[-1] == 'Cargo.toml' for name in listed.splitlines())
+
+
+def derived_native(repo: Path, sha: str, builds: Builds) -> Builds:
+    """*builds* with the native the consumer's :data:`NATIVE_SPEC` door derives at *sha*; as is when it has none.
+
+    Raises:
+        InvalidDeclaration: the repo has a native (the door refused, or is absent while the commit tracks a
+            ``Cargo.toml``) but no spec follows -- a run would import another tree's build or none.
+
+    """
+    done = _door.run([*NATIVE_SPEC, sha], cwd=repo, capture_output=True, text=True, encoding='utf-8', check=False)
+    door = ' '.join(['python', *NATIVE_SPEC[1:], sha])
+    if done.returncode:
+        if 'No module named' in str(done.stderr) and not _tracks_cargo(repo, sha):
+            return builds
+        why = (str(done.stderr).strip().splitlines() or ['no output'])[-1]
+        msg = (
+            f'{sha[:12]} has a native the cluster cannot derive a build for ({door} exited {done.returncode}: {why}), '
+            'so a run would import another tree`s native or none. Door: make that door print the spec (dev-lab '
+            'nativespec), or declare [tool.lab_commons.hpc] native = {inputs, build, stamp, check}'
+        )
+        raise InvalidDeclaration(msg)
+    spec = json.loads(done.stdout or '{}')
+    if not spec:
+        return builds
+    return replace(
+        builds,
+        native_inputs=tuple(spec['inputs']),
+        native_build=spec['build'],
+        native_stamp=spec['stamp'],
+        native_check=spec['check'],
+        install=f'{builds.install} --no-install-package {spec["package"]}',
+    )
+
+
 def builds_at(repo: Path, sha: str, *, python: str, needs: Iterable[str] = ()) -> Builds:
     """The declaration commit *sha* of *repo* carries for *needs*, with its keys -- every git call here only READS.
 
@@ -404,6 +457,8 @@ def builds_at(repo: Path, sha: str, *, python: str, needs: Iterable[str] = ()) -
     if not builds.install:
         msg = f'{sha[:12]} declares no [tool.lab_commons.hpc] table: the cluster builds no venv for it'
         raise ValueError(msg)
+    if not builds.native_build:
+        builds = derived_native(repo, sha, builds)
     if builds.priced:
         shown = _door.run(
             [_GIT, '-C', str(repo), 'show', f'{sha}:{builds.priced}'],
