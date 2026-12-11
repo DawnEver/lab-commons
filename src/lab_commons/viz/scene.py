@@ -66,7 +66,9 @@ once, on release. A ``port`` carries ``port``, the producer's opaque connection 
 TEXT BY ID. Every primitive that carries a ``label`` (``Series``, ``Bars``, ``Patch``, ``Circle``, ``Segment``,
 ``Mesh``, ``Scale``) also carries ``label_id``: a translation id, or ``null``. A client that renders text in its
 reader's language shows the text its own table holds for the id and falls back to ``label``; the drawing adapters
-draw ``label`` and ignore the id.
+draw ``label`` and ignore the id. A ``Label`` (whose text is ``text``) carries ``label_id`` too, the id of the
+name it states, with ``value`` and ``unit``: a client with the id shows ``<its name> = <value> <unit>``, the value
+in its reader's number format, and falls back to ``text``.
 
 A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
 has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same

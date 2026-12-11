@@ -15,7 +15,20 @@ import numpy as np
 import pytest
 from _viz_figure import draw_everything, draw_panels, draw_space, draw_twin
 
-from lab_commons.viz import Bars, Circle, Figure, Frame, Frame3D, Mesh, NullRenderer, Patch, Scale, Segment, Series
+from lab_commons.viz import (
+    Bars,
+    Circle,
+    Figure,
+    Frame,
+    Frame3D,
+    Label,
+    Mesh,
+    NullRenderer,
+    Patch,
+    Scale,
+    Segment,
+    Series,
+)
 from lab_commons.viz.scene import SCHEMA, SceneRenderer, decoded, scene
 
 
@@ -247,3 +260,15 @@ def test_every_labeled_primitive_carries_its_label_id_into_the_scene() -> None:
     assert arguments[3]['circles'][0]['label_id'] == 'terms.circle'
     assert arguments[4]['segments'][0] == {**arguments[4]['segments'][0], 'label': 'segment', 'label_id': None}
     assert space[0]['arguments']['meshes'][0]['label_id'] == 'terms.body'
+
+
+def test_a_label_carries_the_id_of_its_name_and_its_value_with_unit_into_the_scene() -> None:
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    named = Label(x=0.0, y=0.0, text='tooth_width = 12.00 mm', label_id='terms.tooth_width', value=12.0, unit='mm')
+    frame.draw_labels([named, Label(x=1.0, y=1.0, text='plain')])
+    document = json.loads(json.dumps(scene(renderer), allow_nan=False))
+    (verb,) = document['frames'][0]['verbs']
+    first, second = verb['arguments']['labels']
+    assert (first['label_id'], first['value'], first['unit']) == ('terms.tooth_width', 12.0, 'mm')
+    assert (second['label_id'], second['value'], second['unit']) == (None, None, None)

@@ -485,6 +485,11 @@ class Label:
         halign: the horizontal anchor — ``'left'``, ``'center'`` or ``'right'``.
         valign: the vertical anchor — ``'top'``, ``'center'`` or ``'bottom'``.
         box: draw a translucent chip between the text and what is under it.
+        label_id: a translation id naming what the label names, for a client that renders text in its
+            reader's language, or ``None``; *text* stays what a drawing adapter draws, so the id only ADDS.
+        value: the number the label states after its name, in *unit*, or ``None`` for a name alone; a
+            client with *label_id* shows ``<its name> = <value in its reader's number format> <unit>``.
+        unit: the unit *value* is stated in (``'mm'``, ``'deg'``), or ``None`` for a pure number.
 
     THE ANCHORS ARE SPELLED OUT rather than left at matplotlib's ``ha``/``va``: a two-letter name is
     one unit symbol away from a quantity, and this vocabulary is data a producer reads without the
@@ -505,6 +510,9 @@ class Label:
     halign: str = 'center'
     valign: str = 'center'
     box: bool = False
+    label_id: str | None = None
+    value: float | None = None
+    unit: str | None = None
 
 
 @dataclass(frozen=True)
