@@ -60,7 +60,7 @@ class _Machine:
     def verdict(self, *, fills_uv: bool = False) -> tuple[str | None, str | None]:
         """A run in the tree; *fills_uv* says it also fills the uv cache (a dependency build)."""
         writes = {disk.TREE: self.tree, **({'the uv cache': self.uv} if fills_uv else {})}
-        return disk.verdict(writes, _FLOOR, state=self.ledger, device=self.device)
+        return disk.verdict(writes, _FLOOR, state=self.ledger, device=self.device, size=lambda _v: 1024 * _GIB)
 
 
 @pytest.fixture
@@ -181,6 +181,19 @@ def test_under_the_watermark_warns_but_admits_and_measures_no_holder(machine: _M
     assert str(machine.tree) in warning
     assert '[storage] free_floor of the machine file' in warning
     assert 'holds' not in warning
+
+
+def test_the_watermark_never_exceeds_what_the_volume_can_hold(machine: _Machine) -> None:
+    """forge-a1 2026-12-10: a 96 GiB volume, 74 GiB free, warned under a 100 GiB watermark at every admission."""
+    machine.free = {machine.small: 664 * _GIB, machine.roomy: 74 * _GIB}
+    writes = {disk.TREE: machine.tree}
+    small = disk.verdict(writes, _FLOOR, state=machine.ledger, device=machine.device, size=lambda _v: 96 * _GIB)
+    assert small == (None, None), 'halfway from the 50 GiB floor to 96 GiB is 73 GiB: 74 GiB free is clear'
+    machine.free[machine.roomy] = 72 * _GIB
+    _, warning = disk.verdict(writes, _FLOOR, state=machine.ledger, device=machine.device, size=lambda _v: 96 * _GIB)
+    assert warning is not None
+    assert 'under the watermark 73.000 GiB' in warning
+    assert disk.watermark(50 * _GIB, 1024 * _GIB) == 100 * _GIB, 'a roomy volume keeps twice the floor'
 
 
 def test_one_volume_is_measured_once(tmp_path: Path) -> None:

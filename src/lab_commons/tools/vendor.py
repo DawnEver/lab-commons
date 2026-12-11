@@ -274,8 +274,8 @@ def stale_render(machine: Mapping[str, Any] | None = None) -> str | None:
     common = _git(Path(source), 'rev-parse', '--path-format=absolute', '--git-common-dir')
     clone = Path(common).parent if common else Path(source)
     door = (
-        f'python -m dev_lab.dev.devhost render --host {own.get("host") or "<machine>"} '
-        f'--from {clone.resolve().as_posix()} --write (after git -C {clone.resolve().as_posix()} switch main && '
-        'git pull --ff-only)'
+        f'`python -m dev_lab.dev.devhost render --host {own.get("host") or "<machine>"} '
+        f'--from {clone.resolve().as_posix()} --write` (after `git -C {clone.resolve().as_posix()} switch main && '
+        'git pull --ff-only`)'
     )
     return f'STALE: rendered from {sha[:12]}, main is {main[:12]} -- re-render: {door}'

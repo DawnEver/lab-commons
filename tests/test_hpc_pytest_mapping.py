@@ -86,7 +86,17 @@ def test_planted_control_a_skip_with_no_declaring_marker_is_refused_by_name() ->
     assert one.red
     assert one.cell.reason == Reason('xfail_not_skip', one.why)
     assert one.why.startswith('XFAIL-NOT-SKIP')
-    assert one.why.endswith('no vendor')
+    assert 'no vendor' in one.why
+
+
+def test_the_xfail_not_skip_refusal_names_its_door() -> None:
+    """The refusal names every way out and where the rule is documented (every-wall-teaches)."""
+    one = _cell(_report('setup', 'skipped', ('t.py', 1, 'Skipped: no vendor'), ('slow',)))
+    assert 'door:' in one.why
+    assert 'resource marker' in one.why
+    assert '@pytest.mark.not_applicable(' in one.why
+    assert 'branch on the capability' in one.why
+    assert 'docs-src/dev/migrate.md' in one.why
 
 
 def test_an_xfail_and_an_xpass_are_judged_against_their_expectation() -> None:

@@ -56,6 +56,7 @@ __all__ = [
     'fetch_script',
     'group_items',
     'keyed_build',
+    'native_lines',
     'needs_script',
     'nothing_collected',
     'pack',
@@ -333,6 +334,40 @@ def keyed_build(directory: str, log: str, build: str) -> list[str]:
     ]
 
 
+_ACTIVATE: Final = 'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" UV_PROJECT_ENVIRONMENT="$E"'
+
+
+def native_lines(builds: Builds, check_log: str) -> list[str]:
+    """Shell lines building (or REUSING) the native at ``$N`` for the tree in the cwd, then GATING it on its stamp.
+
+    ``$E`` names the env it links against. The build and the declared stamp run once per native key
+    (:func:`keyed_build`); the declared check runs every time, in this tree, its output kept at *check_log*: a
+    native missing its stamp or stamped for other inputs prints :data:`BUILD_FAILED` with the cause and the door,
+    so no part runs on it (user ruling D196 A, :mod:`lab_commons.hpc.builds`).
+    """
+    native = f'{NATIVE}/{builds.native_key}'
+    cargo = f'export CARGO_TARGET_DIR={ROOT}/{cargo_target(builds.native_key)}\nmkdir -p "$CARGO_TARGET_DIR"'
+    cargo += '\nexec 8> "$CARGO_TARGET_DIR.lock"; flock 8'
+    build = '\n'.join(
+        filter(None, [_ACTIVATE, 'export LAB_CI_NATIVE="$N"', cargo, builds.native_build, builds.native_stamp])
+    )
+    lines = [f'export N={native}', *keyed_build('"$N"', f'{native}.log', build)]
+    if builds.native_check:
+        check = shlex.quote(f'{_ACTIVATE}\nexport LAB_CI_NATIVE="$N"\n{builds.native_check}')
+        cause = (
+            f'is unstamped or stamped for other inputs than this tree (declared check: {builds.native_check}; output '
+            f'{check_log}). Door: fix the declared [tool.lab_commons.hpc] native stamp, or remove the native directory '
+            'so its key is rebuilt and stamped'
+        )
+        lines += [
+            f'mkdir -p "$(dirname {check_log})"',
+            f'if ! bash -eo pipefail -c {check} > {check_log} 2>&1; then',
+            f'  echo "{BUILD_FAILED} native $N "{shlex.quote(cause)}; tail -n {_LOG_TAIL} {check_log}; exit 0',
+            'fi',
+        ]
+    return lines
+
+
 def _timed(step: str, lines: list[str]) -> list[str]:
     """*lines* then a :data:`TIME` line for *step*, printed and appended to :data:`PREP_LOG` (cwd: the tree)."""
     return [
@@ -381,7 +416,6 @@ def build_script(spec: RunSpec) -> str:
         msg = 'a build needs the declared install and its env key (lab_commons.hpc.builds.builds_at)'
         raise ValueError(msg)
     env, env_log = f'{ENVS}/{builds.env_key}', f'{ENVS}/{builds.env_key}.log'
-    activate = 'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" UV_PROJECT_ENVIRONMENT="$E"'
     lines = [
         'set -eo pipefail',
         # parts of one sha share its tree: the second waits for the first's add instead of failing on it
@@ -399,7 +433,7 @@ def build_script(spec: RunSpec) -> str:
                     [
                         f'exec {UV_CACHE_LOCK_FD}> "$UV_CACHE_DIR.lock"; flock -s {UV_CACHE_LOCK_FD}',
                         f'uv venv -q --allow-existing{python} "$E"',
-                        activate,
+                        _ACTIVATE,
                         builds.install,
                         f'{{ flock -xn {UV_CACHE_LOCK_FD} && {UV_PRUNE}; }} || true',
                     ]
@@ -410,12 +444,8 @@ def build_script(spec: RunSpec) -> str:
     ]
     path = [f'{tree}/{root}' for root in builds.source_roots]
     if builds.native_key:
-        native = f'{NATIVE}/{builds.native_key}'
-        cargo = f'export CARGO_TARGET_DIR={ROOT}/{cargo_target(builds.native_key)}\nmkdir -p "$CARGO_TARGET_DIR"'
-        cargo += '\nexec 8> "$CARGO_TARGET_DIR.lock"; flock 8'
-        build = f'{activate}\nexport LAB_CI_NATIVE="$N"\n{cargo}\n{builds.native_build}'
-        lines += [f'export N={native}', *_timed('native', keyed_build('"$N"', f'{native}.log', build))]
-        path.append(native)
+        lines += _timed('native', native_lines(builds, '.lab-ci/native-check.log'))
+        path.append(f'{NATIVE}/{builds.native_key}')
     pythonpath = ':'.join([*path, BIN]).replace(ROOT, ROOT.replace('"', ''))
     lines += [
         'printf \'export VIRTUAL_ENV="%s" PATH="%s/bin:$PATH"\\n\' "$E" "$E" > .lab-ci/env.sh',

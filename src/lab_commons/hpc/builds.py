@@ -7,7 +7,9 @@ THE REPO DECLARES ITS INPUTS ONCE, in its pyproject (read at the commit being ju
     dependency_inputs = ["pyproject.toml", "uv.lock"]      # what the venv is a function of
     source_roots = ["src"]                                  # put on PYTHONPATH from each sha's tree
     artifact_paths = ["cases"]                              # what a job reads beside them (lab_commons.hpc.artifact)
-    native = { inputs = ["rust"], build = "pip install --target $LAB_CI_NATIVE ./rust/pybind" }
+    native = { inputs = ["rust"], build = "pip install --target $LAB_CI_NATIVE ./rust/pybind",
+               stamp = "python -m dev_lab.dev.buildidentity --stamp-target $LAB_CI_NATIVE",
+               check = "python -m dev_lab.dev.buildidentity --check-target $LAB_CI_NATIVE" }
     timeout = { incremental = "5 min", full = "50 min" }    # pytest --timeout per run scope (absent: the repo's own)
     item_wall = { multiple = 10, floor = "5 min", unmeasured = "1 h", ceiling = "2 h" }  # per-test kill (defaults)
     priced = "tests/priced.toml"                            # measured peaks/walls, no margin (read_priced)
@@ -26,6 +28,17 @@ only a ``git worktree`` whose ``source_roots`` reach the venv through ``PYTHONPA
 editable install. A fresh sha with unchanged inputs therefore builds NOTHING. The native build runs with
 ``$LAB_CI_NATIVE`` naming its output directory, which is put on ``PYTHONPATH`` after the source roots.
 
+THE NATIVE IS STAMPED AND GATED BY THE CONSUMER'S OWN DOORS (user ruling D196 A): a build's identity is the
+consumer's fact (dev-lab's ``buildidentity`` for a family repo), so lab-commons never computes it -- it runs the
+declared ``stamp`` inside the keyed build, right after ``build`` (a stamp that fails leaves the key unbuilt), and the
+declared ``check`` in EVERY sha's tree before any part runs: a native missing its stamp or stamped for other inputs
+stops the run with :data:`lab_commons.hpc.shell.BUILD_FAILED`. ``stamp`` is part of the native key, so a build made
+before its stamp was declared is never reused unstamped. They are declared together or not at all.
+UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`, every consumer benefits with no config): the consumer's
+:data:`NATIVE_SPEC` door names its one editable native, its inputs, build, stamp and check, and the shared
+lock-keyed env skips that package (``--no-install-package``) so no sha imports another tree's build. A repo with a
+native whose spec cannot be derived is refused before any part runs; a declared ``native`` table overrides.
+
 A key is a SHA-256 over the git object ids of the declared inputs AT THE COMMIT (``git rev-parse
 <sha>:<path>`` -- a read-only call; an absent path keys as absent) plus the build command and the
 interpreter request. The committed ``uv.lock`` is one of those inputs and it pins every dependency revision
@@ -40,8 +53,10 @@ the first, because the venv was keyed by the tree alone.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import shutil
+import sys
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -71,6 +86,9 @@ __all__ = [
 ]
 
 _GIT: Final = shutil.which('git') or 'git'
+#: The consumer's door printing its DERIVED native spec at a commit (dev-lab ``nativespec``), run as a subprocess:
+#: lab-commons never imports dev-lab. Absent (a repo off dev-lab), a repo tracking no ``Cargo.toml`` has no native.
+NATIVE_SPEC: list[str] = [sys.executable, '-m', 'dev_lab.dev.nativespec', '--at']
 
 #: Hex digits of a build key -- enough to never collide among one user's builds, short in a path.
 _KEY_HEX: Final = 24
@@ -139,6 +157,9 @@ class Builds:
     needs: tuple[str, ...] = ()
     env_key: str = ''
     native_key: str = ''
+    #: The consumer's doors writing (after ``native_build``) and checking (per sha) the native's build identity.
+    native_stamp: str = ''
+    native_check: str = ''
     #: ``{scope: seconds}`` handed to pytest as ``--timeout``; a scope absent here keeps the repo's own default.
     timeout_s: dict[str, int] = field(default_factory=dict)
     #: Repository paths a job's artifact carries beside the source roots (:mod:`lab_commons.hpc.artifact`).
@@ -312,6 +333,8 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         artifact_paths=tuple(raw.get('artifact_paths', ())),
         native_inputs=tuple(native.get('inputs', ())),
         native_build=str(native.get('build', '')),
+        native_stamp=str(native.get('stamp', '')),
+        native_check=str(native.get('check', '')),
         timeout_s=_timeout(raw),
         item_wall=_item_wall(dict(raw.get('item_wall', {}))),
         priced=str(raw.get('priced', '')),
@@ -328,6 +351,12 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         builds = replace(builds, install=install)
     if bool(builds.native_inputs) != bool(builds.native_build):
         msg = '[tool.lab_commons.hpc] native needs both inputs and build'
+        raise InvalidDeclaration(msg)
+    if bool(builds.native_stamp) != bool(builds.native_check) or (builds.native_stamp and not builds.native_build):
+        msg = (
+            '[tool.lab_commons.hpc] native stamp and check are declared together, beside its build: a stamp nobody '
+            'checks gates nothing, and a check with no stamp refuses every run'
+        )
         raise InvalidDeclaration(msg)
     return builds
 
@@ -366,6 +395,50 @@ def _oids(repo: Path, sha: str, paths: tuple[str, ...]) -> dict[str, str]:
     return out
 
 
+def _tracks_cargo(repo: Path, sha: str) -> bool:
+    listed = _door.run(
+        [_GIT, '-C', str(repo), 'ls-tree', '-r', '--name-only', sha],
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        check=True,
+    ).stdout
+    return any(name.rsplit('/', 1)[-1] == 'Cargo.toml' for name in listed.splitlines())
+
+
+def derived_native(repo: Path, sha: str, builds: Builds) -> Builds:
+    """*builds* with the native the consumer's :data:`NATIVE_SPEC` door derives at *sha*; as is when it has none.
+
+    Raises:
+        InvalidDeclaration: the repo has a native (the door refused, or is absent while the commit tracks a
+            ``Cargo.toml``) but no spec follows -- a run would import another tree's build or none.
+
+    """
+    done = _door.run([*NATIVE_SPEC, sha], cwd=repo, capture_output=True, text=True, encoding='utf-8', check=False)
+    door = ' '.join(['python', *NATIVE_SPEC[1:], sha])
+    if done.returncode:
+        if 'No module named' in str(done.stderr) and not _tracks_cargo(repo, sha):
+            return builds
+        why = (str(done.stderr).strip().splitlines() or ['no output'])[-1]
+        msg = (
+            f'{sha[:12]} has a native the cluster cannot derive a build for ({door} exited {done.returncode}: {why}), '
+            'so a run would import another tree`s native or none. Door: make that door print the spec (dev-lab '
+            'nativespec), or declare [tool.lab_commons.hpc] native = {inputs, build, stamp, check}'
+        )
+        raise InvalidDeclaration(msg)
+    spec = json.loads(done.stdout or '{}')
+    if not spec:
+        return builds
+    return replace(
+        builds,
+        native_inputs=tuple(spec['inputs']),
+        native_build=spec['build'],
+        native_stamp=spec['stamp'],
+        native_check=spec['check'],
+        install=f'{builds.install} --no-install-package {spec["package"]}',
+    )
+
+
 def builds_at(repo: Path, sha: str, *, python: str, needs: Iterable[str] = ()) -> Builds:
     """The declaration commit *sha* of *repo* carries for *needs*, with its keys -- every git call here only READS.
 
@@ -384,6 +457,8 @@ def builds_at(repo: Path, sha: str, *, python: str, needs: Iterable[str] = ()) -
     if not builds.install:
         msg = f'{sha[:12]} declares no [tool.lab_commons.hpc] table: the cluster builds no venv for it'
         raise ValueError(msg)
+    if not builds.native_build:
+        builds = derived_native(repo, sha, builds)
     if builds.priced:
         shown = _door.run(
             [_GIT, '-C', str(repo), 'show', f'{sha}:{builds.priced}'],
@@ -400,5 +475,7 @@ def builds_at(repo: Path, sha: str, *, python: str, needs: Iterable[str] = ()) -
     env_key = key_of(oids, builds.install, python, *builds.needs)
     native_key = ''
     if builds.native_inputs:
-        native_key = key_of(_oids(repo, sha, builds.native_inputs), builds.native_build, python, env_key)
+        native_key = key_of(
+            _oids(repo, sha, builds.native_inputs), builds.native_build, builds.native_stamp, python, env_key
+        )
     return replace(builds, env_key=env_key, native_key=native_key)
