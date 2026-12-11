@@ -7,7 +7,9 @@ THE REPO DECLARES ITS INPUTS ONCE, in its pyproject (read at the commit being ju
     dependency_inputs = ["pyproject.toml", "uv.lock"]      # what the venv is a function of
     source_roots = ["src"]                                  # put on PYTHONPATH from each sha's tree
     artifact_paths = ["cases"]                              # what a job reads beside them (lab_commons.hpc.artifact)
-    native = { inputs = ["rust"], build = "pip install --target $LAB_CI_NATIVE ./rust/pybind" }
+    native = { inputs = ["rust"], build = "pip install --target $LAB_CI_NATIVE ./rust/pybind",
+               stamp = "python -m dev_lab.dev.buildidentity --stamp-target $LAB_CI_NATIVE",
+               check = "python -m dev_lab.dev.buildidentity --check-target $LAB_CI_NATIVE" }
     timeout = { incremental = "5 min", full = "50 min" }    # pytest --timeout per run scope (absent: the repo's own)
     item_wall = { multiple = 10, floor = "5 min", unmeasured = "1 h", ceiling = "2 h" }  # per-test kill (defaults)
     priced = "tests/priced.toml"                            # measured peaks/walls, no margin (read_priced)
@@ -25,6 +27,13 @@ A venv lives in ``<root>/envs/<env key>`` and a native build in ``<root>/native/
 only a ``git worktree`` whose ``source_roots`` reach the venv through ``PYTHONPATH`` -- no per-sha
 editable install. A fresh sha with unchanged inputs therefore builds NOTHING. The native build runs with
 ``$LAB_CI_NATIVE`` naming its output directory, which is put on ``PYTHONPATH`` after the source roots.
+
+THE NATIVE IS STAMPED AND GATED BY THE CONSUMER'S OWN DOORS (user ruling D196 A): a build's identity is the
+consumer's fact (dev-lab's ``buildidentity`` for a family repo), so lab-commons never computes it -- it runs the
+declared ``stamp`` inside the keyed build, right after ``build`` (a stamp that fails leaves the key unbuilt), and the
+declared ``check`` in EVERY sha's tree before any part runs: a native missing its stamp or stamped for other inputs
+stops the run with :data:`lab_commons.hpc.shell.BUILD_FAILED`. ``stamp`` is part of the native key, so a build made
+before its stamp was declared is never reused unstamped. They are declared together or not at all.
 
 A key is a SHA-256 over the git object ids of the declared inputs AT THE COMMIT (``git rev-parse
 <sha>:<path>`` -- a read-only call; an absent path keys as absent) plus the build command and the
@@ -139,6 +148,9 @@ class Builds:
     needs: tuple[str, ...] = ()
     env_key: str = ''
     native_key: str = ''
+    #: The consumer's doors writing (after ``native_build``) and checking (per sha) the native's build identity.
+    native_stamp: str = ''
+    native_check: str = ''
     #: ``{scope: seconds}`` handed to pytest as ``--timeout``; a scope absent here keeps the repo's own default.
     timeout_s: dict[str, int] = field(default_factory=dict)
     #: Repository paths a job's artifact carries beside the source roots (:mod:`lab_commons.hpc.artifact`).
@@ -312,6 +324,8 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         artifact_paths=tuple(raw.get('artifact_paths', ())),
         native_inputs=tuple(native.get('inputs', ())),
         native_build=str(native.get('build', '')),
+        native_stamp=str(native.get('stamp', '')),
+        native_check=str(native.get('check', '')),
         timeout_s=_timeout(raw),
         item_wall=_item_wall(dict(raw.get('item_wall', {}))),
         priced=str(raw.get('priced', '')),
@@ -328,6 +342,12 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         builds = replace(builds, install=install)
     if bool(builds.native_inputs) != bool(builds.native_build):
         msg = '[tool.lab_commons.hpc] native needs both inputs and build'
+        raise InvalidDeclaration(msg)
+    if bool(builds.native_stamp) != bool(builds.native_check) or (builds.native_stamp and not builds.native_build):
+        msg = (
+            '[tool.lab_commons.hpc] native stamp and check are declared together, beside its build: a stamp nobody '
+            'checks gates nothing, and a check with no stamp refuses every run'
+        )
         raise InvalidDeclaration(msg)
     return builds
 
@@ -400,5 +420,7 @@ def builds_at(repo: Path, sha: str, *, python: str, needs: Iterable[str] = ()) -
     env_key = key_of(oids, builds.install, python, *builds.needs)
     native_key = ''
     if builds.native_inputs:
-        native_key = key_of(_oids(repo, sha, builds.native_inputs), builds.native_build, python, env_key)
+        native_key = key_of(
+            _oids(repo, sha, builds.native_inputs), builds.native_build, builds.native_stamp, python, env_key
+        )
     return replace(builds, env_key=env_key, native_key=native_key)

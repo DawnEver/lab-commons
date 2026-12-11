@@ -39,10 +39,9 @@ from __future__ import annotations
 import shlex
 from typing import Final
 
-from lab_commons.hpc.builds import cargo_target
 from lab_commons.hpc.cluster import EXIT_CLEANUP, Runner
-from lab_commons.hpc.layout import ARTIFACTS, NATIVE, REQUIRE_ROOT, ROOT, UV_CACHE
-from lab_commons.hpc.shell import BUILD_FAILED, RunSpec, cache_dir, export_submodules_script, facts, keyed_build
+from lab_commons.hpc.layout import ARTIFACTS, REQUIRE_ROOT, UV_CACHE
+from lab_commons.hpc.shell import BUILD_FAILED, RunSpec, cache_dir, export_submodules_script, facts, native_lines
 from lab_commons.hpc.tree import NotSubmitted, fetch
 
 __all__ = [
@@ -133,13 +132,7 @@ def artifact_script(spec: RunSpec, fmt: str = TARBALL) -> str:
         f'  [ -x "$E/bin/python" ] || {{ echo "{BUILD_FAILED} no bin/python in the env"; exit 0; }}',
     ]
     if builds.native_key:
-        native = f'{NATIVE}/{builds.native_key}'
-        cargo = f'export CARGO_TARGET_DIR={ROOT}/{cargo_target(builds.native_key)}\nmkdir -p "$CARGO_TARGET_DIR"'
-        cargo += '\nexec 8> "$CARGO_TARGET_DIR.lock"; flock 8'
-        build = (
-            f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH"\nexport LAB_CI_NATIVE="$N"\n{cargo}\n{builds.native_build}'
-        )
-        lines += [f'  export N={native}', *(f'  {line}' for line in keyed_build('"$N"', f'{native}.log', build))]
+        lines += [f'  {line}' for line in native_lines(builds, '"$S/native-check.log"')]
         lines += ['  cp -a "$N" "$S/pack/native"']
     lines += [
         f'  for p in {members}; do mkdir -p "$S/pack/tree/$(dirname "$p")"; cp -a "$S/tree/$p" "$S/pack/tree/$p"; done',

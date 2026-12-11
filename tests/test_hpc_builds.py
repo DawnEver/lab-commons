@@ -256,3 +256,22 @@ def test_a_job_declares_the_needs_its_environment_serves(tmp_path: Path) -> None
     assert load_config(path).job.needs == ('learn',)
     path.write_text('[job]\nentry = "x"\n', encoding='utf-8')
     assert load_config(path).job.needs == (), 'planted control: an undeclared job needs nothing heavy'
+
+
+STAMPED: Final = PYPROJECT.replace(
+    'build = "make" }', 'build = "make", stamp = "python -m s --stamp", check = "python -m s --check" }'
+)
+
+
+def test_the_native_stamp_and_check_are_declared_together_and_the_stamp_keys_the_native(repo: Path) -> None:
+    """User ruling D196 A: a build made before its stamp was declared is never reused unstamped."""
+    builds = read_builds(STAMPED)
+    assert (builds.native_stamp, builds.native_check) == ('python -m s --stamp', 'python -m s --check')
+    for half in ('stamp = "python -m s --stamp"', 'check = "python -m s --check"'):
+        with pytest.raises(ValueError, match='stamp and check are declared together'):
+            read_builds(PYPROJECT.replace('build = "make" }', f'build = "make", {half} }}'))
+    plain = builds_at(
+        repo, _commit(repo, {'pyproject.toml': PYPROJECT, 'uv.lock': 'a', 'rust/lib.rs': 'r'}), python='3.13'
+    )
+    stamped = builds_at(repo, _commit(repo, {'pyproject.toml': STAMPED}), python='3.13')
+    assert stamped.native_key != plain.native_key
