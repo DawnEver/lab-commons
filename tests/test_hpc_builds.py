@@ -15,6 +15,7 @@ from typing import Final
 
 import pytest
 
+from lab_commons.hpc import builds as builds_module
 from lab_commons.hpc.builds import ItemWall, builds_at, read_builds
 from lab_commons.hpc.config import load_config
 
@@ -275,3 +276,58 @@ def test_the_native_stamp_and_check_are_declared_together_and_the_stamp_keys_the
     )
     stamped = builds_at(repo, _commit(repo, {'pyproject.toml': STAMPED}), python='3.13')
     assert stamped.native_key != plain.native_key
+
+
+NO_NATIVE_TABLE: Final = PYPROJECT.replace('native = { inputs = ["rust"], build = "make" }\n', '')
+SPEC: Final = '{"package": "x-native", "inputs": ["rust"], "build": "b", "stamp": "s", "check": "c"}'
+
+
+def _door(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """The consumer's native-spec door, faked: a Python snippet run with the commit as its last argument."""
+    monkeypatch.setattr(builds_module, 'NATIVE_SPEC', [sys.executable, '-c', code])
+
+
+def test_an_undeclared_native_is_derived_and_kept_out_of_the_shared_env(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User ruling D196 A: every consumer is stamped per tree with no config of its own."""
+    _door(monkeypatch, f'print({SPEC!r})')
+    sha = _commit(repo, {'pyproject.toml': NO_NATIVE_TABLE, 'uv.lock': 'a', 'rust/lib.rs': 'r'})
+    builds = builds_at(repo, sha, python='3.13')
+    assert (builds.native_inputs, builds.native_build, builds.native_stamp, builds.native_check) == (
+        ('rust',),
+        'b',
+        's',
+        'c',
+    )
+    assert builds.install.endswith('--no-install-package x-native'), 'the lock-keyed env never holds a tree native'
+    assert builds.native_key
+    moved = builds_at(repo, _commit(repo, {'rust/lib.rs': 's'}), python='3.13')
+    assert moved.native_key != builds.native_key, 'the derived inputs key the native per tree'
+
+
+def test_a_declared_native_overrides_the_derived_one(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _door(monkeypatch, 'raise SystemExit(9)')
+    builds = builds_at(repo, _commit(repo, {'pyproject.toml': PYPROJECT, 'uv.lock': 'a'}), python='3.13')
+    assert builds.native_build == 'make', 'the door is not asked'
+
+
+def test_a_repo_without_a_native_derives_none(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _door(monkeypatch, 'print("{}")')
+    builds = builds_at(repo, _commit(repo, {'pyproject.toml': NO_NATIVE_TABLE, 'uv.lock': 'a'}), python='3.13')
+    assert (builds.native_key, builds.native_build) == ('', '')
+    _door(monkeypatch, 'import sys; sys.exit("No module named dev_lab.dev.nativespec")')
+    assert builds_at(repo, 'HEAD', python='3.13').native_key == '', 'a repo off dev-lab tracking no Cargo.toml'
+
+
+def test_a_native_whose_spec_cannot_be_derived_is_refused_naming_cause_and_door(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _door(monkeypatch, 'import sys; sys.exit("REFUSED: nativespec: 2 editable natives")')
+    sha = _commit(repo, {'pyproject.toml': NO_NATIVE_TABLE, 'uv.lock': 'a'})
+    with pytest.raises(ValueError, match=r'2 editable natives.*Door: .*declare \[tool.lab_commons.hpc\] native'):
+        builds_at(repo, sha, python='3.13')
+    _door(monkeypatch, 'import sys; sys.exit("No module named dev_lab.dev.nativespec")')
+    tracked = _commit(repo, {'rust/Cargo.toml': '[workspace]\n'})
+    with pytest.raises(ValueError, match='cannot derive'):
+        builds_at(repo, tracked, python='3.13')
