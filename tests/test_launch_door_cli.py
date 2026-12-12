@@ -105,6 +105,7 @@ def _msys_timeout() -> str | None:
 _TIMEOUT = _msys_timeout()
 
 
+@pytest.mark.windows  # MSYS timeout + bash only: GNU timeout ends its process group
 @pytest.mark.skipif(
     not (_BASH and _TIMEOUT), reason='the repro is MSYS timeout + bash (Windows); GNU timeout ends its process group'
 )
