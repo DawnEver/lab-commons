@@ -111,6 +111,7 @@ __all__ = [
     'Style',
     'Ticks',
     'Vectors',
+    'animate',
     'panel_rects',
 ]
 
@@ -1086,3 +1087,6 @@ class NullRenderer:
 
     def close(self) -> None:
         """Accepted and ignored, because nothing was opened."""
+
+
+from lab_commons.viz.animation import animate  # noqa: E402 -- the frame-sequence writer reads Figure from above
