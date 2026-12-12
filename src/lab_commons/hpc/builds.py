@@ -34,10 +34,11 @@ declared ``stamp`` inside the keyed build, right after ``build`` (a stamp that f
 declared ``check`` in EVERY sha's tree before any part runs: a native missing its stamp or stamped for other inputs
 stops the run with :data:`lab_commons.hpc.shell.BUILD_FAILED`. ``stamp`` is part of the native key, so a build made
 before its stamp was declared is never reused unstamped. They are declared together or not at all.
-UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`, every consumer benefits with no config) IN PROCESS from
+UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`; only its stamp and check are declared) IN PROCESS from
 the commit's files read by ``git show`` -- the workstation runs no interpreter for it (user ruling 2026-10-09): the
 one editable path source (or the root project) with a ``Cargo.toml`` is the native, its cargo workspace its input,
-:data:`NATIVE_STAMP`/:data:`NATIVE_CHECK` its stamp and check, and the shared lock-keyed env skips that package
+the declared ``native = { stamp, check }`` (the consumer's doors, alone) its stamp and check,
+and the shared lock-keyed env skips that package
 (``--no-install-package``) so no sha imports another tree's build. A repo with a native whose spec cannot be derived is
 refused before any part runs; a declared ``native`` table overrides.
 
@@ -87,10 +88,6 @@ __all__ = [
 ]
 
 _GIT: Final = shutil.which('git') or 'git'
-#: The doors a DERIVED native is stamped with and checked by on the cluster (the family's ``buildidentity``):
-#: command lines run in the job, never here -- lab-commons neither imports nor runs dev-lab on the workstation.
-NATIVE_STAMP: Final = 'python -m dev_lab.dev.buildidentity --stamp-target "$LAB_CI_NATIVE"'
-NATIVE_CHECK: Final = 'python -m dev_lab.dev.buildidentity --check-target "$LAB_CI_NATIVE"'
 
 #: Hex digits of a build key -- enough to never collide among one user's builds, short in a path.
 _KEY_HEX: Final = 24
@@ -354,9 +351,9 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
     if bool(builds.native_inputs) != bool(builds.native_build):
         msg = '[tool.lab_commons.hpc] native needs both inputs and build'
         raise InvalidDeclaration(msg)
-    if bool(builds.native_stamp) != bool(builds.native_check) or (builds.native_stamp and not builds.native_build):
+    if bool(builds.native_stamp) != bool(builds.native_check):
         msg = (
-            '[tool.lab_commons.hpc] native stamp and check are declared together, beside its build: a stamp nobody '
+            '[tool.lab_commons.hpc] native stamp and check are declared together: a stamp nobody '
             'checks gates nothing, and a check with no stamp refuses every run'
         )
         raise InvalidDeclaration(msg)
@@ -429,7 +426,8 @@ def derived_native(repo: Path, sha: str, builds: Builds) -> Builds:
     """*builds* with the native derived from commit *sha*'s own files; as is when it has none.
 
     The candidates are the root project (unless ``[tool.uv] package = false``) and every editable ``path`` source;
-    one with a ``Cargo.toml`` is a native, keyed by its whole cargo workspace (``Cargo.lock`` included).
+    one with a ``Cargo.toml`` is a native, keyed by its whole cargo workspace (``Cargo.lock`` included). Its stamp
+    and check stay the consumer's declared ones: lab-commons never names the consumer's identity doors.
 
     Raises:
         InvalidDeclaration: more than one editable native -- the cluster builds one per run, so no spec follows.
@@ -464,14 +462,19 @@ def derived_native(repo: Path, sha: str, builds: Builds) -> Builds:
         )
         raise InvalidDeclaration(msg)
     if not natives:
+        if builds.native_stamp:
+            msg = (
+                f'{sha[:12]} declares a native stamp and check but has no native to stamp: no editable path source '
+                'or root project with a Cargo.toml. Door: drop them, or declare [tool.lab_commons.hpc] native '
+                '= {inputs, build}'
+            )
+            raise InvalidDeclaration(msg)
         return builds
     ((package, (source, root)),) = natives.items()
     return replace(
         builds,
         native_inputs=(root,),
         native_build=f'uv pip install -q --no-deps --target "$LAB_CI_NATIVE" ./{source}',
-        native_stamp=NATIVE_STAMP,
-        native_check=NATIVE_CHECK,
         install=f'{builds.install} --no-install-package {package}',
     )
 
