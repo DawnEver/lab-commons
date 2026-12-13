@@ -5,19 +5,19 @@
 [dimension_lines]
 meaning = "Each dimension's extension lines and the measured line or arc between them."
 en = "dimension lines"
-zh = "尺寸线"
+zh = "\u5c3a\u5bf8\u7ebf"
 
 [leader_lines]
 meaning = "Lines that join a text placed clear of the drawing to the item it reads."
 en = "leader lines"
-zh = "引出线"
+zh = "\u5f15\u51fa\u7ebf"
 
 [labels]
 meaning = "The texts of a drawing: names and values placed on or beside what they state."
 en = "labels"
-zh = "标注"
+zh = "\u6807\u6ce8"
 
 [round_sections]
 meaning = "Round cross-sections drawn over a drawing's regions, each a set of concentric circles."
 en = "round sections"
-zh = "圆截面"
+zh = "\u5706\u622a\u9762"

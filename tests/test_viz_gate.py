@@ -386,7 +386,8 @@ class TestTheVizOptIn:
         recording adapter (``scene.py``) joined the ones that draw, and again when the affordance rule every
         adapter shares (``_affordances.py``) joined the vocabulary, and again when the plotting values' reader
         (``style.py``) and the color measures (``legibility.py``) joined it, and again when scene schema 2's
-        large and per-frame data (``_arrays.py``) joined it.
+        large and per-frame data (``_arrays.py``) joined it, and again when the drawing-layer vocabulary
+        (``layers.py``) joined it.
         """
         sources = sorted(VIZ_ROOT.glob('*.py'))
         assert {source.name for source in sources} == {
@@ -401,4 +402,5 @@ class TestTheVizOptIn:
             'scene.py',
             'style.py',
             'legibility.py',
+            'layers.py',
         }

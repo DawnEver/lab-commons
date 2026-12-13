@@ -24,7 +24,7 @@ def test_the_vocabulary_carries_its_words_with_a_name_in_every_language() -> Non
     for word in _WORDS:
         for language in layers.languages():
             assert layers.layer_name(word, language).strip()
-    assert layers.layer_name('dimension_lines', 'zh') == '尺寸线'
+    assert layers.layer_name('dimension_lines', 'zh') == '\u5c3a\u5bf8\u7ebf'
 
 
 def test_a_layer_verb_records_its_id_and_null_when_none() -> None:
