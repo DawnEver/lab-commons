@@ -8,9 +8,15 @@ parallelism). Nothing here is cluster-specific: every fact arrives on a :class:`
 SPREAD IS EXPLICIT. Each :class:`Item` names the grant it runs on; only a plan that says ``round_robin`` deals the
 unnamed ones over the grants in order. There is no implicit default grant.
 
+EXTRA REQUESTS ARE EXPLICIT (user ruling D216). A wall above every declared ceiling is admitted ONLY
+through a plan's :class:`Extra` -- a requested wall and a non-empty reason -- never silently: the job then takes the
+partition with the largest declared ceiling, is submitted with the requested wall, and its :class:`Profile` records
+the request (:class:`ExtraRequest`: reason, requested vs ceiling) so the run's record shows it.
+
 REFUSED, each naming its door (:class:`ProfileRefused`): no allocated grant; an item on no allocated grant; a wall
-above every declared partition/QOS ceiling; a needed capability the grant's account does not declare; a parallelism
-above that capability's ``max_parallel``; a billed grant whose budget cannot hold the ask
+above every declared partition/QOS ceiling without an :class:`Extra`; an :class:`Extra` whose wall a declared ceiling
+already holds (unnecessary) or that is shorter than the plan's wall; a needed capability the grant's account does not
+declare; a parallelism above that capability's ``max_parallel``; a billed grant whose budget cannot hold the ask
 (:func:`lab_commons.hpc.budget.charge`). A research grant keeps NO concurrency cap: its ``concurrent_cores`` is the
 grant's own, never set here.
 """
@@ -27,8 +33,9 @@ from lab_commons.hpc.budget import OverBudget, charge
 from lab_commons.hpc.cluster import Runner
 from lab_commons.hpc.config import Config, Cost, JobSpec, Policy
 from lab_commons.hpc.grants import Grant, Paging
+from lab_commons.quantity import parse
 
-__all__ = ['Item', 'Plan', 'Profile', 'ProfileRefused', 'derive_config']
+__all__ = ['Extra', 'ExtraRequest', 'Item', 'Plan', 'Profile', 'ProfileRefused', 'derive_config']
 
 _GIB = 1024**3
 _HOUR = 3600.0
@@ -47,6 +54,31 @@ class Item:
 
 
 @dataclass(frozen=True)
+class Extra:
+    """An explicit request for a wall above every declared ceiling: the ``wall`` (a duration) and why."""
+
+    wall: str
+    reason: str
+    seconds: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Parse the wall; refuse an empty reason -- an extra request is recorded, so it must say why."""
+        if not self.reason.strip():
+            msg = f'an extra wall request ({self.wall!r}) needs a non-empty reason: say why no declared wall suffices'
+            raise ValueError(msg)
+        object.__setattr__(self, 'seconds', parse('extra wall', self.wall, 'duration', positive=True))
+
+
+@dataclass(frozen=True)
+class ExtraRequest:
+    """The record of an admitted :class:`Extra`: its reason, the requested wall and the ceiling it exceeds (s)."""
+
+    reason: str
+    requested: float
+    ceiling: float
+
+
+@dataclass(frozen=True)
 class Plan:
     """What the plan asks: its items, the per-item ``[cost]``, the capabilities it needs and how many run at once."""
 
@@ -56,6 +88,7 @@ class Plan:
     needs: tuple[str, ...] = ()
     parallel: int = 1
     policy: Policy = field(default_factory=Policy)
+    extra: Extra | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +100,7 @@ class Profile:
     qos: str
     items: tuple[str, ...]
     config: Config
+    extra: ExtraRequest | None = None
 
     @property
     def slurm_account(self) -> str:
@@ -96,9 +130,9 @@ def _spread(grants: tuple[Grant, ...], plan: Plan) -> dict[str, list[str]]:
     return by_user
 
 
-def _place(grant: Grant, seconds: float) -> tuple[str, str]:
-    """The first partition (in preference order) whose declared ceiling holds *seconds*, and its QOS."""
-    seen = []
+def _ceilings(grant: Grant) -> list[tuple[str, str, float | None]]:
+    """Each partition (in preference order), its QOS and its declared ceiling (``None``: undeclared)."""
+    out = []
     for partition in grant.partitions:
         qos = grant.qos.get(partition, grant.account_qos)
         ceiling = (
@@ -106,14 +140,46 @@ def _place(grant: Grant, seconds: float) -> tuple[str, str]:
             if partition in grant.max_wall
             else None
         )
+        out.append((partition, qos, ceiling))
+    return out
+
+
+def _place(grant: Grant, seconds: float, extra: Extra | None) -> tuple[str, str, ExtraRequest | None]:
+    """The first partition whose declared ceiling holds *seconds*, its QOS -- or, by *extra*, the largest one's."""
+    ceilings = _ceilings(grant)
+    declared = [(partition, qos, ceiling) for partition, qos, ceiling in ceilings if ceiling is not None]
+    if extra is not None:
+        if extra.seconds < seconds:
+            msg = (
+                f'{grant.name}: the extra wall {extra.wall!r} is shorter than the plan [cost] wall of '
+                f'{seconds / _HOUR:g} h -- request at least the plan wall'
+            )
+            raise ProfileRefused(msg)
+        if not declared:
+            msg = (
+                f'{grant.name}: no partition declares a wall, so an extra request has no ceiling to exceed -- declare '
+                f'[hpc.clusters.{grant.cluster_name or "<name>"}] max_wall / qos_max_wall'
+            )
+            raise ProfileRefused(msg)
+        partition, qos, ceiling = max(declared, key=lambda row: row[2])  # first of the largest, preference order
+        if extra.seconds <= ceiling:
+            msg = (
+                f'{grant.name}: the extra wall {extra.wall!r} is unnecessary -- {partition} admits '
+                f'{ceiling / _HOUR:g} h; drop Plan.extra and let the declared walls place it'
+            )
+            raise ProfileRefused(msg)
+        return partition, qos, ExtraRequest(extra.reason, extra.seconds, ceiling)
+    seen = []
+    for partition, qos, ceiling in ceilings:
         if ceiling is not None and seconds <= ceiling:
-            return partition, qos
+            return partition, qos, None
         shown = 'undeclared' if ceiling is None else f'{ceiling / _HOUR:g} h'
         seen.append(f'{partition}{f" (qos {qos})" if qos else ""}: {shown}')
     msg = (
         f'{grant.name}: a wall of {seconds / _HOUR:g} h fits no partition ({"; ".join(seen) or "none declared"}) -- '
-        f'shorten the plan [cost] wall or cut the item, or declare the real ceiling in '
-        f'[hpc.clusters.{grant.cluster_name or "<name>"}] max_wall / qos_max_wall'
+        f'shorten the plan [cost] wall or cut the item, declare the real ceiling in '
+        f'[hpc.clusters.{grant.cluster_name or "<name>"}] max_wall / qos_max_wall, or ask explicitly with '
+        "Plan(extra=Extra(wall='<duration>', reason='<why>')), which is recorded in the profile"
     )
     raise ProfileRefused(msg)
 
@@ -186,9 +252,10 @@ def derive_config(
     for grant in grants:
         if not (items := spread[grant.user]):
             continue
-        partition, qos = _place(grant, cost.seconds)
+        partition, qos, extra = _place(grant, cost.seconds, plan.extra)
+        submitted = cost if extra is None else replace(cost, seconds=extra.requested)
         _capabilities(grant, plan, capabilities.get(grant.user, {}))
-        _charge(grant, len(items) * cost.cpus * cost.seconds / _HOUR, run, today)
-        config = Config(job=spec, cost=cost, policy=replace(plan.policy, grants=(grant.user,)))
-        profiles.append(Profile(grant, partition, qos, tuple(items), config))
+        _charge(grant, len(items) * submitted.cpus * submitted.seconds / _HOUR, run, today)
+        config = Config(job=spec, cost=submitted, policy=replace(plan.policy, grants=(grant.user,)))
+        profiles.append(Profile(grant, partition, qos, tuple(items), config, extra))
     return tuple(profiles)

@@ -9,7 +9,7 @@ import pytest
 from lab_commons.box.machine import provided
 from lab_commons.hpc.config import Cost
 from lab_commons.hpc.grants import Budget, Grant, Paging, declared_grants
-from lab_commons.hpc.profile import Item, Plan, ProfileRefused, derive_config
+from lab_commons.hpc.profile import Extra, ExtraRequest, Item, Plan, ProfileRefused, derive_config
 
 H = 3600.0
 FREE = Grant(
@@ -45,8 +45,43 @@ def test_a_longer_wall_takes_the_next_partition_under_its_qos() -> None:
 
 
 def test_a_wall_above_every_declared_ceiling_is_refused_with_its_door() -> None:
-    with pytest.raises(ProfileRefused, match=r'max_wall.*qos_max_wall'):
+    with pytest.raises(ProfileRefused, match=r'max_wall.*qos_max_wall.*Extra\(wall='):
         derive_config((FREE,), _plan(72 * H), JOB, capabilities=CAPS)
+
+
+def test_an_explicit_extra_request_takes_the_largest_wall_and_is_recorded() -> None:
+    extra = Extra(wall='3 d', reason='a 60 h transient')
+    (profile,) = derive_config((FREE,), _plan(60 * H, extra=extra), JOB, capabilities=CAPS)
+    assert (profile.partition, profile.qos) == ('defq', 'free')
+    assert profile.config.cost.seconds == 72 * H
+    assert profile.extra is not None
+    assert profile.extra == ExtraRequest('a 60 h transient', requested=72 * H, ceiling=48 * H)
+
+
+def test_no_extra_request_records_none() -> None:
+    (profile,) = derive_config((FREE,), _plan(), JOB, capabilities=CAPS)
+    assert profile.extra is None
+
+
+def test_an_extra_request_below_the_ceiling_is_refused_as_unnecessary() -> None:
+    with pytest.raises(ProfileRefused, match=r'unnecessary.*48 h'):
+        derive_config((FREE,), _plan(extra=Extra(wall='1 d', reason='why')), JOB, capabilities=CAPS)
+
+
+def test_an_extra_request_shorter_than_the_plan_wall_is_refused() -> None:
+    with pytest.raises(ProfileRefused, match='shorter than the plan'):
+        derive_config((FREE,), _plan(100 * H, extra=Extra(wall='3 d', reason='why')), JOB, capabilities=CAPS)
+
+
+@pytest.mark.parametrize('reason', ['', '   '])
+def test_an_extra_request_without_a_reason_is_refused(reason: str) -> None:
+    with pytest.raises(ValueError, match='reason'):
+        Extra(wall='3 d', reason=reason)
+
+
+def test_an_extra_wall_that_is_no_duration_is_refused() -> None:
+    with pytest.raises(ValueError, match='extra wall'):
+        Extra(wall='3 kg', reason='why')
 
 
 def test_cpus_and_memory_are_page_rounded() -> None:
