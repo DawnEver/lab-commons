@@ -450,6 +450,7 @@ viz = [
 ]
 viz-mpl = [
     { name = "matplotlib" },
+    { name = "pillow" },
 ]
 
 [package.dev-dependencies]
@@ -463,6 +464,7 @@ requires-dist = [
     { name = "matplotlib", marker = "extra == 'viz-mpl'", specifier = ">=3.5" },
     { name = "numpy", marker = "extra == 'units'" },
     { name = "numpy", marker = "extra == 'viz'" },
+    { name = "pillow", marker = "extra == 'viz-mpl'", specifier = ">=8" },
     { name = "pint", marker = "extra == 'units'", specifier = ">=0.25.2" },
     { name = "platformdirs", marker = "extra == 'paths'" },
     { name = "structlog", marker = "extra == 'structured'" },
