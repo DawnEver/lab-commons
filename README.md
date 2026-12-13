@@ -27,7 +27,7 @@ The base installation is the standard library alone. Select capabilities explici
 | `io` | `file_io` | tomlkit |
 | `structured` | `structured` | structlog, colorama on Windows |
 | `viz` | the plotting vocabulary (`viz`) | NumPy |
-| `viz-mpl` / `viz-bokeh` | named renderer adapter, beside `viz` | matplotlib / Bokeh |
+| `viz-mpl` | the matplotlib renderer adapter, beside `viz` | matplotlib |
 
 ## What's here (v1)
 
@@ -76,13 +76,10 @@ The base installation is the standard library alone. Select capabilities explici
   the faces that index it, which is how meshed data arrives. `NullRenderer` is the default,
   so a solver batch describes its figures on a box where no plotting library is installed and draws
   nothing. A backend is an adapter whose own import is the opt-in — `from
-  lab_commons.viz.mpl import MplRenderer` (`lab-commons[viz,viz-mpl]`) or `from
-  lab_commons.viz.bokeh import BokehRenderer` (`lab-commons[viz,viz-bokeh]`); the two are equal peers,
-  checked against the same protocols and drawing the same description. A figure that cannot be
-  drawn by a backend raises with the reason, never a silent substitution — bokeh has no polar
-  projection, no isoline glyph, no filled-contour glyph over a point set and no third axis, so
-  `projection='polar'`, `Contours`, `Field` and `frame_3d()` are refused by name there, each naming
-  the adapter or the shape to use instead.
+  lab_commons.viz.mpl import MplRenderer` (`lab-commons[viz,viz-mpl]`) draws static figures, and
+  `lab_commons.viz.scene` records the same description as a JSON scene document that interactive
+  viewers draw for themselves. A figure that cannot be drawn by a backend raises with the reason,
+  never a silent substitution.
 
 - `lab_commons.proc` (**tier 1**) — what a BOX is doing: `system_memory()` (the one home for
   `GlobalMemoryStatusEx` / `/proc/meminfo`), `working_set_bytes(pid)`, `pid_alive(pid)`,

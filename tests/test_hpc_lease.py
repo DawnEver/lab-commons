@@ -48,6 +48,7 @@ def cluster(tmp_path: Path) -> tuple[Runner, Path, str, list[str]]:
         # The scripts hold each shared cache under util-linux ``flock`` (c7677441); Git Bash ships none. One process
         # runs here, so a lock that always succeeds is what the real one does uncontended.
         (stub / 'flock').write_text('#!/bin/sh\nexit 0\n', encoding='utf-8', newline='\n')
+        (stub / 'flock').chmod(0o755)  # macOS ships no flock either, and its bash runs only an executable stub
     bash = bash_executable()
 
     def run(command: str, stdin: str | None = None) -> str:
