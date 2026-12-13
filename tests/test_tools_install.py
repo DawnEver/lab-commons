@@ -7,6 +7,8 @@ probe (:data:`~lab_commons.compute.toolchecks.CHECKS`), so a fake install must c
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -302,6 +304,11 @@ def test_the_cli_installs_lists_and_checks(machine: Path, monkeypatch: pytest.Mo
     catalogue.write_text(rows, encoding='utf-8')
     monkeypatch.setattr('lab_commons.tools.catalogue.CATALOGUE', catalogue)
     monkeypatch.setattr('lab_commons.tools.__main__.os_name', lambda: 'windows')
+    # FEMM ships no macOS build (``FEMM_HEADLESS``): ``check`` probes as the OS whose binary was installed, just as
+    # ``install`` is pinned to the release it fetches, so it reads that install rather than refusing the host.
+    femm_os = 'win32' if sys.platform == 'win32' else 'linux'
+    find = functools.partial(toolchecks.femm_find, platform=femm_os)
+    monkeypatch.setitem(toolchecks.CHECKS, 'femm', dataclasses.replace(toolchecks.CHECKS['femm'], find=find))
     repo = tmp_path / 'repo'
     repo.mkdir()
     (repo / 'pyproject.toml').write_text(
