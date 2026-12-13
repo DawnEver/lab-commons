@@ -6,13 +6,10 @@ import pytest
 from lab_commons.viz import Patch, Scale
 
 pytest.importorskip('matplotlib')
-pytest.importorskip('bokeh')
 
 import matplotlib as mpl
-from bokeh.models import MultiPolygons
 from matplotlib.path import Path
 
-from lab_commons.viz.bokeh import BokehRenderer
 from lab_commons.viz.mpl import MplRenderer
 
 mpl.use('Agg')
@@ -58,29 +55,6 @@ def test_mpl_keeps_opposite_ring_winding_and_patch_options(*, reverse: bool, val
         renderer.close()
 
 
-@pytest.mark.parametrize('valued', [False, True])
-def test_bokeh_keeps_all_rings_in_one_region_and_patch_options(*, valued: bool) -> None:
-    frame = BokehRenderer().frame()
-    frame.draw_patches(
-        [Patch(_OUTER, 2.5 if valued else None, 'red', 'blue', 'region', 0.4, '/', _HOLES)],
-        Scale(vmin=0, vmax=5) if valued else None,
-    )
-    artist = frame.figure.renderers[0]
-    assert isinstance(artist.glyph, MultiPolygons)
-    assert artist.data_source.data['xs'] == [[[_OUTER[:, 0].tolist(), *[ring[:, 0].tolist() for ring in _HOLES]]]]
-    assert artist.data_source.data['ys'] == [[[_OUTER[:, 1].tolist(), *[ring[:, 1].tolist() for ring in _HOLES]]]]
-    assert artist.glyph.fill_alpha == 0.4
-    if valued:
-        assert artist.data_source.data['value'] == [2.5]
-        assert artist.glyph.fill_color.transform.low == 0
-        assert artist.glyph.fill_color.transform.high == 5
-    else:
-        assert artist.glyph.fill_color == 'red'
-        assert artist.glyph.line_color == 'blue'
-        assert artist.glyph.line_alpha == 0.4
-        assert artist.glyph.hatch_pattern == '/'
-
-
 def test_mpl_holes_reveal_underlying_regions_and_preserve_an_independent_island() -> None:
     renderer = MplRenderer()
     frame = renderer.frame()
@@ -108,26 +82,20 @@ def test_mpl_holes_reveal_underlying_regions_and_preserve_an_independent_island(
         renderer.close()
 
 
-@pytest.mark.parametrize('backend', ['mpl', 'bokeh'])
 @pytest.mark.parametrize('boundary', [[], [(0, 0), (1, 0)], [(0, 0), (1, np.nan), (0, 1)]])
-def test_both_adapters_refuse_invalid_holes_before_adding_any_region(backend: str, boundary) -> None:
-    renderer = MplRenderer() if backend == 'mpl' else BokehRenderer()
+def test_mpl_refuses_invalid_holes_before_adding_any_region(boundary) -> None:
+    renderer = MplRenderer()
     frame = renderer.frame()
     try:
         with pytest.raises(ValueError, match='patch boundary 1 must be a finite'):
             frame.draw_patches([Patch(_OUTER, color='blue'), Patch(_OUTER, holes=(boundary,))])
-        if backend == 'mpl':
-            assert len(frame.axes.patches) == 0
-            assert len(frame.axes.collections) == 0
-        else:
-            assert len(frame.figure.renderers) == 0
+        assert len(frame.axes.patches) == 0
+        assert len(frame.axes.collections) == 0
     finally:
-        if backend == 'mpl':
-            renderer.close()
+        renderer.close()
 
 
-@pytest.mark.parametrize('backend', ['mpl', 'bokeh'])
-def test_both_adapters_consume_shared_rings_once_per_patch(backend: str, monkeypatch) -> None:
+def test_mpl_consumes_shared_rings_once_per_patch(monkeypatch) -> None:
     original = Patch.rings
     calls = []
 
@@ -136,7 +104,7 @@ def test_both_adapters_consume_shared_rings_once_per_patch(backend: str, monkeyp
         return original(patch)
 
     monkeypatch.setattr(Patch, 'rings', rings)
-    renderer = MplRenderer() if backend == 'mpl' else BokehRenderer()
+    renderer = MplRenderer()
     frame = renderer.frame()
     parts = [Patch(_OUTER, holes=_HOLES), Patch(_HOLES[0])]
     try:
@@ -144,5 +112,4 @@ def test_both_adapters_consume_shared_rings_once_per_patch(backend: str, monkeyp
         assert len(calls) == len(parts)
         assert all(actual is expected for actual, expected in zip(calls, parts, strict=True))
     finally:
-        if backend == 'mpl':
-            renderer.close()
+        renderer.close()

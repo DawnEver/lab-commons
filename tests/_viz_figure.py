@@ -16,17 +16,10 @@ spelling:
 
 * ``draw_panels`` — four frames in a grid, rows sharing an x axis and columns sharing a y one;
 * ``draw_twin`` — two frames over ONE panel, sharing the x axis, the second with its own y scale;
-* ``draw_polar`` — a frame in the polar projection, which is one of the subjects a single backend
-  cannot draw: bokeh has no polar projection and REFUSES it by name (see ``lab_commons/viz/bokeh.py``),
-  exactly as it refuses ``Contours``. That refusal is exercised PER ADAPTER rather than here, so
-  "the same description draws through both" does not quietly become "...except this one".
-* ``draw_continuum`` — a scalar over a point set, drawn as a surface through it. The second subject
-  only one adapter can draw, for the same kind of reason: bokeh has no filled-contour glyph over a
-  point set, and it REFUSES ``Field`` by name rather than substituting the point cloud that
-  ``Samples`` is.
-* ``draw_space`` — a frame with a THIRD AXIS, and the third subject only one adapter can draw: bokeh
-  has no 3D axes at all, so ``BokehRenderer.frame_3d`` refuses by name while this description is
-  rendered through matplotlib by ``test_viz_mpl``.
+* ``draw_polar`` — a frame in the polar projection;
+* ``draw_continuum`` — a scalar over a point set, drawn as a surface through it (never the point
+  cloud that ``Samples`` is);
+* ``draw_space`` — a frame with a THIRD AXIS, rendered through matplotlib by ``test_viz_mpl``.
 
 IT DRAWS THROUGH THE PROTOCOLS, never through a concrete adapter, so this module imports no plotting
 library -- which is also what keeps the vocabulary's own test file free of one.
@@ -221,11 +214,6 @@ def draw_polar(figure: Figure) -> None:
 
     A cartesian frame can only fake it by drawing the circle by hand, which is exactly the kind of
     thing a producer should not be doing.
-
-    ONE OF THE TWO SUBJECTS ONLY ONE ADAPTER CAN DRAW, and saying so here rather than omitting it is
-    the point: the vocabulary expresses it, matplotlib's polar projection draws it, and bokeh refuses
-    it BY NAME (it has no polar projection and draws every glyph in cartesian data units). A test
-    that drove this through the bokeh adapter would be measuring a promise nobody can keep.
     """
     star = figure.frame(projection='polar')
     star.set_title('slot EMF star')
@@ -236,12 +224,9 @@ def draw_polar(figure: Figure) -> None:
 def draw_continuum(figure: Figure) -> None:
     """A FIELD MAP: a scalar over a CONTINUUM, drawn as a surface through its samples.
 
-    THE OTHER SUBJECT ONLY ONE ADAPTER CAN DRAW. The shape is a point set with values and the drawing
-    it asks for is a surface — a filled contour over a triangulation — and bokeh has no such glyph
-    (it interpolates with ``contourpy``, which no extra of this package declares), so it REFUSES
-    ``Field`` by name. That refusal is the split's consequence rather than a gap: the cloud of marks
-    a bokeh field map used to be drawn as is now the ``Samples`` shape, which the producer asks for
-    explicitly — see ``test_viz_bokeh`` for the refusal itself.
+    The shape is a point set with values and the drawing it asks for is a surface — a filled contour
+    over a triangulation. A cloud of marks is the ``Samples`` shape, which a producer asks for
+    explicitly.
 
     The samples are deliberately NOT a rectangle, so the surface is drawn through a triangulation and
     not as a grid: a rectangular array is ``Grid``, and this subject would otherwise be it.
@@ -281,10 +266,7 @@ _CELL: Final = Mesh(
 def draw_space(figure: Figure) -> None:
     """A FRAME WITH A THIRD AXIS: conductors in space, which a plane frame cannot draw at all.
 
-    THE THIRD SUBJECT ONLY ONE ADAPTER CAN DRAW, and for the same kind of reason the polar frame and
-    the continuum are: bokeh has no 3D axes, so ``BokehRenderer.frame_3d`` refuses BY NAME at the
-    canvas verb that would build one — see ``lab_commons/viz/bokeh.py`` for the message and
-    ``test_viz_bokeh`` for the refusal itself. The frame is asked for by its OWN verb rather than as
+    The frame is asked for by its OWN verb rather than as
     ``frame(projection='3d')``, which is refused with that verb as the remedy: the verbs a 3D frame
     has and the ones it lacks are not the plane frame's, so the two are two protocols.
 
