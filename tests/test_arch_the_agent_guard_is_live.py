@@ -40,6 +40,7 @@ _SHIPPED: Final = frozenset(
         'HPC-THROUGH-THE-DOOR',  # gained 2026-11-07 with dev-lab 8c4ab734
         'LEDGER-WRITES-THROUGH-ITS-DOOR',  # gained 2026-11-26 with the lab-commons wave relock
         'MACHINE-FILE-IS-RENDERED',  # gained 2026-11-20 with dev-lab #801 (relock in #213)
+        'MAIN-CHECKOUT-STAYS-ON-INTEGRATION',  # gained 2026-12-13 with dev-lab 8445aa38 (#1951, relock #372)
         'MAIN-ONLY-DOOR',  # gained 2026-11-22 with dev-lab 77ef8452
         'NO-BACKUP-COPIES',  # gained 2026-11-26 with the lab-commons wave relock
         'OUTPUT-HOLDS-NO-CODE',  # gained 2026-11-22 with dev-lab 77ef8452
