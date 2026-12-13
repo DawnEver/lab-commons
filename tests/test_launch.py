@@ -141,3 +141,38 @@ def test_the_overlay_reaches_the_child_only(monkeypatch: pytest.MonkeyPatch, cal
     launch._GROUPS.clear()
     spawn(['x'])
     assert 'env' not in seen, 'no overlay: the child inherits as before'
+
+
+def test_a_bound_signal_between_spawn_and_registration_still_kills_the_new_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SIGTERM landing while ``popen`` starts its child -- before the child joins the owned groups -- kills it too.
+
+    MEASURED (lab-commons CI 49079675188, Linux): the door killed at its bound left both forked grandchildren alive;
+    a signal handled inside ``subprocess.Popen`` found no group to kill. The POSIX branch, read on every platform
+    with the spawn, the group kill and the re-raise stubbed.
+    """
+    import signal  # noqa: PLC0415 -- only this test names the signal
+
+    killed: list[int] = []
+    reraised: list[int] = []
+    monkeypatch.setattr(launch, '_GROUPS', [])
+    monkeypatch.setattr(launch, '_prepared', lambda *_a, **_kw: True)
+    monkeypatch.setattr(launch.os, 'killpg', lambda pgid, _sig: killed.append(pgid), raising=False)
+    monkeypatch.setattr(launch.os, 'kill', lambda _pid, sig: reraised.append(sig))
+    monkeypatch.setattr(launch.signal, 'signal', lambda *_a: None)
+    monkeypatch.setattr(launch.signal, 'SIGKILL', 9, raising=False)  # absent on Windows
+
+    class Child:
+        pid = 4242
+
+        def __init__(self, *_a: object, **_kw: object) -> None:
+            launch._on_signal(signal.SIGTERM, None)  # the bound lands mid-spawn: the child exists, unregistered
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, 'Popen', Child)
+    launch.popen(['x'])
+    assert killed == [4242], 'the group started as the bound landed outlived the door'
+    assert reraised == [signal.SIGTERM], 'the door still ends by the signal it was sent'

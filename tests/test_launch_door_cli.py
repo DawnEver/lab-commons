@@ -19,7 +19,10 @@ import pytest
 
 from lab_commons.proc import pid_alive
 
-_SLEEPER = 'import os, time; print(os.getpid(), flush=True); time.sleep(120)'
+#: The pid line is ONE write: ``verify`` runs with ``PYTHONUNBUFFERED=1``, under which ``print`` writes the number and
+#: the newline apart, and two sleepers sharing a pipe interleaved them (CI 48905303066: a bare newline; 48944847604,
+#: 49107059040: two pids fused into one that names no process).
+_SLEEPER = 'import os, time; os.write(1, b"%d\\n" % os.getpid()); time.sleep(120)'
 _TWO = (
     'import subprocess, sys, time\n'
     f'kids = [subprocess.Popen([sys.executable, "-c", {_SLEEPER!r}]) for _ in range(2)]\n'
@@ -34,15 +37,8 @@ def _door(*command: str) -> subprocess.Popen[str]:
 
 
 def _pids(stream: object, count: int) -> list[int]:
-    """The first *count* pids the sleepers print, skipping blank lines (two children share one pipe)."""
-    found: list[int] = []
-    while len(found) < count:
-        line = stream.readline()  # type: ignore[attr-defined]
-        if not line:
-            break
-        if line.strip():
-            found.extend(int(word) for word in line.split())
-    return found[:count]
+    """The first *count* pids the sleepers print, one whole line each."""
+    return [int(stream.readline()) for _ in range(count)]  # type: ignore[attr-defined]
 
 
 def _gone(pids: list[int], seconds: float = 30) -> bool:
@@ -129,7 +125,7 @@ def test_the_repro_plain_timeout_leaves_orphans_and_the_door_does_not() -> None:
     assert _TIMEOUT is not None
     plain = subprocess.Popen([_TIMEOUT, '3', _BASH, '-c', line], stdout=subprocess.PIPE, text=True)
     assert plain.stdout is not None
-    left = [int(plain.stdout.readline()) for _ in range(2)]
+    left = _pids(plain.stdout, 2)
     try:
         plain.wait(timeout=60)
         assert all(pid_alive(kid) for kid in left), 'the defect the door exists for no longer reproduces'

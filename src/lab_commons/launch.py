@@ -66,6 +66,10 @@ _LOCK = threading.Lock()
 _OWNER: list[int] = []
 #: POSIX children leading their own group, killed at this process's exit.
 _GROUPS: list[subprocess.Popen[Any]] = []
+#: Owned POSIX spawns in flight (``subprocess.Popen`` running, the child not yet in :data:`_GROUPS`), and the bound
+#: signals that landed meanwhile: handled once the child is registered, so its group dies too (CI 49079675188).
+_SPAWNING: list[int] = [0]
+_DEFERRED: list[int] = []
 
 
 def console_attached() -> bool:
@@ -107,6 +111,9 @@ def _forget_empty_groups() -> None:
 
 
 def _on_signal(signum: int, _frame: object) -> None:
+    if _SPAWNING[0]:
+        _DEFERRED.append(signum)
+        return
     _kill_groups()
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)
@@ -206,11 +213,23 @@ def popen(
     """
     _composed(kwargs, env_set, env_unset, env_unset_prefixes)
     owned = _prepared(kwargs, outlive=outlive, waited=False)
-    child = subprocess.Popen(*args, **kwargs)
-    if owned:
+    if not owned:
+        return subprocess.Popen(*args, **kwargs)
+    with _LOCK:
+        _SPAWNING[0] += 1
+    try:
+        child = subprocess.Popen(*args, **kwargs)
         with _LOCK:
             _forget_empty_groups()
             _GROUPS.append(child)
+    finally:
+        with _LOCK:
+            _SPAWNING[0] -= 1
+            landed = [] if _SPAWNING[0] else _DEFERRED[:1]
+            if landed:
+                _DEFERRED.clear()
+        if landed:
+            _on_signal(landed[0], None)
     return child
 
 
