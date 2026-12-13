@@ -190,7 +190,12 @@ def _skipped(report: _Report, resources: Collection[str]) -> dict[str, Any]:
         return _cell('unavailable', 'resource', reason)
     if NOT_APPLICABLE_MARKER in report.keywords:
         return _cell('not_applicable', 'not_applicable', reason)
-    refused = f'XFAIL-NOT-SKIP: a skip with no resource marker and no not_applicable(...) is refused: {reason}'
+    refused = (
+        f'XFAIL-NOT-SKIP: a skip with no resource marker and no not_applicable(...) is refused: {reason}; '
+        'door: declare the resource marker the skip waits on, mark it @pytest.mark.not_applicable(<reason>) '
+        'when the case cannot apply, or branch on the capability instead of skipping '
+        '(docs-src/dev/migrate.md, dev-lab)'
+    )
     return _cell('rejected', 'xfail_not_skip', refused)
 
 

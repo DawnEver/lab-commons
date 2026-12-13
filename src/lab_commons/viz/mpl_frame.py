@@ -20,9 +20,10 @@ at the same rect would drift apart from its base the moment the layout recompute
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+import io
+from collections.abc import Callable, Iterator, Sequence
 
-import matplotlib.pyplot as plt
+import matplotlib.image as mpimg
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
@@ -39,7 +40,10 @@ from lab_commons.viz import (
     Contours,
     Field,
     Grid,
+    GridContours,
+    Image,
     Label,
+    MeshField,
     Patch,
     Rect,
     Samples,
@@ -49,7 +53,11 @@ from lab_commons.viz import (
     Style,
     Ticks,
     Vectors,
+    _affordances,
+    layers,
 )
+from lab_commons.viz._affordances import Axis, Bounds
+from lab_commons.viz._arrays import at_frame, frame_count
 
 __all__ = ['MplFrame']
 
@@ -68,6 +76,11 @@ def _compound_path(rings: Sequence[np.ndarray]) -> Path:
     return Path.make_compound_path(*paths)
 
 
+def _colormap(scale: Scale) -> ListedColormap:
+    """*scale*'s colors as a matplotlib colormap -- read from the vocabulary's tables, never from matplotlib's own."""
+    return ListedColormap(scale.colors(), name=scale.cmap)
+
+
 def _next_color(drawn: Iterator[int], style: Style, explicit: str | None) -> str:
     """*explicit* when it is given, else the next palette entry — one slot per drawn artist.
 
@@ -82,6 +95,39 @@ def _next_color(drawn: Iterator[int], style: Style, explicit: str | None) -> str
     """
     index = next(drawn)
     return explicit if explicit is not None else style.color(index)
+
+
+#: The canvas's animation registry: per animated artist, its frame count and the call that shows frame *k*.
+type Animations = list[tuple[int, Callable[[int], None]]]
+
+
+def _colorbar(axes: Axes, bar: Colorbar) -> None:
+    """Draw *bar* beside *axes* -- the one color-bar rule of the plane and the 3D frame.
+
+    THE RANGE IS THE BAR'S OWN AND MUST BE PINNED: :class:`~lab_commons.viz.Colorbar` says why a bar
+    over nothing cannot derive one. A DISCRETE BAR SAMPLES ITS COLORS AT THE BAND CENTERS: the palette
+    is quantized to one color per tick and the boundaries sit half a step outside the outermost ticks,
+    so a tick's label names the band it is centered in.
+    """
+    scale = bar.scale
+    if scale.vmin is None or scale.vmax is None:
+        msg = (
+            f'draw_colorbar needs Scale(vmin=..., vmax=...) pinned; got {scale!r}. A bar the figure '
+            'draws for itself has no samples to derive a range from'
+        )
+        raise ValueError(msg)
+    if bar.ticks is None:
+        mappable = ScalarMappable(cmap=_colormap(scale), norm=Normalize(vmin=scale.vmin, vmax=scale.vmax))
+        mappable.set_array([])
+        axes.figure.colorbar(mappable, ax=axes, label=scale.label)
+        return
+    edges, centers = bar.bands()
+    cmap = ListedColormap(_colormap(scale)(np.linspace(0.0, 1.0, len(centers) + 2)[1:-1]))
+    mappable = ScalarMappable(cmap=cmap, norm=BoundaryNorm(np.asarray(edges, dtype=float), cmap.N))
+    mappable.set_array([])
+    drawn = axes.figure.colorbar(mappable, ax=axes, ticks=centers, label=scale.label)
+    if bar.tick_labels is not None:
+        drawn.set_ticklabels([str(text) for text in bar.tick_labels])
 
 
 def _plane(series: Series) -> None:
@@ -122,13 +168,15 @@ class MplFrame:
         projection: str,
         style: Style,
         drawn: Iterator[int],
+        animations: Animations,
     ) -> None:
-        """Bind an axes to the canvas's style and to the canvas's palette cursor."""
+        """Bind an axes to the canvas's style, palette cursor and animation registry."""
         self.axes = axes
         self.rect = rect
         self.projection = projection
         self._style = style
         self._drawn = drawn
+        self._animations = animations
 
     def set_title(self, text: str) -> None:
         """Set this frame's title."""
@@ -191,22 +239,23 @@ class MplFrame:
     def draw_line(self, series: Series) -> None:
         """Draw *series* as a line, taking the next palette color when it names none."""
         _plane(series)
-        self.axes.plot(
-            series.x,
-            series.y,
+        (line,) = self.axes.plot(
+            at_frame(series.x, 0),
+            at_frame(series.y, 0),
             linestyle=series.style,
             linewidth=series.width,
             color=_next_color(self._drawn, self._style, series.color),
             label=series.label,
             alpha=series.alpha,
         )
+        self._animate_series(line, series)
 
     def draw_markers(self, series: Series) -> None:
         """Draw *series* as symbols, with no connecting line."""
         _plane(series)
-        self.axes.plot(
-            series.x,
-            series.y,
+        (line,) = self.axes.plot(
+            at_frame(series.x, 0),
+            at_frame(series.y, 0),
             linestyle='none',
             marker=series.marker or 'o',
             markersize=series.size,
@@ -214,6 +263,15 @@ class MplFrame:
             label=series.label,
             alpha=series.alpha,
         )
+        self._animate_series(line, series)
+
+    def _animate_series(self, line: object, series: Series) -> None:
+        """Register *line* to step through *series*'s per-frame x and y, when it has any."""
+        count = frame_count(series.x, series.y)
+        if count is not None:
+            self._animations.append(
+                (count, lambda k: line.set_data(at_frame(series.x, k), at_frame(series.y, k)))  # pyright: ignore[reportAttributeAccessIssue]
+            )
 
     def draw_bars(self, bars: Bars) -> None:
         """Draw *bars* as bars."""
@@ -247,7 +305,7 @@ class MplFrame:
                 raise ValueError(msg)
             collection = PatchCollection(
                 polygons,
-                cmap=scale.cmap,
+                cmap=_colormap(scale),
                 norm=Normalize(vmin=scale.vmin, vmax=scale.vmax),
                 alpha=parts[0].alpha,
             )
@@ -266,8 +324,9 @@ class MplFrame:
                 polygon.set_label(part.label)
             self.axes.add_patch(polygon)
 
-    def draw_circles(self, circles: Sequence[Circle]) -> None:
-        """Draw circles."""
+    def draw_circles(self, circles: Sequence[Circle], *, layer: str | None = None) -> None:
+        """Draw circles; *layer* is checked and not drawn."""
+        layers.checked(layer)
         for circle in circles:
             artist = CirclePatch(
                 (circle.x, circle.y),
@@ -279,8 +338,9 @@ class MplFrame:
                 artist.set_label(circle.label)
             self.axes.add_patch(artist)
 
-    def draw_segments(self, segments: Sequence[Segment]) -> None:
-        """Draw straight segments, with a head at the end point where one was asked for."""
+    def draw_segments(self, segments: Sequence[Segment], *, layer: str | None = None) -> None:
+        """Draw straight segments, a head at the end point where asked for; *layer* is checked and not drawn."""
+        layers.checked(layer)
         for segment in segments:
             color = _next_color(self._drawn, self._style, segment.color)
             if segment.arrow:
@@ -308,8 +368,9 @@ class MplFrame:
                     alpha=segment.alpha,
                 )
 
-    def draw_labels(self, labels: Sequence[Label]) -> None:
-        """Draw text at its anchor, on a chip of its own where one was asked for."""
+    def draw_labels(self, labels: Sequence[Label], *, layer: str | None = None) -> None:
+        """Draw text at its anchor, on a chip of its own where one was asked for; *layer* is checked and not drawn."""
+        layers.checked(layer)
         for label in labels:
             self.axes.text(
                 label.x,
@@ -337,7 +398,7 @@ class MplFrame:
             np.asarray(field.x, dtype=float),
             np.asarray(field.y, dtype=float),
             np.asarray(field.values, dtype=float),
-            cmap=scale.cmap,
+            cmap=_colormap(scale),
             vmin=scale.vmin,
             vmax=scale.vmax,
         )
@@ -360,7 +421,7 @@ class MplFrame:
             grid.cells(),
             origin='lower',
             extent=grid.span(),
-            cmap=scale.cmap,
+            cmap=_colormap(scale),
             vmin=scale.vmin,
             vmax=scale.vmax,
             aspect=self.axes.get_aspect(),
@@ -379,7 +440,7 @@ class MplFrame:
             np.asarray(samples.x, dtype=float),
             np.asarray(samples.y, dtype=float),
             c=np.asarray(samples.values, dtype=float),
-            cmap=scale.cmap,
+            cmap=_colormap(scale),
             vmin=scale.vmin,
             vmax=scale.vmax,
             marker=samples.marker if samples.marker is not None else 'o',
@@ -406,6 +467,23 @@ class MplFrame:
             alpha=contours.alpha,
         )
 
+    def draw_grid_contours(self, contours: GridContours) -> None:
+        """Draw isolines of a regular-grid field over its extent, with no fill.
+
+        ``contour`` with ``origin='lower'`` and the grid's span reads the extent as ``imshow`` does, so the
+        lines sit over the very rectangle :meth:`draw_grid` paints from the same values and extent.
+        """
+        levels = contours.levels
+        self.axes.contour(
+            contours.cells(),
+            levels=levels if isinstance(levels, int) else [float(level) for level in levels],
+            origin='lower',
+            extent=contours.span(),
+            colors=None if contours.color is None else [contours.color],
+            linewidths=contours.width,
+            alpha=contours.alpha,
+        )
+
     def draw_vectors(self, vectors: Vectors) -> None:
         """Draw *vectors* as arrows — this library's quiver, ONE artist over every sample.
 
@@ -427,6 +505,35 @@ class MplFrame:
             alpha=vectors.alpha,
         )
 
+    def draw_mesh_field(self, field: MeshField) -> None:
+        """Draw a scalar on its own triangles and its color bar -- ``tripcolor``.
+
+        A per-node value is interpolated across each triangle (Gouraud shading), a per-face value fills its
+        triangle flat; a per-frame value steps the same artist's array through the frames.
+        """
+        scale = Scale() if field.scale is None else field.scale
+        artist = self.axes.tripcolor(
+            np.asarray(field.x, dtype=float),
+            np.asarray(field.y, dtype=float),
+            np.asarray(field.triangles, dtype=int),
+            *([field.values_at(0)] if field.at == 'node' else []),
+            **({} if field.at == 'node' else {'facecolors': field.values_at(0)}),
+            shading='gouraud' if field.at == 'node' else 'flat',
+            cmap=_colormap(scale),
+            vmin=scale.vmin,
+            vmax=scale.vmax,
+            edgecolors='none' if field.edgecolor is None else field.edgecolor,
+        )
+        self.axes.figure.colorbar(artist, ax=self.axes, label=scale.label)
+        count = frame_count(field.values)
+        if count is not None:
+            self._animations.append((count, lambda k: artist.set_array(field.values_at(k))))
+
+    def draw_image(self, image: Image) -> None:
+        """Draw the picture where its data would be, at its extent -- the over-budget fallback."""
+        pixels = mpimg.imread(io.BytesIO(image.data), format=image.format)
+        self.axes.imshow(pixels, extent=image.extent, aspect=self.axes.get_aspect())
+
     def draw_colorbar(self, bar: Colorbar) -> None:
         """Draw *bar* — a continuous bar, or one discrete band per tick when ticks are given.
 
@@ -439,22 +546,18 @@ class MplFrame:
         family draws: the palette is quantized to one color per tick and the boundaries sit half a
         step outside the outermost ticks, so a tick's label names the band it is centered in.
         """
-        scale = bar.scale
-        if scale.vmin is None or scale.vmax is None:
-            msg = (
-                f'draw_colorbar needs Scale(vmin=..., vmax=...) pinned; got {scale!r}. A bar the figure '
-                'draws for itself has no samples to derive a range from'
-            )
-            raise ValueError(msg)
-        if bar.ticks is None:
-            mappable = ScalarMappable(cmap=scale.cmap, norm=Normalize(vmin=scale.vmin, vmax=scale.vmax))
-            mappable.set_array([])
-            self.axes.figure.colorbar(mappable, ax=self.axes, label=scale.label)
-            return
-        edges, centers = bar.bands()
-        cmap = ListedColormap(plt.get_cmap(scale.cmap)(np.linspace(0.0, 1.0, len(centers) + 2)[1:-1]))
-        mappable = ScalarMappable(cmap=cmap, norm=BoundaryNorm(np.asarray(edges, dtype=float), cmap.N))
-        mappable.set_array([])
-        drawn = self.axes.figure.colorbar(mappable, ax=self.axes, ticks=centers, label=scale.label)
-        if bar.tick_labels is not None:
-            drawn.set_ticklabels([str(text) for text in bar.tick_labels])
+        _colorbar(self.axes, bar)
+
+    def pickable(self, item: object, key: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.pickable(item, key)
+
+    def handle(
+        self, item: object, key: str, *, axis: Axis, bounds: Bounds, quantity: str, step: float | None = None
+    ) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.handle(item, key, axis=axis, bounds=bounds, quantity=quantity, step=step)
+
+    def port(self, item: object, key: str, *, kind: str) -> None:
+        """Checked by the shared rule, then ignored: a picture has no hands."""
+        _affordances.port(item, key, kind=kind)

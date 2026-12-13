@@ -27,6 +27,10 @@ def _seen_flags(monkeypatch: pytest.MonkeyPatch, call: str, *, console: bool, **
     def spy(*_args: object, **kw: object) -> None:
         seen.update(kw)
 
+    # The flag is the Windows branch of the door (e4cdbc63): read it on every platform, with the job ownership --
+    # a Windows-only ctypes call -- stubbed.
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(launch, '_own_windows', lambda **_kw: None)
     monkeypatch.setattr(launch, 'console_attached', lambda: console)
     if call == 'run':
         monkeypatch.setattr(subprocess, 'run', spy)
@@ -113,6 +117,9 @@ def test_the_overlay_reaches_the_child_only(monkeypatch: pytest.MonkeyPatch, cal
     """A fake subprocess sees the composed env; this process's environment is unchanged; no overlay, no ``env``."""
     seen: dict[str, object] = {}
     monkeypatch.setattr(subprocess, 'run' if call == 'run' else 'Popen', lambda *_a, **kw: seen.update(kw))
+    # The fake Popen returns no child, and a POSIX popen keeps its child in the owned groups, which the NEXT popen
+    # sweeps: a list of this test's own, emptied before each later spawn, so the None never reaches a sweep.
+    monkeypatch.setattr(launch, '_GROUPS', [])
     for name, value in _fluent_parent().items():
         monkeypatch.setenv(name, value)
     spawn = launch.run if call == 'run' else launch.popen
@@ -127,8 +134,45 @@ def test_the_overlay_reaches_the_child_only(monkeypatch: pytest.MonkeyPatch, cal
     assert os.environ['SLURM_JOB_ID'] == '7'
     assert 'I_MPI_HYDRA_BOOTSTRAP' not in os.environ or os.environ['I_MPI_HYDRA_BOOTSTRAP'] != 'fork'
     seen.clear()
+    launch._GROUPS.clear()
     spawn(['x'], env={'SLURM_X': '1', 'K': 'v'}, env_unset_prefixes=('SLURM_',))
     assert seen['env'] == {'K': 'v'}, "a caller's own env is the base when given"
     seen.clear()
+    launch._GROUPS.clear()
     spawn(['x'])
     assert 'env' not in seen, 'no overlay: the child inherits as before'
+
+
+def test_a_bound_signal_between_spawn_and_registration_still_kills_the_new_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SIGTERM landing while ``popen`` starts its child -- before the child joins the owned groups -- kills it too.
+
+    MEASURED (lab-commons CI 49079675188, Linux): the door killed at its bound left both forked grandchildren alive;
+    a signal handled inside ``subprocess.Popen`` found no group to kill. The POSIX branch, read on every platform
+    with the spawn, the group kill and the re-raise stubbed.
+    """
+    import signal  # noqa: PLC0415 -- only this test names the signal
+
+    killed: list[int] = []
+    reraised: list[int] = []
+    monkeypatch.setattr(launch, '_GROUPS', [])
+    monkeypatch.setattr(launch, '_prepared', lambda *_a, **_kw: True)
+    monkeypatch.setattr(launch.os, 'killpg', lambda pgid, _sig: killed.append(pgid), raising=False)
+    monkeypatch.setattr(launch.os, 'kill', lambda _pid, sig: reraised.append(sig))
+    monkeypatch.setattr(launch.signal, 'signal', lambda *_a: None)
+    monkeypatch.setattr(launch.signal, 'SIGKILL', 9, raising=False)  # absent on Windows
+
+    class Child:
+        pid = 4242
+
+        def __init__(self, *_a: object, **_kw: object) -> None:
+            launch._on_signal(signal.SIGTERM, None)  # the bound lands mid-spawn: the child exists, unregistered
+
+        def poll(self) -> None:
+            return None
+
+    monkeypatch.setattr(subprocess, 'Popen', Child)
+    launch.popen(['x'])
+    assert killed == [4242], 'the group started as the bound landed outlived the door'
+    assert reraised == [signal.SIGTERM], 'the door still ends by the signal it was sent'

@@ -87,6 +87,7 @@ from lab_commons.hpc.jobs import (
     unsettled,
 )
 from lab_commons.hpc.needsets import BASE, needs_of, vocabulary_at
+from lab_commons.hpc.plan import Unplaceable
 from lab_commons.hpc.reach import ReachRefused
 from lab_commons.hpc.restrict import restricted
 from lab_commons.hpc.retired import refusal
@@ -119,7 +120,7 @@ def _items(config: Config) -> list[Any]:
 
 
 def _out(text: str) -> None:
-    emit(text)
+    emit(text, flush=True)  # a background ``gather --wait`` writes to a file: each line lands as it is said
 
 
 def _gathered_path(config: Config) -> Path:
@@ -585,12 +586,21 @@ UNREACHABLE_EXIT = 3
 #: An over-quota account's exit status: a cluster write failed on ``Disk quota exceeded``; the refusal names the doors.
 QUOTA_EXIT = 4
 
+#: No grant has room for the work now: nothing was placed or submitted; the refusal names the cause and the doors.
+UNPLACEABLE_EXIT = 5
+
+_UNPLACEABLE_DOOR = (
+    'nothing was placed. Door: wait for room and run the same verb again, or change the job file -- '
+    "[policy] grants (another grant), the grant's partitions/qos, or a smaller [cost] cpus / [task] lane_domains; "
+    'plan -c <job> shows where it would run'
+)
+
 
 def main(argv: list[str] | None = None) -> int:
     """Parse the verb and dispatch it against this machine's grants.
 
-    An unreachable cluster and an over-quota account are caught HERE, at the one boundary every verb passes: one
-    line naming the cause and the door (EVERY-WALL-TEACHES), never a traceback.
+    An unreachable cluster, an over-quota account and work no grant has room for are caught HERE, at the one
+    boundary every verb passes: one line naming the cause and the door (EVERY-WALL-TEACHES), never a traceback.
     """
     try:
         return _dispatch(argv)
@@ -600,6 +610,9 @@ def main(argv: list[str] | None = None) -> int:
     except QuotaExceeded as full:
         sys.stderr.write(f'hpc refused: {full}\n')
         return QUOTA_EXIT
+    except Unplaceable as no_room:
+        sys.stderr.write(f'REFUSED: {no_room} -- {_UNPLACEABLE_DOOR}\n')
+        return UNPLACEABLE_EXIT
 
 
 def _refuse_misplaced(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

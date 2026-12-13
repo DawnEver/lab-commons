@@ -7,6 +7,7 @@ check carries a ``within`` reader -- the same layout ``find`` searches, rooted a
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -128,7 +129,9 @@ def test_searched_names_every_place_a_declared_home_is_searched(tmp_path: Path) 
 
 
 def test_searched_names_path_and_the_standard_install_directories(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv('PATH', 'C:/one')
-    assert searched('ngspice', platform='win32') == (Path('C:/one'), Path('C:/Spice64/bin'))
+    # PATH is THIS process's, split on its own separator (``C:/one`` is two entries on POSIX); *platform* picks only
+    # the install directories.
+    monkeypatch.setenv('PATH', os.pathsep.join(['/one', '/two']))
+    assert searched('ngspice', platform='win32') == (Path('/one'), Path('/two'), Path('C:/Spice64/bin'))
     with pytest.raises(ValueError, match='simba'):
         searched('simba')

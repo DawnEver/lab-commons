@@ -34,6 +34,12 @@ The format -- a table per architecture, a table per node class::
 
 A lane is ``lane_domains`` consecutive domains; lanes tile the node and never straddle a socket unless they
 are whole sockets (:meth:`NodeClass.lanes`).
+
+A CORE ASK IS WHOLE NUMA NODES (user ruling 2026-12-10, toolchain: "HPC tasks are best sized by the CPU
+architecture, e.g. 12 at a time"; the unit derives from the declared hardware, never a hard-coded width). The
+unit is the CPUs of one NUMA node of the class holding the grant's partitions (:meth:`NodeClass.numa_cpus`); a
+task's CPUs round UP to a multiple of it, held to the node (:class:`CoreUnit`). A grant whose hardware is not
+declared keeps its ask, and the plan line says why (:func:`core_unit`).
 """
 
 from __future__ import annotations
@@ -48,11 +54,13 @@ from lab_commons.config import config_path
 
 __all__ = [
     'Architecture',
+    'CoreUnit',
     'Domain',
     'Lane',
     'NodeClass',
     'architecture',
     'catalog_path',
+    'core_unit',
     'cpu_ids',
     'cpulist',
     'load_catalog',
@@ -119,6 +127,14 @@ class NodeClass:
     def cpus(self) -> int:
         """Every CPU of the node -- checked against Slurm's count at plan time."""
         return sum(len(d.cpus) for d in self.domains)
+
+    @property
+    def numa_cpus(self) -> int:
+        """The CPUs of one NUMA node -- the smallest, if they differ: the unit a core ask rounds up to."""
+        held: dict[int, int] = {}
+        for domain in self.domains:
+            held[domain.numa] = held.get(domain.numa, 0) + len(domain.cpus)
+        return min(held.values())
 
     def lanes(self, lane_domains: int) -> tuple[Lane, ...]:
         """The node cut into lanes of *lane_domains* consecutive domains; refused unless they tile it by socket."""
@@ -200,6 +216,38 @@ def load_catalog(path: Path | None = None) -> dict[str, Architecture]:
             raise ValueError(msg)
         found[arch] = Architecture(arch, classes)
     return found
+
+
+@dataclass(frozen=True)
+class CoreUnit:
+    """The width a task's CPUs come in on one grant's nodes, and where it was read (or why it was not)."""
+
+    #: CPUs of one NUMA node; ``0``: the hardware is not declared, an ask is kept as it is.
+    cpus: int
+    #: Every CPU of the node, the most a rounded ask grows to.
+    node: int
+    #: The unit's source (``arch class: N NUMA nodes of C CPUs``), or why there is none.
+    source: str
+
+    def rounded(self, asked: int) -> int:
+        """*asked* rounded UP to whole units, held to the node; an undeclared unit or a wider ask keeps it."""
+        if not self.cpus:
+            return asked
+        return max(asked, min(self.node, -(-asked // self.cpus) * self.cpus))
+
+
+def core_unit(name: str, partitions: Sequence[str]) -> CoreUnit:
+    """The :class:`CoreUnit` of architecture *name* on *partitions* (the first any class holds); undeclared: why."""
+    if not name:
+        return CoreUnit(0, 0, 'core unit undeclared: the grant names no architecture; the ask is kept')
+    try:
+        node = architecture(name).node_class(partitions)
+    except (FileNotFoundError, ValueError) as unread:
+        return CoreUnit(0, 0, f'core unit undeclared: {unread}; the ask is kept')
+    if node is None:
+        return CoreUnit(0, 0, f'core unit undeclared: no class of {name} holds {list(partitions)}; the ask is kept')
+    numa = len({d.numa for d in node.domains})
+    return CoreUnit(node.numa_cpus, node.cpus, f'cores from {name} {node.name}: {numa} NUMA nodes of {node.numa_cpus}')
 
 
 def architecture(name: str) -> Architecture:

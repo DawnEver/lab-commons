@@ -25,6 +25,7 @@ _SHIPPED: Final = frozenset(
         'BARE-INTERPRETER',
         'BARE-PYTHON',
         'BARE-TEST-INVOCATION',
+        'BOXED-CARGO',  # gained 2026-12-09 with the dev-lab b370616b relock (edabf0f5)
         'CI-CRON-NEEDS-CONSENT',  # gained 2026-11-17 with dev-lab b9875921
         'FAMILY-REPO-IS-CHECKED-OUT',  # gained 2026-11-20 with dev-lab #801 (relock in #213)
         'FORGE-WRITE-VIA-CLI',
@@ -35,9 +36,11 @@ _SHIPPED: Final = frozenset(
         'GIT-STAGE-EVERYTHING',
         'GIT-STASH',
         'HEAVY-IS-THE-MAIN-SESSIONS',  # gained 2026-11-17 with dev-lab b9875921
+        'HOOKS-ARE-WIRED',  # gained 2026-12-09 with the dev-lab b370616b relock (edabf0f5)
         'HPC-THROUGH-THE-DOOR',  # gained 2026-11-07 with dev-lab 8c4ab734
         'LEDGER-WRITES-THROUGH-ITS-DOOR',  # gained 2026-11-26 with the lab-commons wave relock
         'MACHINE-FILE-IS-RENDERED',  # gained 2026-11-20 with dev-lab #801 (relock in #213)
+        'MAIN-CHECKOUT-STAYS-ON-INTEGRATION',  # gained 2026-12-13 with dev-lab 8445aa38 (#1951, relock #372)
         'MAIN-ONLY-DOOR',  # gained 2026-11-22 with dev-lab 77ef8452
         'NO-BACKUP-COPIES',  # gained 2026-11-26 with the lab-commons wave relock
         'OUTPUT-HOLDS-NO-CODE',  # gained 2026-11-22 with dev-lab 77ef8452
@@ -46,13 +49,17 @@ _SHIPPED: Final = frozenset(
         'PUSH-REMOTE-DELETE',
         'RECURSIVE-DELETE',
         'RECURSIVE-GREP',
+        'RECORDS-NEVER-LAND-IN-SCRATCH',  # gained 2026-12-09 with the dev-lab b370616b relock (edabf0f5)
         'REMOTE-WRITE-THROUGH-A-DOOR',  # gained 2026-11-07 with dev-lab #313 (agentpolicy)
         'COMMIT-HOOKS-RUN',  # gained 2026-11-13 with dev-lab 61560e40
         'CONSENT-CODE-FROM-THE-USER',  # renamed 2026-11-08 by dev-lab #325 (user ruling)
         'ENVIRONMENT-THROUGH-DEP',  # gained 2026-11-26 with dev-lab f7e18361 (retire-units-em relock)
         'REPORTS-LIVE-IN-MEMORY',
+        'SESSION-WORKTREE-CAP',  # gained 2026-12-10 with the dev-lab 4a679ddd relock (batch1-lab-commons)
+        'SLEEP-POLL',  # gained 2026-12-09 with the dev-lab b370616b relock (edabf0f5)
         'STATUS-VIA-DOORS',
         'SUBAGENT-NO-PUSH',
+        'TASK-AUTHORITY-FROM-THE-HARNESS',  # gained 2026-12-09 with the dev-lab b370616b relock (edabf0f5)
         'TRACKED-CITES-NO-EPHEMERAL',  # gained 2026-11-17 with dev-lab b9875921
         'TREE-HAS-A-LIVE-RUN',
         'USER-FROZEN-FILES',  # gained 2026-11-26 with the lab-commons wave relock

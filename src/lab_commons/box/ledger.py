@@ -235,8 +235,9 @@ def _reap(con: sqlite3.Connection, now: float, dead: frozenset[int] = frozenset(
 def _stop_orphan(table: str, pid: int) -> None:
     """Stop *pid*'s tree when it held a slot past its bound and its parent is gone or recycled; report it."""
     why = orphaned(pid)
-    if why is None:
-        return
+    me = os.getpid()
+    if why is None or pid == me or any(pid == above for above, _ in lineage(me)):
+        return  # never the caller nor a tree holding it (forge-a1 2026-12-10: supervise, parent 1, SIGKILLed itself)
     stopped = kill_process_tree(pid)
     emit(f'box: reclaimed a {table[:-1]} of pid {pid} past its bound -- {why}; stopped {len(stopped)} processes',
          err=True)  # fmt: skip

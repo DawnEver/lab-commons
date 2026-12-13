@@ -1,8 +1,10 @@
 """``lab_commons.desktop`` on a real X11 session: a GTK dialog is listed, captured, read over AT-SPI, pressed.
 
 The session is the test's own: ``Xvfb`` on a free display, a window manager (``_NET_CLIENT_LIST`` is the window
-manager's list, so a bare X server lists nothing), a private session D-Bus that activates the AT-SPI bus and its
-registry -- in its OWN ``XDG_RUNTIME_DIR``: the AT-SPI launcher puts its socket at ``$XDG_RUNTIME_DIR/at-spi/bus``,
+manager's list, so a bare X server lists nothing), a private session D-Bus that activates the AT-SPI bus, the AT-SPI
+registry started by the test itself -- since ubuntu-26.04 ``at-spi2-core`` pulls in ``dbus-broker``, whose a11y bus
+activates the registry only through a systemd unit, which a private session cannot start ('unit failed') -- all in
+its OWN ``XDG_RUNTIME_DIR``: the AT-SPI launcher puts its socket at ``$XDG_RUNTIME_DIR/at-spi/bus``,
 and sharing the runner's (measured on ubuntu-latest) let the host session's launcher replace it mid-module -- and
 ``zenity --question`` as the dialog -- GTK, so it is on AT-SPI (tkinter is not). The answer is the
 dialog's exit code, so a press is observed by its effect. A missing tool FAILS naming the tool and its package,
@@ -37,8 +39,16 @@ TOOLS: Final = {
     'gdbus': 'libglib2.0-bin',
     'openbox': 'openbox',
 }
-#: ``at-spi2-core`` ships no command the session calls: the session bus activates ``org.a11y.Bus`` from it.
+#: ``at-spi2-core`` ships the registry, off ``PATH``: the session bus activates ``org.a11y.Bus`` from it, and the test
+#: starts the registry itself (a ``dbus-broker`` a11y bus activates it only as a systemd unit).
 PACKAGES: Final = sorted({*TOOLS.values(), 'at-spi2-core'})
+REGISTRY_DIRS: Final = ('/usr/libexec', '/usr/lib/at-spi2-core', '/usr/lib/x86_64-linux-gnu/at-spi2-core')
+
+
+def _registry() -> str:
+    found = shutil.which('at-spi2-registryd', path=os.pathsep.join(REGISTRY_DIRS))
+    assert found, f'at-spi2-registryd is not in {REGISTRY_DIRS} (apt-get install at-spi2-core)'
+    return found
 
 
 def _until(predicate: Callable[[], bool], seconds: float = 10.0) -> bool:
@@ -91,6 +101,9 @@ def session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]
         env['DBUS_SESSION_BUS_ADDRESS'] = _first_line(bus, 'dbus-daemon --print-address')
         os.environ.update(env)
         os.environ.pop('NO_AT_BRIDGE', None)
+        # The registry owns its name on the a11y bus (which it asks the session bus for, activating the launcher):
+        # owned before any application, it is never activated -- which a dbus-broker a11y bus refuses outside systemd.
+        started.append(subprocess.Popen([_registry()], stdout=subprocess.DEVNULL))
         started.append(subprocess.Popen([_path('openbox'), '--sm-disable'], stdout=subprocess.DEVNULL))
 
         def managed() -> bool:

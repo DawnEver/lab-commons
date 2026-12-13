@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from lab_commons.hpc.shell import ITEM_MODULE
+
 #: What hpc may import from its own package: itself and the stdlib-only tier-1 modules -- never an opt-in tier.
 #: ``quantity`` (the family unit door) and ``retired`` (the retired-name registry) joined 2026-11-26: both are
 #: stdlib-only family layers hpc reads its config durations and retired names through.
@@ -31,6 +33,10 @@ TIER_ONE = (
     'lab_commons.retired',
     'lab_commons.width',
 )
+
+#: The shipped name of hpc's own ``pytest_item.py`` on the cluster: ``entry_item.py`` (shipped beside it, 2026-11)
+#: imports its stream writer by that name. It is this package's own module under its shipped name, not a foreign root.
+SHIPPED_OWN = frozenset({ITEM_MODULE})
 
 HPC_ROOT = Path(__file__).resolve().parents[1] / 'src' / 'lab_commons' / 'hpc'
 
@@ -54,6 +60,6 @@ def test_hpc_imports_only_the_standard_library_and_tier_one() -> None:
                 names = [node.module]
             for name in names:
                 root = name.split('.')[0]
-                if root not in sys.stdlib_module_names and not name.startswith(TIER_ONE):
+                if root not in sys.stdlib_module_names and root not in SHIPPED_OWN and not name.startswith(TIER_ONE):
                     foreign.add(f'{source.name}: {name}')
     assert foreign == set()

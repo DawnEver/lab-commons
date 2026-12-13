@@ -148,7 +148,7 @@ def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT
     """
     done = _door.run(
         argv,
-        input=None if stdin is None else stdin.encode('utf-8'),
+        input=(stdin or '').encode('utf-8'),  # never the caller's stdin: a background shell's may not be read
         capture_output=True,
         timeout=timeout,
         check=False,

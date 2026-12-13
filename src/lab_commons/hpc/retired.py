@@ -39,7 +39,7 @@ MOVED_TABLES: Final = (
     'hooks', 'integrator', 'parts', 'placement', 'requests', 'review', 'stoprun', 'verify', 'worktrees',
 )  # fmt: skip
 
-#: Retired spelling -> (replacement, decision, class -- dev_lab.dev.retirementclass). Keys are matched as plain
+#: Retired spelling -> (replacement, decision, class -- dev_lab.dev.retired). Keys are matched as plain
 #: substrings of tracked text.
 # fmt: off
 CLASSIFIED: Final[dict[str, tuple[str, str, str]]] = {

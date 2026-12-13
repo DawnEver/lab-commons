@@ -23,7 +23,8 @@ def test_ci_runs_the_one_pr_lifecycle() -> None:
     # 'review' and 'merge-rejudge' left 2026-11-11 with dev-lab #424: this repo's reviewer is the judge host
     # (`where = "judge"`), so no runner review job, and no review-again workflow, is rendered. 'part-linux' gained
     # 2026-11-15: the hosted linux part's own job, with its apt setup (`[tool.dev_lab.parts] hosted`);
-    # 'measurement' (selected tests, not a part) arrived with the same dev-lab relock.
+    # 'measurement' (selected tests, not a part) arrived with the same dev-lab relock. 'nightly-red' gained 2026-12-10
+    # with the relock onto dev-lab integrate/main (c54be9fc): the nightly run's red is reported as its own job.
     assert jobs == {
         'parts',
         'part',
@@ -33,5 +34,6 @@ def test_ci_runs_the_one_pr_lifecycle() -> None:
         'security',
         'measurement',
         'merge-ready',
+        'nightly-red',
         'promote',
     }
