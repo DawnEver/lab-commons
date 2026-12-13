@@ -33,6 +33,18 @@ def _door(*command: str) -> subprocess.Popen[str]:
     )
 
 
+def _pids(stream: object, count: int) -> list[int]:
+    """The first *count* pids the sleepers print, skipping blank lines (two children share one pipe)."""
+    found: list[int] = []
+    while len(found) < count:
+        line = stream.readline()  # type: ignore[attr-defined]
+        if not line:
+            break
+        if line.strip():
+            found.extend(int(word) for word in line.split())
+    return found[:count]
+
+
 def _gone(pids: list[int], seconds: float = 30) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end and any(pid_alive(pid) for pid in pids):
@@ -49,7 +61,7 @@ def _cleanup(pids: list[int]) -> None:
 def test_the_door_killed_at_its_bound_takes_the_forked_grandchildren() -> None:
     door = _door(sys.executable, '-c', _TWO)
     assert door.stdout is not None
-    kids = [int(door.stdout.readline()) for _ in range(2)]
+    kids = _pids(door.stdout, 2)
     try:
         assert all(pid_alive(kid) for kid in kids)
         if sys.platform == 'win32':
@@ -105,6 +117,7 @@ def _msys_timeout() -> str | None:
 _TIMEOUT = _msys_timeout()
 
 
+@pytest.mark.windows  # MSYS timeout + bash only: GNU timeout ends its process group
 @pytest.mark.skipif(
     not (_BASH and _TIMEOUT), reason='the repro is MSYS timeout + bash (Windows); GNU timeout ends its process group'
 )
@@ -128,7 +141,7 @@ def test_the_repro_plain_timeout_leaves_orphans_and_the_door_does_not() -> None:
         text=True,
     )
     assert door.stdout is not None
-    kids = [int(door.stdout.readline()) for _ in range(2)]
+    kids = _pids(door.stdout, 2)
     try:
         door.wait(timeout=60)
         assert _gone(kids), 'a forked run outlived the bounded line'
