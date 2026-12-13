@@ -10,7 +10,7 @@ THE RENDERER DECIDES WHETHER A FRAME EXISTS, by the path its ``save`` answers:
 * ``None`` -- a renderer that draws nothing (:class:`~lab_commons.viz.NullRenderer`): no frame, so no
   file, and ``None`` back, the same answer ``save`` gives;
 * a ``.png`` -- a raster frame;
-* any other suffix -- a page renderer (bokeh writes ``.html``) has no raster frame to give, and the
+* any other suffix -- a page renderer (one that writes ``.html``) has no raster frame to give, and the
   call is REFUSED by name rather than writing a GIF of nothing.
 
 EVERY FRAME HAS FRAME 0'S PIXEL SIZE: a GIF has one canvas, and a frame of another size would be cropped

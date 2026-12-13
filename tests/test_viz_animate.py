@@ -40,10 +40,18 @@ def test_a_renderer_that_draws_nothing_writes_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / 'field.gif').exists()
 
 
+class _PageFigure:
+    """A figure whose renderer writes a page, not a raster frame (the role a page renderer plays)."""
+
+    def save(self, path: Path) -> Path:
+        page = path.with_suffix('.html')
+        page.write_text('<html></html>', encoding='utf-8')
+        return page
+
+
 def test_a_page_renderer_an_empty_sequence_and_a_frameless_time_are_refused_by_name(tmp_path: Path) -> None:
-    bokeh = pytest.importorskip('lab_commons.viz.bokeh')
     with pytest.raises(ValueError, match=r'writes \.html, not a raster frame'):
-        animate([_drawn(bokeh.BokehRenderer, 0.0)], tmp_path / 'field.gif', frame_seconds=0.2)
+        animate([_PageFigure()], tmp_path / 'field.gif', frame_seconds=0.2)  # type: ignore[list-item]
     with pytest.raises(ValueError, match='no figures'):
         animate([], tmp_path / 'field.gif', frame_seconds=0.2)
     with pytest.raises(ValueError, match='frame_seconds'):
