@@ -1,0 +1,23 @@
+# Drawing layers: what a layer of a drawing shows, the id a client names that layer by. A layer verb of a frame
+# (draw_circles, draw_segments, draw_labels) takes one of these words as `layer`; every adapter refuses any other.
+# Each row states the layer's name in every language a client may render; read through lab_commons.viz.layers.
+
+[dimension_lines]
+meaning = "Each dimension's extension lines and the measured line or arc between them."
+en = "dimension lines"
+zh = "尺寸线"
+
+[leader_lines]
+meaning = "Lines that join a text placed clear of the drawing to the item it reads."
+en = "leader lines"
+zh = "引出线"
+
+[labels]
+meaning = "The texts of a drawing: names and values placed on or beside what they state."
+en = "labels"
+zh = "标注"
+
+[round_sections]
+meaning = "Round cross-sections drawn over a drawing's regions, each a set of concentric circles."
+en = "round sections"
+zh = "圆截面"

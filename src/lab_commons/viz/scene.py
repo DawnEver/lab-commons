@@ -70,6 +70,10 @@ draw ``label`` and ignore the id. A ``Label`` (whose text is ``text``) carries `
 name it states, with ``value`` and ``unit``: a client with the id shows ``<its name> = <value> <unit>``, the value
 in its reader's number format, and falls back to ``text``.
 
+LAYERS BY ID. ``draw_circles``, ``draw_segments`` and ``draw_labels`` record ``layer``: a word of
+:mod:`lab_commons.viz.layers` (``data/layers.toml``) naming what the verb's items show, or ``null``. A client
+lists and names a layer by it, in its reader's language through :func:`~lab_commons.viz.layers.layer_name`.
+
 A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
 has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
 verb called by keyword record identically.
@@ -95,7 +99,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
-from lab_commons.viz import _affordances
+from lab_commons.viz import _affordances, layers
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame
 from lab_commons.viz._placement import _place, _place_3d
@@ -314,17 +318,17 @@ class SceneFrame(_Recording):
         """Record ``draw_patches``; nothing is drawn."""
         self._record('draw_patches', parts=parts, scale=scale)
 
-    def draw_circles(self, circles: Sequence[Circle]) -> None:
-        """Record ``draw_circles``; nothing is drawn."""
-        self._record('draw_circles', circles=circles)
+    def draw_circles(self, circles: Sequence[Circle], *, layer: str | None = None) -> None:
+        """Record ``draw_circles`` with its *layer*, refused outside the vocabulary; nothing is drawn."""
+        self._record('draw_circles', circles=circles, layer=layers.checked(layer))
 
-    def draw_segments(self, segments: Sequence[Segment]) -> None:
-        """Record ``draw_segments``; nothing is drawn."""
-        self._record('draw_segments', segments=segments)
+    def draw_segments(self, segments: Sequence[Segment], *, layer: str | None = None) -> None:
+        """Record ``draw_segments`` with its *layer*, refused outside the vocabulary; nothing is drawn."""
+        self._record('draw_segments', segments=segments, layer=layers.checked(layer))
 
-    def draw_labels(self, labels: Sequence[Label]) -> None:
-        """Record ``draw_labels``; nothing is drawn."""
-        self._record('draw_labels', labels=labels)
+    def draw_labels(self, labels: Sequence[Label], *, layer: str | None = None) -> None:
+        """Record ``draw_labels`` with its *layer*, refused outside the vocabulary; nothing is drawn."""
+        self._record('draw_labels', labels=labels, layer=layers.checked(layer))
 
     def draw_field(self, field: Field) -> None:
         """Record ``draw_field``; nothing is drawn."""

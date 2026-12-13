@@ -54,6 +54,7 @@ from lab_commons.viz import (
     Ticks,
     Vectors,
     _affordances,
+    layers,
 )
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import at_frame, frame_count
@@ -323,8 +324,9 @@ class MplFrame:
                 polygon.set_label(part.label)
             self.axes.add_patch(polygon)
 
-    def draw_circles(self, circles: Sequence[Circle]) -> None:
-        """Draw circles."""
+    def draw_circles(self, circles: Sequence[Circle], *, layer: str | None = None) -> None:
+        """Draw circles; *layer* is checked and not drawn."""
+        layers.checked(layer)
         for circle in circles:
             artist = CirclePatch(
                 (circle.x, circle.y),
@@ -336,8 +338,9 @@ class MplFrame:
                 artist.set_label(circle.label)
             self.axes.add_patch(artist)
 
-    def draw_segments(self, segments: Sequence[Segment]) -> None:
-        """Draw straight segments, with a head at the end point where one was asked for."""
+    def draw_segments(self, segments: Sequence[Segment], *, layer: str | None = None) -> None:
+        """Draw straight segments, a head at the end point where asked for; *layer* is checked and not drawn."""
+        layers.checked(layer)
         for segment in segments:
             color = _next_color(self._drawn, self._style, segment.color)
             if segment.arrow:
@@ -365,8 +368,9 @@ class MplFrame:
                     alpha=segment.alpha,
                 )
 
-    def draw_labels(self, labels: Sequence[Label]) -> None:
-        """Draw text at its anchor, on a chip of its own where one was asked for."""
+    def draw_labels(self, labels: Sequence[Label], *, layer: str | None = None) -> None:
+        """Draw text at its anchor, on a chip of its own where one was asked for; *layer* is checked and not drawn."""
+        layers.checked(layer)
         for label in labels:
             self.axes.text(
                 label.x,

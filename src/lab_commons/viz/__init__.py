@@ -81,7 +81,7 @@ from numpy.typing import ArrayLike
 # that resolves a ``frame(...)`` request and the panel-grid arithmetic — lives in its own module and
 # is re-exported here: it is what a producer and both adapters READ, while the primitives above it
 # are what a picture IS. See `lab_commons.viz._placement` for why the seam is there.
-from lab_commons.viz import _affordances
+from lab_commons.viz import _affordances, layers
 from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DISPLAY_DTYPES, DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
@@ -953,14 +953,14 @@ class Frame(Protocol):
     def draw_patches(self, parts: Sequence[Patch], scale: Scale | None = None) -> None:
         """Draw filled regions; *scale* colors them by value when they carry one."""
 
-    def draw_circles(self, circles: Sequence[Circle]) -> None:
-        """Draw circles."""
+    def draw_circles(self, circles: Sequence[Circle], *, layer: str | None = None) -> None:
+        """Draw circles; *layer* names what they show, a word of :mod:`lab_commons.viz.layers` or ``None``."""
 
-    def draw_segments(self, segments: Sequence[Segment]) -> None:
-        """Draw straight segments, with a head where one was asked for."""
+    def draw_segments(self, segments: Sequence[Segment], *, layer: str | None = None) -> None:
+        """Draw straight segments, with a head where one was asked for; *layer* as for :meth:`draw_circles`."""
 
-    def draw_labels(self, labels: Sequence[Label]) -> None:
-        """Draw text."""
+    def draw_labels(self, labels: Sequence[Label], *, layer: str | None = None) -> None:
+        """Draw text; *layer* as for :meth:`draw_circles`."""
 
     def draw_field(self, field: Field) -> None:
         """Draw a scalar over a CONTINUUM and its color scale — the field map.
@@ -1175,14 +1175,20 @@ class NullFrame:
     def draw_patches(self, parts: Sequence[Patch], scale: Scale | None = None) -> None:
         """Accepted and ignored."""
 
-    def draw_circles(self, circles: Sequence[Circle]) -> None:
-        """Accepted and ignored."""
+    def draw_circles(self, circles: Sequence[Circle], *, layer: str | None = None) -> None:
+        """Accepted and ignored; a *layer* outside the vocabulary is refused."""
+        del circles
+        layers.checked(layer)
 
-    def draw_segments(self, segments: Sequence[Segment]) -> None:
-        """Accepted and ignored."""
+    def draw_segments(self, segments: Sequence[Segment], *, layer: str | None = None) -> None:
+        """Accepted and ignored; a *layer* outside the vocabulary is refused."""
+        del segments
+        layers.checked(layer)
 
-    def draw_labels(self, labels: Sequence[Label]) -> None:
-        """Accepted and ignored."""
+    def draw_labels(self, labels: Sequence[Label], *, layer: str | None = None) -> None:
+        """Accepted and ignored; a *layer* outside the vocabulary is refused."""
+        del labels
+        layers.checked(layer)
 
     def draw_field(self, field: Field) -> None:
         """Accepted and ignored."""
