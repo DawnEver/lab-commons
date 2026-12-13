@@ -17,7 +17,7 @@ EVERY FRAME HAS FRAME 0'S PIXEL SIZE: a GIF has one canvas, and a frame of anoth
 or padded silently, so it is refused by name (draw every frame on the same canvas size). GIF times a frame in
 10 ms ticks: *frame_seconds* below one tick is refused, and any other time is written to the nearest tick.
 
-The encoder is Pillow, which the ``viz-mpl`` extra brings: the raster renderer is the one that can
+The encoder is Pillow, which matplotlib (the ``viz-mpl`` extra) requires: the raster renderer is the one that can
 feed it.
 """
 
@@ -27,6 +27,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
+
+from lab_commons.temp import TEMP_PREFIX
 
 if TYPE_CHECKING:
     from lab_commons.viz import Figure
@@ -58,7 +60,7 @@ def animate(figures: Sequence[Figure], path: Path | str, *, frame_seconds: float
         )
         raise ValueError(msg)
     target = Path(path)
-    with TemporaryDirectory() as scratch:
+    with TemporaryDirectory(prefix=TEMP_PREFIX) as scratch:
         written = [figure.save(Path(scratch) / f'{index}.png') for index, figure in enumerate(figures)]
         if all(frame is None for frame in written):
             return None
