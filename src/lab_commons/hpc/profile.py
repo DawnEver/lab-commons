@@ -177,7 +177,7 @@ def derive_config(
 
     """
     if not grants:
-        msg = 'no allocated grant: allocate one first (python -m dev_lab.dev.hpcaccount allocate), then derive'
+        msg = "no allocated grant: allocate one in the task's TASK.md hpc: field (the integrator's), then derive"
         raise ProfileRefused(msg)
     cost = _rounded(plan.cost, paging)
     spec = JobSpec(**{key: job[key] for key in ('sha', 'repo_url', 'entry', 'name') if key in job})
