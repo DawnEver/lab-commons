@@ -27,8 +27,9 @@ RESEARCH = Grant(user='researcher', hosts=('ada',), slurm_account='acct-free')
 SMALL = Cost(cpus=1, mem_gb=2, seconds=600)
 
 
-def _snap(cpus_held: float = 0) -> object:
-    rows = f'acct-free|{cpus_held:g}|1|{cpus_held:g}G|N/A\n' if cpus_held else ''
+def _snap(cpus_held: float = 0, mem_gb: float | None = None) -> object:
+    mem = cpus_held if mem_gb is None else mem_gb
+    rows = f'acct-free|{cpus_held:g}|1|{mem:g}G|N/A\n' if cpus_held else ''
     return parse_snapshot(f'{IDLE}{rows}@@@ shared\n@@@ pending\n', 'acct-free')
 
 
@@ -36,9 +37,11 @@ def _machine(held: Affinity | None) -> Machine:
     return Machine(session=None, grants=(VERIFY, RESEARCH), affinity=held)
 
 
-def _plan(monkeypatch: pytest.MonkeyPatch, machine: Machine, research_held: float = 40) -> tuple[Placement, ...]:
+def _plan(
+    monkeypatch: pytest.MonkeyPatch, machine: Machine, research_held: float = 40, research_mem: float | None = None
+) -> tuple[Placement, ...]:
     """Where 4 small items go: the verify account EMPTIER and first in the file, the research account loaded."""
-    candidates = [(VERIFY, _snap()), (RESEARCH, _snap(research_held))]
+    candidates = [(VERIFY, _snap()), (RESEARCH, _snap(research_held, research_mem))]
     monkeypatch.setattr(jobs, '_answering', lambda grants, _reach: [c for c in candidates if c[0] in grants])
     config = Config(job=JobSpec(name='r', workdir='~/w', entry='m:f'), cost=SMALL, policy=Policy())
     return jobs.plan_job(config, 4, machine, reach=lambda _g: None)
@@ -58,8 +61,12 @@ def test_research_picks_a_research_account_even_when_a_verify_account_is_emptier
 
 
 def test_research_never_lands_on_an_idle_verify_account_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """User ruling 2026-10-30: the research account is full (96 of 96 CPUs held), the verify account idle -- WAIT."""
-    placed = _plan(monkeypatch, _machine(Affinity(verify=frozenset({'verifier'}))), research_held=96)
+    """User ruling 2026-10-30: the research account is full, the verify account idle -- WAIT.
+
+    Full is its group memory (360 of 360 GB running): an account whose CPUs all RUN is refused at
+    :func:`~lab_commons.hpc.plan.plan_on` by name, so the wait plan (``room`` 0) is the memory-bound one.
+    """
+    placed = _plan(monkeypatch, _machine(Affinity(verify=frozenset({'verifier'}))), research_held=1, research_mem=360)
     assert [(p.grant, p.plan.room) for p in placed] == [(RESEARCH, 0)]
     alone = Machine(session=None, grants=(VERIFY,), affinity=Affinity(verify=frozenset({'verifier'})))
     with pytest.raises(Unplaceable, match=r'never take research unless the user opts in'):
@@ -68,7 +75,9 @@ def test_research_never_lands_on_an_idle_verify_account_by_default(monkeypatch: 
 
 def test_the_users_opt_in_lets_research_borrow_a_verify_account(monkeypatch: pytest.MonkeyPatch) -> None:
     """PLANTED CONTROL of the test above: with the opt-in the same full research account is passed over."""
-    placed = _plan(monkeypatch, _machine(Affinity(verify=frozenset({'verifier'}), borrow=True)), research_held=96)
+    placed = _plan(
+        monkeypatch, _machine(Affinity(verify=frozenset({'verifier'}), borrow=True)), research_held=1, research_mem=360
+    )
     assert [p.grant for p in placed] == [VERIFY]
 
 

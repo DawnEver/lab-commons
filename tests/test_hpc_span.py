@@ -354,9 +354,12 @@ def _placement(grant: Grant, job_id: str, shards: int = 1) -> dict:
 
 
 def _status_cli(
-    monkeypatch: pytest.MonkeyPatch, polls: list[dict[str, dict[int, str]]]
+    monkeypatch: pytest.MonkeyPatch, polls: list[dict[str, dict[int, str]]], waiting: str = ''
 ) -> tuple[list[str], list[float], list[list[str]]]:
-    """Jobs ``a`` (job 1 on NEAR) and ``b`` (job 2 on NEAR, job 3 on FAR); each poll answers every job id."""
+    """Jobs ``a`` (job 1 on NEAR) and ``b`` (job 2 on NEAR, job 3 on FAR); each poll answers every job id.
+
+    *waiting* is what the cluster says to :func:`lab_commons.hpc.waiting.waiting_command` on the same call.
+    """
     out: list[str] = []
     slept: list[float] = []
     asked: list[list[str]] = []
@@ -379,7 +382,7 @@ def _status_cli(
     monkeypatch.setattr(cli, '_record', lambda c: records[c.source.stem])
     monkeypatch.setattr(cli, '_out', out.append)
     monkeypatch.setattr(cli, '_sleep', slept.append)
-    monkeypatch.setattr(jobs, 'job_states', states)
+    monkeypatch.setattr(jobs, 'states_with', lambda run, ids, _extra: (states(run, ids), waiting))
     return out, slept, asked
 
 
@@ -392,6 +395,29 @@ def test_status_over_several_jobs_asks_each_grant_once_and_names_each_job(monkey
     assert asked == [['1', '2'], ['3']], 'one sacct per grant, every job on it at once'
     assert out == [f'a: {NEAR.name}: RUNNING=1', f'b: {NEAR.name}: PENDING=1', f'b: {FAR.name}: RUNNING=1']
     assert slept == []
+
+
+#: Ada 2026-12-11, as recorded: job 2's shard pends on Priority; GrpTRES cpu=600 binds RUNNING cpus only.
+ADA_WAITING = (
+    '@@@ reasons\n2_0|Priority\n'
+    '@@@ assoc\nuon-costed|costed,dev,gpu-dev|cpu=600,gres/gpu=6,mem=3000G|||\n'
+    '@@@ qos\nnormal||||\ncosted||||1000\ndev||cpu=96||4\n'
+    '@@@ jobs\nme|RUNNING|16|costed\nme|PENDING|16|costed\nother|PENDING|432|costed\nthird|RUNNING|96|costed\n'
+    '@@@ me\nme\n'
+)
+
+
+def test_status_names_why_each_pending_shard_waits_and_the_limits_on_the_same_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out, _slept, asked = _status_cli(monkeypatch, [RUN], ADA_WAITING)
+    assert cli.main(['status', '-c', 'a.toml', '-c', 'b.toml']) == 0
+    assert asked == [['1', '2'], ['3']], 'the reasons ride the sacct call: still one ssh per grant'
+    assert f'b: {NEAR.name}: PENDING=1 -- pending on Priority=1' in out
+    assert f'a: {NEAR.name}: RUNNING=1' in out, 'PLANTED CONTROL: a running placement names no reason'
+    assoc = 'assoc uon-costed: GrpTRES=cpu=600,gres/gpu=6,mem=3000G'
+    assert f'{NEAR.name}: limits: {assoc}; qos costed: MaxSubmitPU=1000; qos dev: MaxTRESPU=cpu=96 MaxSubmitPU=4' in out
+    assert f'{NEAR.name}: account now: you run 16 CPU, pend 16 CPU; 2 other users run 96 CPU, pend 432 CPU' in out
 
 
 def test_watch_prints_the_first_change_and_returns(monkeypatch: pytest.MonkeyPatch) -> None:

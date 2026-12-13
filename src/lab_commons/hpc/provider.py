@@ -44,7 +44,7 @@ def _allocated() -> Iterator[Actual]:
 class SlurmAccount:
     """An account over EVERY grant: ``(snapshot, qos, concurrent_cores)`` each, summed; *files* the home's headroom.
 
-    ``cpu`` per grant is :func:`lab_commons.hpc.plan.headroom` (quota less what is held, never past the grant's
+    ``cpu`` per grant is :func:`lab_commons.hpc.plan.headroom` (quota less what RUNS, never past the grant's
     concurrent-core ceiling less what is held; ``None``: no ceiling); ``mem_gb`` the quota's
     remaining memory less every pending task's, else -- uncapped -- the free memory of the schedulable nodes. At
     the file limit *files* is 0 and every run -- each creates files -- is refused naming ``files``; infinite only
