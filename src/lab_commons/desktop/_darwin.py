@@ -15,6 +15,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from lab_commons import launch
 from lab_commons.desktop._core import Control, UnsupportedError, Window, WindowBusyError, pick
 from lab_commons.temp import TEMP_PREFIX
 
@@ -82,7 +83,7 @@ _EDITABLE = frozenset({'AXTextField', 'AXTextArea', 'AXComboBox'})
 
 
 def _run(argv: list[str], timeout_s: float) -> bytes:
-    return subprocess.run(argv, capture_output=True, check=True, timeout=timeout_s).stdout
+    return launch.run(argv, capture_output=True, check=True, timeout=timeout_s).stdout
 
 
 def window_from(row: dict) -> Window:

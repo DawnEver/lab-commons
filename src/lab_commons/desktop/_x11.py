@@ -23,6 +23,7 @@ import struct
 import subprocess
 from collections.abc import Callable, Mapping
 
+from lab_commons import launch
 from lab_commons.desktop._atspi import Atspi
 from lab_commons.desktop._core import Control, UnsupportedError, Window, WindowBusyError, png_bytes
 
@@ -33,7 +34,7 @@ Runner = Callable[[list[str], float], bytes]
 
 
 def _run(argv: list[str], timeout_s: float) -> bytes:
-    return subprocess.run(argv, capture_output=True, check=True, timeout=timeout_s).stdout
+    return launch.run(argv, capture_output=True, check=True, timeout=timeout_s).stdout
 
 
 class X11:

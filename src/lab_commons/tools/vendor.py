@@ -37,7 +37,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
-from lab_commons import config, home
+from lab_commons import config, home, launch
 from lab_commons.compute.presence import Requirement, probe
 from lab_commons.compute.toolchecks import CHECKS, Check, plain_binary
 from lab_commons.home import canonical
@@ -245,8 +245,8 @@ def unrecorded_row(tool: Tool, install: Path, *, machine: Mapping[str, Any] | No
 def _git(clone: Path, *args: str) -> str | None:
     """``git -C clone <args>``'s answer, bounded; ``None`` on any failure (the caller fails open)."""
     try:
-        done = subprocess.run(
-            ['git', '-C', str(clone), *args],  # noqa: S607
+        done = launch.run(
+            ['git', '-C', str(clone), *args],
             capture_output=True,
             text=True,
             encoding='utf-8',
