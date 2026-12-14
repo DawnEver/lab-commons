@@ -44,7 +44,10 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 from lab_commons.dimensions import CPU, GPU, MEMORY
 from lab_commons.quantity import Renamed, parse, refuse_renamed
@@ -189,7 +192,11 @@ class JobSpec:
     def __post_init__(self) -> None:
         """A commit names its remote."""
         if bool(self.sha) != bool(self.repo_url):
-            msg = f'[job] sha and repo_url come together, got sha={self.sha!r} repo_url={self.repo_url!r}'
+            unset = 'repo_url' if self.sha else 'sha'
+            msg = (
+                f'[job] sha and repo_url come together, got sha={self.sha!r} repo_url={self.repo_url!r}; '
+                f'set [job] {unset}'
+            )
             raise ValueError(msg)
 
 
@@ -268,10 +275,16 @@ def _section(name: str, raw: dict[str, Any]) -> Any:  # noqa: ANN401 -- one of t
     return _SECTIONS[name](**values)
 
 
-def load_config(path: Path | str) -> Config:
-    """Read *path* into a :class:`Config`. Every section is optional; an unknown section or key is refused."""
+def load_config(path: Path | str, *, job: Mapping[str, str] | None = None) -> Config:
+    """Read *path* into a :class:`Config`. Every section is optional; an unknown section or key is refused.
+
+    *job* overrides ``[job]`` keys before the section is checked (a command line's ``--sha``/``--repo-url``), so
+    the check sees the values the run will use.
+    """
     source = Path(path).expanduser().resolve()
     raw = tomllib.loads(source.read_text(encoding='utf-8'))
+    if job:
+        raw['job'] = {**raw.get('job', {}), **job}
     unknown = set(raw) - set(_SECTIONS)
     if unknown:
         msg = f'{source}: unknown sections {sorted(unknown)}; known: {sorted(_SECTIONS)}'

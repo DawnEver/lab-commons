@@ -25,6 +25,7 @@ def test_ci_runs_the_one_pr_lifecycle() -> None:
     # 2026-11-15: the hosted linux part's own job, with its apt setup (`[tool.dev_lab.parts] hosted`);
     # 'measurement' (selected tests, not a part) arrived with the same dev-lab relock. 'nightly-red' gained 2026-12-10
     # with the relock onto dev-lab integrate/main (c54be9fc): the nightly run's red is reported as its own job.
+    # 'merge-tick' gained 2026-12-14 with the relock onto dev-lab 985223d7 (dev-lab #1983): merging is event-driven.
     assert jobs == {
         'parts',
         'part',
@@ -34,6 +35,7 @@ def test_ci_runs_the_one_pr_lifecycle() -> None:
         'security',
         'measurement',
         'merge-ready',
+        'merge-tick',
         'nightly-red',
         'promote',
     }
