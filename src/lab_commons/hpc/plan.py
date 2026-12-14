@@ -24,7 +24,8 @@ THREE NUMBERS ARE DECIDED, IN THIS ORDER.
    alone and pended for hours while ``defq``, declared beside it, had idle nodes. One ``sbatch`` carries
    one ``--qos``, so a candidate needing another QOS is never merged in.
 3. **Throttle** -- concurrent tasks = the account's HEADROOM now (its ceiling less what every job of the
-   caller's on it holds, whatever submitted it) divided by one task's cost, at least one. The ceiling is the
+   caller's on it RUNS, whatever submitted it: Slurm's GrpTRES charges running jobs only) divided by one task's
+   cost, at least one. The ceiling is the
    cluster's quota held to the grant's ``concurrent_cores`` (U-HPC-CONCURRENT, user rulings 2026-12-03/04:
    what runs AT ONCE is capped, never a day's total; 16 by default on a verification grant, none on research). Measured
    2026-10-16: a 52-task array asked 352 GB a task of a 360 GB ceiling, came out ``%1`` from the ceiling,
@@ -54,6 +55,7 @@ from lab_commons.hpc.grants import COMMENT_PREFIX, Grant, Paging, Session
 from lab_commons.hpc.region import free_mem_mb, may_place
 from lab_commons.hpc.shards import one_wave
 from lab_commons.hpc.slurm import Held, Snapshot, stream_of
+from lab_commons.hpc.topology import core_unit
 from lab_commons.width import fits
 
 #: Slurm reports memory in MiB; :data:`~lab_commons.dimensions.MEMORY` counts bytes.
@@ -83,6 +85,7 @@ __all__ = [
     'headroom',
     'live_throttle',
     'make_plan',
+    'no_room',
     'plan_on',
     'quota_slots',
     'spend',
@@ -122,6 +125,8 @@ class Plan:
     lane_mems: tuple[str, ...] = ()
     #: The cluster's nodes no task may start on -- ``--exclude=a,b``; ``()``: none. :func:`make_plan` stamps it.
     exclude_nodes: tuple[str, ...] = ()
+    #: Where ``cpus``' unit was read (:func:`lab_commons.hpc.topology.core_unit`), or why the ask was kept.
+    cores_from: str = ''
 
     @property
     def lanes(self) -> int:
@@ -139,6 +144,7 @@ class Plan:
             f'each {self.cpus} CPU, {self.mem_mb / 1024:.1f} GB{gpu}{whole}{lanes}, {self.minutes} min wall; '
             f'up to {self.throttle} at once ({self.free_slots} slots free now); '
             f'estimated makespan {self.makespan_minutes:.0f} min.'
+            + (f' ({self.cores_from})' if self.cores_from else '')
         )
 
 
@@ -362,19 +368,42 @@ def live_throttle(
 
 
 def headroom(snapshot: Snapshot, *, ceiling: int | None = None) -> int:
-    """CPUs still free on the account: ``quota - held``, a missing quota leaving the schedulable nodes' free CPUs.
+    """CPUs still free on the account: ``quota - running``, a missing quota leaving the schedulable nodes' free CPUs.
 
-    *held* is every CPU the caller's jobs on the account hold, pending and running, tagged or not. No box's share
-    is carved out in advance: admission fits each job against what is free now. *ceiling* is the grant's
-    concurrent-core ceiling (:attr:`~lab_commons.hpc.grants.Grant.concurrent_cores`; ``None``: none): the
-    room is never more than ``ceiling - held``.
+    The quota is Slurm's ``GrpTRES``/``MaxTRES`` cpu, and Slurm charges it with RUNNING jobs only: a pending job
+    holds nothing of it and pends on ``Priority``/``Resources`` until cores free (Ada, 2026-12-11: ``GrpTRES cpu=600``
+    on the user's association, 80 CPU running, 512 CPU pending on ``Priority`` -- the planner had counted all 592 as
+    held and refused every submit). Pending work is bounded by the QOS submit room (:meth:`Quota.submit_room`), not
+    here. *ceiling* is the grant's concurrent-core ceiling (:attr:`~lab_commons.hpc.grants.Grant.concurrent_cores`;
+    ``None``: none), a ruling on what the caller's jobs HOLD (U-HPC-CONCURRENT): the room is never more than
+    ``ceiling - held``, pending and running alike.
     """
     quota = snapshot.quota.cpus
-    held = sum(one.cpus for one in snapshot.usage.values())
-    cap = float(sum(node.cpus for node in snapshot.nodes if node.schedulable)) if quota is None else quota - held
+    running = snapshot.quota.used.get('cpu', 0.0)
+    cap = float(sum(node.cpus for node in snapshot.nodes if node.schedulable)) if quota is None else quota - running
     if ceiling is not None:
-        cap = min(cap, ceiling - held)
+        cap = min(cap, ceiling - sum(one.cpus for one in snapshot.usage.values()))
     return max(0, math.floor(cap))
+
+
+def no_room(grant: Grant, snapshot: Snapshot, room: int, cpus: int) -> str:
+    """Why *grant* has *room* CPU for no item of *cpus*: what runs and pends, against which limit, and whose."""
+    running = snapshot.quota.used.get('cpu', 0.0)
+    pending = sum(one.cpus for one in snapshot.pending)
+    held = ', '.join(f'{tag or "untagged"}={h.cpus:g}' for tag, h in sorted(snapshot.usage.items()))
+    ceiling = grant.concurrent_cores
+    bound = (
+        f'concurrent_cores {ceiling} on your running + pending CPU (from {grant.concurrent_cores_source or "nothing"})'
+        if ceiling is not None and ceiling - sum(h.cpus for h in snapshot.usage.values()) < cpus
+        else f'quota {snapshot.quota.cpus} on your running CPU'
+    )
+    return (
+        f'{grant.name}: headroom {room} CPU < {cpus} per item, bound by {bound} '
+        f'(your jobs on account {snapshot.quota.account!r}: running {running:g} CPU, pending {pending:g} CPU; '
+        f'by session tag, running + pending, untagged = yours without lc:session: {held or "nothing"}); '
+        'it waits for your running cores to end, or the ceiling is raised where it comes from; '
+        'why each queued shard waits: `python -m lab_commons.hpc status -c <job>`'
+    )
 
 
 #: The inodes a submitted array adds to the home, whatever its width: its run directory, manifest, script and
@@ -396,16 +425,13 @@ def plan_on(
 
     Refused (``ValueError``, naming the account and why) when the account has no CPU headroom for one item, no
     partition can hold the work, or the home has fewer free inodes than the array writes (:data:`FILES_PER_RUN`).
+    One task's CPUs are whole NUMA nodes of the grant's declared hardware (:func:`~lab_commons.hpc.topology.core_unit`).
     """
+    unit = core_unit(grant.architecture, grant.partitions or tuple(snapshot.partitions))
+    cost = replace(cost, cpus=unit.rounded(cost.cpus))
     room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
-        held = ', '.join(f'{tag or "untagged"}={h.cpus:g}' for tag, h in sorted(snapshot.usage.items()))
-        msg = (
-            f'{grant.name}: headroom {room} CPU < {cost.cpus} per item '
-            f'(quota {snapshot.quota.cpus}, concurrent_cores {grant.concurrent_cores} '
-            f'from {grant.concurrent_cores_source or "nothing"}, held {held or "nothing"}); '
-            'it waits for held cores to end, or the ceiling is raised where it comes from'
-        )
+        msg = no_room(grant, snapshot, room, cost.cpus)
         raise Unplaceable(msg)
     try:
         plan = make_plan(
@@ -423,7 +449,8 @@ def plan_on(
     if snapshot.inodes_free is not None and snapshot.inodes_free < FILES_PER_RUN:
         msg = f'{grant.name}: the home has {snapshot.inodes_free} free inodes, the array writes {FILES_PER_RUN}'
         raise Unplaceable(msg)
-    return replace(plan, comment=COMMENT_PREFIX + session.name if session else '', setup=grant.setup)
+    comment = COMMENT_PREFIX + session.name if session else ''
+    return replace(plan, comment=comment, setup=grant.setup, cores_from=unit.source)
 
 
 def allocate(
@@ -441,7 +468,7 @@ def allocate(
 
     A grant with ``room`` -- the account's headroom now, group memory included, and the session's
     (:func:`session_room`) -- beats one without; then the earlier makespan; a tie goes to the grant with MORE
-    CPU headroom -- measured now, pending jobs included (:func:`headroom`) -- then to the higher ``priority``,
+    CPU headroom -- measured now, on what runs (:func:`headroom`) -- then to the higher ``priority``,
     then to the earlier grant in the file. Two grants on one cluster plan the same makespan for a small batch,
     so without the headroom key the first in the file took every run however loaded it was. A session past
     its cap gets a plan with ``room`` 0 and a throttle of 1: it WAITS, never refused. No grant that can plan
@@ -469,7 +496,8 @@ def allocate(
             refusals.append(str(refused))
             roomless = roomless and isinstance(refused, Unplaceable)
             continue
-        if paging is not None and not may_place(order, plan.minutes, cost, snapshots, paging, rerun_safe=rerun_safe):
+        held = replace(cost, cpus=plan.cpus)  # the task's CPUs as planned: whole NUMA nodes
+        if paging is not None and not may_place(order, plan.minutes, held, snapshots, paging, rerun_safe=rerun_safe):
             refusals.append(f'{grant.name}: the large-job region')
             continue
         if capped is not None:
@@ -491,7 +519,8 @@ def spend(
     """*snapshots* with *tasks* tasks of *plan* submitted on *grant*: what the next plan on them sees.
 
     Each task is queued under the plan's QOS AND held -- its CPUs and memory under the plan's session tag, as the
-    next probe's ``squeue`` reports it -- so the next band plans on the headroom this one left (:func:`headroom`).
+    next probe's ``squeue`` reports it -- so the next band sees them PENDING: the QOS submit room and a
+    concurrent-core ceiling are spent, the running quota is not (:func:`headroom`).
     ezztz 2026-12-01: only the submit room was spent, so every band saw the same CPUs free; held reached 168 of 96.
     """
     tag = stream_of(plan.comment)
@@ -500,6 +529,7 @@ def spend(
     def submitted(snapshot: Snapshot) -> Snapshot:
         queued = {**snapshot.quota.queued, plan.qos: snapshot.quota.queued.get(plan.qos, 0) + tasks}
         usage = {**snapshot.usage, tag: snapshot.usage.get(tag, Held()) + debit}
-        return replace(snapshot, quota=replace(snapshot.quota, queued=queued), usage=usage)
+        pending = (*snapshot.pending, *([Held(1, float(plan.cpus), float(plan.mem_mb))] * tasks))
+        return replace(snapshot, quota=replace(snapshot.quota, queued=queued), usage=usage, pending=pending)
 
     return [(g, submitted(s) if g == grant else s) for g, s in snapshots]

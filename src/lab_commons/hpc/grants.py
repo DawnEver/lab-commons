@@ -46,6 +46,8 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     architecture = "site-arch"           # optional: its entry in the cluster catalog (lab_commons.hpc.topology)
     root = "/work/proj/{user}"           # optional: an account's trees, when compute nodes cannot see home
     exclude_nodes = ["node047"]          # optional: nodes no job may use (--exclude), one node name each
+    max_wall = { shortq = "12 h" }       # optional: the longest wall each partition admits (a duration)
+    qos_max_wall = { free = "2 d" }      # optional: the longest wall each QOS admits, binding below max_wall
 
     [hpc.clusters.<name>.slurm_accounts.<slurm account>]
     billed = false                       # true: every job here spends money
@@ -314,6 +316,10 @@ class Grant:
     request_cores_source: str = ''
     #: The QOS this Slurm account asks wherever :attr:`qos` maps no partition (``uon-free`` holds only ``free``).
     account_qos: str = ''
+    #: The longest wall (seconds) each partition admits, as the cluster declares it; an undeclared one is unknown.
+    max_wall: dict[str, float] = field(default_factory=dict)
+    #: The longest wall (seconds) each QOS admits; it binds below :attr:`max_wall` (:mod:`lab_commons.hpc.profile`).
+    qos_max_wall: dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """A grant names who, where and which account."""
@@ -422,7 +428,18 @@ _GRANT_KEYS: Final = frozenset(
 )
 #: The keys of one ``[hpc.clusters.<name>]``.
 _CLUSTER_KEYS: Final = frozenset(
-    {'hosts', 'partitions', 'qos', 'setup', 'exclude_nodes', 'architecture', 'root', 'slurm_accounts'}
+    {
+        'hosts',
+        'partitions',
+        'qos',
+        'setup',
+        'exclude_nodes',
+        'architecture',
+        'root',
+        'slurm_accounts',
+        'max_wall',
+        'qos_max_wall',
+    }
 )
 #: What a node name may not hold: ``--exclude`` is comma-joined, and a hostlist range would never match a probed name.
 _NOT_IN_A_NODE_NAME: Final = re.compile(r'[\s,\[\]]')
@@ -509,6 +526,16 @@ def _exclude_nodes(value: object, where: str, source: str) -> None:
         raise ValueError(msg)
 
 
+def _walls(value: object, key: str, where: str, source: str) -> dict[str, float]:
+    """A ``{ <name> = "<duration>" }`` wall table in seconds; anything else is refused by name."""
+    if not isinstance(value, dict):
+        msg = f'{source}: {where} {key} maps a name to its longest wall ({key} = {{ shortq = "12 h" }}), got {value!r}'
+        raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
+    return {
+        name: parse(f'{source}: {where} {key}.{name}', wall, 'duration', positive=True) for name, wall in value.items()
+    }
+
+
 def _clusters(raw: object, source: str) -> dict[str, dict[str, Any]]:
     """Each declared cluster's table, its Slurm accounts resolved to (billed, budget, qos, cores, request_cores)."""
     if not isinstance(raw, dict) or not all(isinstance(table, dict) for table in raw.values()):
@@ -523,8 +550,9 @@ def _clusters(raw: object, source: str) -> dict[str, dict[str, Any]]:
             msg = f'{source}: {where} declares its login hosts and at least one slurm_accounts.<account>'
             raise ValueError(msg)
         _exclude_nodes(table.get('exclude_nodes', []), where, source)
+        walls = {key: _walls(table.get(key, {}), key, where, source) for key in ('max_wall', 'qos_max_wall')}
         resolved = {acct: _account(facts, f'{where} slurm_accounts.{acct}', source) for acct, facts in accounts.items()}
-        clusters[name] = {**table, 'slurm_accounts': resolved}
+        clusters[name] = {**table, **walls, 'slurm_accounts': resolved}
     return clusters
 
 
@@ -572,6 +600,8 @@ def _grant(
         account_cores=account_cores,
         request_cores=requests,
         request_cores_source=requests_said,
+        max_wall=dict(cluster['max_wall']),
+        qos_max_wall=dict(cluster['qos_max_wall']),
     )
 
 

@@ -354,9 +354,12 @@ def _placement(grant: Grant, job_id: str, shards: int = 1) -> dict:
 
 
 def _status_cli(
-    monkeypatch: pytest.MonkeyPatch, polls: list[dict[str, dict[int, str]]]
+    monkeypatch: pytest.MonkeyPatch, polls: list[dict[str, dict[int, str]]], waiting: str = ''
 ) -> tuple[list[str], list[float], list[list[str]]]:
-    """Jobs ``a`` (job 1 on NEAR) and ``b`` (job 2 on NEAR, job 3 on FAR); each poll answers every job id."""
+    """Jobs ``a`` (job 1 on NEAR) and ``b`` (job 2 on NEAR, job 3 on FAR); each poll answers every job id.
+
+    *waiting* is what the cluster says to :func:`lab_commons.hpc.waiting.waiting_command` on the same call.
+    """
     out: list[str] = []
     slept: list[float] = []
     asked: list[list[str]] = []
@@ -379,7 +382,7 @@ def _status_cli(
     monkeypatch.setattr(cli, '_record', lambda c: records[c.source.stem])
     monkeypatch.setattr(cli, '_out', out.append)
     monkeypatch.setattr(cli, '_sleep', slept.append)
-    monkeypatch.setattr(jobs, 'job_states', states)
+    monkeypatch.setattr(jobs, 'states_with', lambda run, ids, _extra: (states(run, ids), waiting))
     return out, slept, asked
 
 
@@ -392,6 +395,29 @@ def test_status_over_several_jobs_asks_each_grant_once_and_names_each_job(monkey
     assert asked == [['1', '2'], ['3']], 'one sacct per grant, every job on it at once'
     assert out == [f'a: {NEAR.name}: RUNNING=1', f'b: {NEAR.name}: PENDING=1', f'b: {FAR.name}: RUNNING=1']
     assert slept == []
+
+
+#: Ada 2026-12-11, as recorded: job 2's shard pends on Priority; GrpTRES cpu=600 binds RUNNING cpus only.
+ADA_WAITING = (
+    '@@@ reasons\n2_0|Priority\n'
+    '@@@ assoc\nuon-costed|costed,dev,gpu-dev|cpu=600,gres/gpu=6,mem=3000G|||\n'
+    '@@@ qos\nnormal||||\ncosted||||1000\ndev||cpu=96||4\n'
+    '@@@ jobs\nme|RUNNING|16|costed\nme|PENDING|16|costed\nother|PENDING|432|costed\nthird|RUNNING|96|costed\n'
+    '@@@ me\nme\n'
+)
+
+
+def test_status_names_why_each_pending_shard_waits_and_the_limits_on_the_same_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out, _slept, asked = _status_cli(monkeypatch, [RUN], ADA_WAITING)
+    assert cli.main(['status', '-c', 'a.toml', '-c', 'b.toml']) == 0
+    assert asked == [['1', '2'], ['3']], 'the reasons ride the sacct call: still one ssh per grant'
+    assert f'b: {NEAR.name}: PENDING=1 -- pending on Priority=1' in out
+    assert f'a: {NEAR.name}: RUNNING=1' in out, 'PLANTED CONTROL: a running placement names no reason'
+    assoc = 'assoc uon-costed: GrpTRES=cpu=600,gres/gpu=6,mem=3000G'
+    assert f'{NEAR.name}: limits: {assoc}; qos costed: MaxSubmitPU=1000; qos dev: MaxTRESPU=cpu=96 MaxSubmitPU=4' in out
+    assert f'{NEAR.name}: account now: you run 16 CPU, pend 16 CPU; 2 other users run 96 CPU, pend 432 CPU' in out
 
 
 def test_watch_prints_the_first_change_and_returns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -533,8 +559,10 @@ FREE7 = Grant(user='b', hosts=('b',), slurm_account='acct-free', partitions=('de
 def test_a_free_grant_dropped_from_the_candidates_is_not_an_outage(tmp_path: Path) -> None:
     """``_place`` drops a grant whose tree cannot be built: costed still takes only a wall free cannot hold."""
     machine, logins = _paid()
-    with pytest.raises(ValueError, match='free tier holds this work'):
+    with pytest.raises(ValueError, match='free tier holds this work') as refused:
         jobs.tiered(_config(tmp_path), 4, (COSTED,), machine=machine, reach=_reach(logins))
+    assert 'is not for that' not in str(refused.value), 'the refusal names its door'
+    assert 'policy] grants' in str(refused.value)
     placed = jobs.tiered(_config(tmp_path, LONG), 4, (COSTED,), machine=machine, reach=_reach(logins))
     assert [p.grant for p in placed] == [COSTED]
 
@@ -729,3 +757,15 @@ def test_a_fresh_submission_is_not_settled_but_unknown_is_not_active_for_retry_a
     assert not jobs.settled([(NEAR.name, {'UNKNOWN': 1})])
     assert jobs.settled([(NEAR.name, {'COMPLETED': 1, 'FAILED': 1})]), 'PLANTED CONTROL: terminal is settled'
     assert 'UNKNOWN' not in jobs.ACTIVE
+
+
+def test_two_free_accounts_one_on_a_costed_qos_are_one_free_tier_never_called_billed(tmp_path: Path) -> None:
+    """User ruling 2026-11-12: an account NAMED costed, under QOS costed, declared billed = false is free."""
+    logins = {'near': _Login('near'), 'b': _Login('b', cluster=HOLDS_COSTED)}
+    machine = Machine(session=None, grants=(NEAR, FREE7))
+    assert not any(g.billed for g in machine.grants)
+    assert [p.grant for p in jobs.plan_job(_config(tmp_path, LONG), 4, machine, _reach(logins))] == [FREE7]
+    with pytest.raises(Unplaceable) as refused:
+        jobs.plan_job(_config(tmp_path, Cost(cpus=500, mem_gb=2, seconds=600)), 4, machine, _reach(logins))
+    assert 'billed' not in str(refused.value)
+    assert 'charged' not in str(refused.value)

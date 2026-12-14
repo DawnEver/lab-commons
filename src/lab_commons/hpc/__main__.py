@@ -81,12 +81,13 @@ from lab_commons.hpc.jobs import (
     selected_items,
     settled,
     shard_counts,
-    shard_counts_of,
     status_lines,
+    status_view,
     submit_job,
     unsettled,
 )
 from lab_commons.hpc.needsets import BASE, needs_of, vocabulary_at
+from lab_commons.hpc.plan import Unplaceable
 from lab_commons.hpc.reach import ReachRefused
 from lab_commons.hpc.restrict import restricted
 from lab_commons.hpc.retired import refusal
@@ -119,7 +120,7 @@ def _items(config: Config) -> list[Any]:
 
 
 def _out(text: str) -> None:
-    emit(text)
+    emit(text, flush=True)  # a background ``gather --wait`` writes to a file: each line lands as it is said
 
 
 def _gathered_path(config: Config) -> Path:
@@ -261,30 +262,36 @@ def _selection(only: str | None) -> list[int] | None:
 
 def _status_view(
     configs: list[Config], records: list[dict[str, Any]], machine: Machine, reach: Reach
-) -> tuple[list[str], bool]:
-    """One line per placement of every job (prefixed by its job file when several), and whether all are settled."""
-    found = shard_counts_of(records, machine, reach)
+) -> tuple[list[str], list[str], bool]:
+    """Each placement's line (prefixed by its job file when several), the grants' notes, whether all are settled.
+
+    The notes say why pending shards wait: the limits that apply and what the account runs and queues.
+    """
+    view = status_view(records, machine, reach)
     named = len(configs) > 1
     lines = [
         f'{config.source.stem if config.source else "job"}: {line}' if named else line
-        for config, rows in zip(configs, found, strict=True)
-        for line in status_lines(rows)
+        for config, rows in zip(configs, view.lines, strict=True)
+        for line in rows
     ]
-    return lines, all(settled(rows) for rows in found)
+    return lines, view.notes, all(settled(rows) for rows in view.found)
 
 
 def _status(configs: list[Config], machine: Machine, reach: Reach, *, watch_minutes: float | None) -> int:
-    """``status``: every job's shards now; with *watch_minutes*, block until any line changes -- bounded."""
+    """``status``: every job's shards now and why the pending ones wait; *watch_minutes* blocks until a line changes.
+
+    Bounded. Only placement lines count as a change: a grant's notes (its account's load) move every poll.
+    """
     records = [_record(config) for config in configs]
-    lines, done = _status_view(configs, records, machine, reach)
-    for line in lines:
+    lines, notes, done = _status_view(configs, records, machine, reach)
+    for line in (*lines, *notes):
         _out(line)
     if watch_minutes is None or done:
         return 0
     poll = min(config.policy.poll_seconds for config in configs)
     for _ in range(max(1, int(watch_minutes * 60 // poll))):
         _sleep(poll)
-        now, _done = _status_view(configs, records, machine, reach)
+        now, _notes, _done = _status_view(configs, records, machine, reach)
         changed = [line for line in now if line not in lines]
         if changed:
             for line in changed:
@@ -585,12 +592,21 @@ UNREACHABLE_EXIT = 3
 #: An over-quota account's exit status: a cluster write failed on ``Disk quota exceeded``; the refusal names the doors.
 QUOTA_EXIT = 4
 
+#: No grant has room for the work now: nothing was placed or submitted; the refusal names the cause and the doors.
+UNPLACEABLE_EXIT = 5
+
+_UNPLACEABLE_DOOR = (
+    'nothing was placed. Door: wait for room and run the same verb again, or change the job file -- '
+    "[policy] grants (another grant), the grant's partitions/qos, or a smaller [cost] cpus / [task] lane_domains; "
+    'plan -c <job> shows where it would run'
+)
+
 
 def main(argv: list[str] | None = None) -> int:
     """Parse the verb and dispatch it against this machine's grants.
 
-    An unreachable cluster and an over-quota account are caught HERE, at the one boundary every verb passes: one
-    line naming the cause and the door (EVERY-WALL-TEACHES), never a traceback.
+    An unreachable cluster, an over-quota account and work no grant has room for are caught HERE, at the one
+    boundary every verb passes: one line naming the cause and the door (EVERY-WALL-TEACHES), never a traceback.
     """
     try:
         return _dispatch(argv)
@@ -600,6 +616,9 @@ def main(argv: list[str] | None = None) -> int:
     except QuotaExceeded as full:
         sys.stderr.write(f'hpc refused: {full}\n')
         return QUOTA_EXIT
+    except Unplaceable as no_room:
+        sys.stderr.write(f'REFUSED: {no_room} -- {_UNPLACEABLE_DOOR}\n')
+        return UNPLACEABLE_EXIT
 
 
 def _refuse_misplaced(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

@@ -43,9 +43,8 @@ _RECT_FIELDS: Final = ('left', 'bottom', 'width', 'height')
 #: read THIS set: adding a system is one line here plus its implementation in an adapter, never a
 #: private second list.
 #:
-#: ``cartesian`` is the default and the only system the bokeh adapter can draw; ``polar`` is
-#: matplotlib's polar projection (radius against angle), which bokeh has no counterpart for and
-#: refuses BY NAME.
+#: ``cartesian`` is the default; ``polar`` is matplotlib's polar projection (radius against
+#: angle). An adapter without a counterpart for a system refuses it BY NAME.
 #:
 #: A SYSTEM WITH A THIRD AXIS IS NOT A THIRD MEMBER, and the exclusion is the shape of the tier
 #: rather than an omission: a 3D frame has verbs this one does not (a camera, a box aspect, a third
@@ -193,11 +192,11 @@ def panel_rects(
 
     THE DEFAULTS ARE CANVAS FRACTIONS, stated for the family's own figure — an 8x6in canvas at
     ``Style``'s type size — and overridable one at a time. Nothing here reads a figure, a dpi or a
-    type size: the arithmetic is the same for either adapter, and for a canvas that is never drawn.
+    type size: the arithmetic is the same for every adapter, and for a canvas that is never drawn.
 
     The panels are EQUAL boxes, the margins are the room the whole grid leaves around itself, and the
-    bottoms of the result are distinct and decreasing — so a layout that reads rects as a grid (which
-    is this library's shape on the bokeh side) sees exactly the rows and columns this call means.
+    bottoms of the result are distinct and decreasing — so a layout that reads rects as a grid sees
+    exactly the rows and columns this call means.
 
     Args:
         nrows: how many rows of panels, at least one.

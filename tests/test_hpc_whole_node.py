@@ -136,8 +136,9 @@ def test_a_lane_that_does_not_tile_the_node_is_refused() -> None:
 
 def test_an_exclusive_one_item_task_narrower_than_its_nodes_is_refused() -> None:
     """Slurm charges an exclusive task the whole node: a plan priced at less would overrun the quota."""
-    with pytest.raises(Unplaceable, match='96-CPU node'):
+    with pytest.raises(Unplaceable, match='96-CPU node') as refused:
         _plan(_config(Task(exclusive=True), Cost(cpus=48, mem_gb=40, seconds=600)), 4)
+    assert 'charged' not in str(refused.value), 'a free account is never charged: Slurm allocates the node'
     # 4 items, one node at a time: one 60-min task, inside longest_shard (#1748).
     whole = _plan(_config(Task(exclusive=True), Cost(cpus=96, mem_gb=40, seconds=600)), 4)
     assert (whole.cpus, whole.lanes, whole.lane_cpus) == (96, 1, ())

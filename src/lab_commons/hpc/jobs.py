@@ -54,16 +54,18 @@ from lab_commons.hpc.config import Config, Cost
 from lab_commons.hpc.grants import Grant, Machine
 from lab_commons.hpc.plan import Plan, Unplaceable, plan_on
 from lab_commons.hpc.run import ACTIVE
-from lab_commons.hpc.sacct import job_states, shard_states
+from lab_commons.hpc.sacct import job_states, shard_states, states_with
 from lab_commons.hpc.slurm import Snapshot
 from lab_commons.hpc.span import Placement, span
 from lab_commons.hpc.topology import Lane, architecture
+from lab_commons.hpc.waiting import parse_waiting, pending_reasons, waiting_command, waiting_lines
 
 __all__ = [
     'Ensure',
     'Gathered',
     'Journal',
     'Reach',
+    'StatusView',
     'built_config',
     'cancel_job',
     'gather_job',
@@ -76,6 +78,7 @@ __all__ = [
     'shard_counts',
     'shard_counts_of',
     'status_lines',
+    'status_view',
     'submit_job',
     'unsettled',
 ]
@@ -232,8 +235,9 @@ def _in_items(placement: Placement, grant: Grant, shape: _Shape, config: Config,
 def _wider_nodes(cpus: int, grant: Grant, snapshot: Snapshot) -> str | None:
     """Why an exclusive task of *cpus* may not run on *grant*: a node of its partitions is wider; else ``None``.
 
-    Slurm charges an exclusive task its WHOLE node, so a task priced below the node's CPUs would spend quota
-    the plan never counted. A narrower node cannot hold the task at all, so it is no risk.
+    Slurm allocates an exclusive task its WHOLE node and counts it against the account's quota (free or billed),
+    so a task priced below the node's CPUs would spend quota the plan never counted. A narrower node cannot
+    hold the task at all, so it is no risk.
     """
     names = set(grant.cluster().partitions or snapshot.partitions)
     wider = {
@@ -244,7 +248,8 @@ def _wider_nodes(cpus: int, grant: Grant, snapshot: Snapshot) -> str | None:
     if not wider:
         return None
     return (
-        f'{grant.name}: an exclusive task of {cpus} CPU would be charged a whole {max(wider)}-CPU node; '
+        f'{grant.name}: an exclusive task of {cpus} CPU would hold a whole {max(wider)}-CPU node, counted against '
+        f'the account in full; '
         f'set [cost] cpus to the node, or cut it into lanes with [task] lane_domains'
     )
 
@@ -307,7 +312,10 @@ def tiered(
     if holders:
         mine = [(g, s) for g, s in holders if g in grants]
         if not mine:
-            msg = 'the free tier holds this work but none of its grants is a candidate; billed is not for that'
+            msg = (
+                'the free tier holds this work but none of its grants is a candidate, and a billed grant runs only '
+                'what no free grant can hold; name a free grant in [policy] grants'
+            )
             raise ValueError(msg)
         return over(mine)
     if not billed:
@@ -458,10 +466,7 @@ def shard_counts_of(records: list[dict[str, Any]], machine: Machine, reach: Reac
     ONE ``sacct`` per grant answers every placement of every record on it, so watching several jobs costs
     one ssh per grant per poll, not one per job.
     """
-    by_grant: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-    for record in records:
-        for placement in record['placements']:
-            by_grant.setdefault(tuple(placement['account']), []).append(placement)
+    by_grant = _by_grant(records)
     answers: dict[tuple[str, ...], dict[str, dict[int, str]] | Unreachable] = {}
     for account, placements in by_grant.items():
         ids = list(dict.fromkeys(j for p in placements for j in p['job_ids']))
@@ -500,6 +505,69 @@ def _counted(placement: dict[str, Any], answer: dict[str, dict[int, str]]) -> di
 def shard_counts(record: dict[str, Any], machine: Machine, reach: Reach) -> Found:
     """Each placement's grant with its shards counted by Slurm state, or why its grant did not answer."""
     return shard_counts_of([record], machine, reach)[0]
+
+
+def _by_grant(records: list[dict[str, Any]]) -> dict[tuple[str, ...], list[dict[str, Any]]]:
+    by_grant: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for record in records:
+        for placement in record['placements']:
+            by_grant.setdefault(tuple(placement['account']), []).append(placement)
+    return by_grant
+
+
+@dataclass(frozen=True)
+class StatusView:
+    """``status`` over several records: each one's shard counts and lines, and the grants' notes."""
+
+    found: list[Found]
+    #: Per record, one line per placement: its states, and the Slurm reason each pending shard waits on.
+    lines: list[list[str]]
+    #: Once per grant with a pending shard: the limits that apply, and what the account runs and queues now.
+    notes: list[str]
+
+
+def status_view(records: list[dict[str, Any]], machine: Machine, reach: Reach) -> StatusView:
+    """``status``: :func:`shard_counts_of` with WHY each pending shard waits (:mod:`lab_commons.hpc.waiting`).
+
+    Still ONE ssh per grant: the reasons, the limits and the account's running and pending CPUs -- yours apart
+    from other users' -- ride the ``sacct`` call (:func:`~lab_commons.hpc.sacct.states_with`).
+    """
+    by_grant = _by_grant(records)
+    answers: dict[tuple[str, ...], tuple[dict[str, dict[int, str]], Any] | Unreachable] = {}
+    for account, placements in by_grant.items():
+        ids = list(dict.fromkeys(j for p in placements for j in p['job_ids']))
+        try:
+            states, text = states_with(reach(grant_of(placements[0], machine)), ids, waiting_command(ids, account[1]))
+            answers[account] = (states, parse_waiting(text))
+        except Unreachable as silent:
+            answers[account] = silent
+    found: list[Found] = []
+    views: list[list[str]] = []
+    notes: list[str] = []
+    told: set[tuple[str, ...]] = set()
+    for record in records:
+        rows: Found = []
+        lines: list[str] = []
+        for placement in record['placements']:
+            account = tuple(placement['account'])
+            answer = answers[account]
+            if isinstance(answer, Unreachable):
+                rows.append((placement['grant'], answer))
+                lines.extend(status_lines([rows[-1]]))
+                continue
+            states, waiting = answer
+            rows.append((placement['grant'], _counted(placement, states)))
+            line = status_lines([rows[-1]])[0]
+            why = pending_reasons(placement['job_ids'], waiting) if rows[-1][1].get('PENDING') else {}
+            if why:
+                line += ' -- pending on ' + ', '.join(f'{k}={v}' for k, v in sorted(why.items()))
+            lines.append(line)
+            if why and account not in told:
+                told.add(account)
+                notes.extend(waiting_lines(placement['grant'], waiting))
+        found.append(rows)
+        views.append(lines)
+    return StatusView(found, views, notes)
 
 
 def status_lines(found: list[tuple[str, dict[str, int] | Unreachable]]) -> list[str]:

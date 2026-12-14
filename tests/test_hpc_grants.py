@@ -23,7 +23,7 @@ from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
 from lab_commons.hpc.grants import DEFAULT_VERIFICATION_CONCURRENT_CORES, Grant, Machine, Session, load_grants
 from lab_commons.hpc.jobs import built_config, plan_job
 from lab_commons.hpc.needsets import Vocabulary
-from lab_commons.hpc.plan import allocate, free_slots, headroom, make_plan, spend
+from lab_commons.hpc.plan import Unplaceable, allocate, free_slots, headroom, make_plan, plan_on, spend
 from lab_commons.hpc.shell import (
     RunSpec,
     build_script,
@@ -42,11 +42,18 @@ SHA = 'a' * 40
 WIDE = Session(name='ws-a', tasks=1000, cpus=10000, mem_gb=100000)
 
 
-def _snap(shared: str = '', running: str = '') -> object:
-    """*shared* is ``<cpus> <comment>`` per task, each written as one 1 GB one-node ``squeue -r`` row."""
-    tasks = (line.partition(' ') for line in shared.splitlines())
-    rows = ''.join(f'{cpus}|1G|1|{comment}\n' for cpus, _, comment in tasks)
-    return parse_snapshot(IDLE + running + '@@@ shared\n' + rows, 'acct-free')
+def _snap(shared: str = '', running: str = '', *, pending: str = '') -> object:
+    """*shared* RUNS and *pending* waits: ``<cpus> <comment>`` per task, each one 1 GB one-node ``squeue -r`` row.
+
+    A running task is listed in ``@@@ running`` (what the quota charges) and ``@@@ shared``; a pending one in
+    ``@@@ shared`` and ``@@@ pending``, as the probe reports them. *running* is raw extra ``@@@ running`` text.
+    """
+    run = [line.partition(' ') for line in shared.splitlines()]
+    wait = [line.partition(' ') for line in pending.splitlines()]
+    charged = ''.join(f'acct-free|{cpus}|1|1G|N/A\n' for cpus, _, _ in run)
+    rows = ''.join(f'{cpus}|1G|1|{comment}\n' for cpus, _, comment in run + wait)
+    pends = ''.join(f'{cpus}|1G|1\n' for cpus, _, _ in wait)
+    return parse_snapshot(IDLE + charged + running + '@@@ shared\n' + rows + '@@@ pending\n' + pends, 'acct-free')
 
 
 # -- the grants table -------------------------------------------------------------------------------------
@@ -250,6 +257,33 @@ def test_headroom_is_the_quota_less_every_job_held_with_no_share_carved_out() ->
     assert headroom(_snap('100 lc:session=ws-a\n')) == 0
 
 
+def test_the_quota_charges_running_cpus_only_and_pending_work_waits_beside_it() -> None:
+    """Ada 2026-12-11: GrpTRES cpu=600, 80 CPU running, 512 pending on Priority -- the plan refused at 8 CPU free."""
+    assert headroom(_snap(pending='16 (null)\n' * 30)) == 96, 'pending tasks hold none of the running quota'
+    assert headroom(_snap('16 (null)\n', pending='16 (null)\n' * 30)) == 80, 'only the running one is charged'
+    assert headroom(_snap('16 lc:session=ws-a\n' * 6, pending='16 (null)\n')) == 0, 'PLANTED CONTROL: 96 running'
+    assert headroom(_snap('16 (null)\n', pending='16 (null)\n' * 3), ceiling=64) == 0, 'the ceiling counts both'
+    assert headroom(_snap('16 (null)\n', pending='16 (null)\n' * 2), ceiling=64) == 16
+
+
+def test_no_room_names_what_runs_what_pends_whose_and_the_door() -> None:
+    snapshot = _snap('16 (null)\n' * 6, pending='16 lc:session=ws-a\n' * 2)
+    with pytest.raises(Unplaceable) as refused:
+        plan_on(GRANT, snapshot, 1, Cost(cpus=16, seconds=60), session=None, policy=Policy())
+    said = str(refused.value)
+    assert 'bound by quota 96.0 on your running CPU' in said
+    assert 'running 96 CPU, pending 32 CPU' in said
+    assert 'untagged=96' in said
+    assert 'ws-a=32' in said
+    assert 'untagged = yours without lc:session' in said
+    assert 'lab_commons.hpc status -c <job>' in said, 'the door to why each shard waits'
+    capped = replace(GRANT, concurrent_cores=16)
+    with pytest.raises(Unplaceable, match='bound by concurrent_cores 16 on your running \\+ pending CPU'):
+        plan_on(capped, _snap(pending='16 (null)\n'), 1, Cost(cpus=16, seconds=60), session=None, policy=Policy())
+    # Planted control: the same pending work under the quota plans.
+    plan_on(GRANT, _snap(pending='16 (null)\n' * 6), 1, Cost(cpus=16, seconds=60), session=None, policy=Policy())
+
+
 def test_headroom_is_held_to_the_grants_concurrent_core_ceiling_pending_and_running_alike() -> None:
     assert headroom(_snap(), ceiling=16) == 16, 'the ceiling, not the quota of 96, bounds what runs at once'
     assert headroom(_snap('10 lc:session=ws-a\n'), ceiling=16) == 6, 'every held task counts against the ceiling'
@@ -319,7 +353,9 @@ def test_a_submit_debits_the_headroom_before_the_next_plans() -> None:
     """The ezztz tick of 2026-12-01: held forge=168 of a 96 quota: every submit planned on one headroom."""
     grant, plan = allocate(3, Cost(seconds=60, cpus=8), [(GRANT, _snap())], session=WIDE, policy=Policy())
     after = spend([(GRANT, _snap())], grant, plan, len(plan.shards))
-    assert headroom(after[0][1]) == 96 - 8 * len(plan.shards), 'the next plan sees this one held'
+    assert headroom(after[0][1]) == 96, 'a submitted task pends: the running quota is not charged'
+    assert headroom(after[0][1], ceiling=96) == 96 - 8 * len(plan.shards), 'the next plan sees this one held'
+    assert len(after[0][1].pending) == len(plan.shards), 'and pending, as squeue reports it'
     assert after[0][1].usage['ws-a'].tasks == len(plan.shards), 'held under the plan session tag, as squeue reports it'
     assert after[0][1].quota.queued[plan.qos] == len(plan.shards), 'the QOS submit room is spent alike'
 
@@ -676,7 +712,8 @@ def test_the_account_with_group_memory_room_takes_the_job() -> None:
     grant, plan = allocate(1, Cost(mem_gb=16, seconds=60), pool, session=None, policy=Policy())
     assert grant is OTHER
     assert plan.room
-    # Planted control: with room on both, the file order holds.
+    # Planted control: with room on both and as many CPUs running on each, the file order holds.
+    pool = [(GRANT, full), (OTHER, _snap(running='acct-free|8|1|1G|N/A\n'))]
     grant, _ = allocate(1, Cost(mem_gb=4, seconds=60), pool, session=None, policy=Policy())
     assert grant is GRANT
 

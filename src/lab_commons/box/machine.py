@@ -203,7 +203,9 @@ def provided(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     row without one is kept but :func:`withheld`, 1 for a marker such as ``workstation``;
     ``supply``, when given, is the argv of the probe that MEASURES it
     (:func:`lab_commons.box.providers.seat_sizes`); ``in_use = { process = [images] }``, when given, names the process
-    images whose running count is the seats in use NOW (:func:`watched`, :func:`lab_commons.box.supply.observe`).
+    images whose running count is the seats in use NOW (:func:`watched`, :func:`lab_commons.box.supply.observe`);
+    ``max_parallel``, when given, is the most of it ONE job may run at once (an int >= 1;
+    :func:`lab_commons.hpc.profile.derive_config` refuses a plan past it), undeclared no per-job cap.
     """
     out: dict[str, dict[str, Any]] = {}
     for name, facts in table.items():
@@ -222,6 +224,12 @@ def provided(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         images = in_use.get('process') if isinstance(in_use, dict) and set(in_use) == {'process'} else None
         if not isinstance(images, list) or not images or not all(isinstance(i, str) and i for i in images):
             msg = f'{_WHERE}: [capabilities.{name}] in_use must be {{ process = ["<image>.exe", ...] }}, non-empty'
+            raise ValueError(msg)
+        cap = facts.get('max_parallel', 1)
+        if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
+            msg = (
+                f'{_WHERE}: [capabilities.{name}] max_parallel = {cap!r}: declare the most at once per job, an int >= 1'
+            )
             raise ValueError(msg)
         out[name] = dict(facts)
     return out
