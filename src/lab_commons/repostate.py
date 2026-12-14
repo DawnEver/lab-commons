@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Final
 
+from lab_commons import launch
 from lab_commons.home import canonical, part
 
 __all__ = ['DIGEST_HEX', 'NotARepo', 'repo_key', 'state_dir']
@@ -36,7 +36,7 @@ class NotARepo(ValueError):
 
 
 def _common_dir(where: Path) -> Path:
-    done = subprocess.run(
+    done = launch.run(
         [_GIT, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
         cwd=where,
         capture_output=True,
