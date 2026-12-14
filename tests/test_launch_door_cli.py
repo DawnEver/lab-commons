@@ -113,26 +113,56 @@ def _msys_timeout() -> str | None:
 _TIMEOUT = _msys_timeout()
 
 
-@pytest.mark.windows  # MSYS timeout + bash only: GNU timeout ends its process group
-@pytest.mark.skipif(
+_MSYS_ONLY = pytest.mark.skipif(
     not (_BASH and _TIMEOUT), reason='the repro is MSYS timeout + bash (Windows); GNU timeout ends its process group'
 )
-def test_the_repro_plain_timeout_leaves_orphans_and_the_door_does_not() -> None:
-    """``timeout 3 bash -c 'x & x & wait'``: both forked runs outlive the bound; through the door neither does."""
-    exe = sys.executable.replace('\\', '/')
-    line = f"'{exe}' -c '{_SLEEPER}' & '{exe}' -c '{_SLEEPER}' & wait"
+
+
+def _line() -> str:
+    exe = sys.executable.replace(chr(92), '/')
+    return f"'{exe}' -c '{_SLEEPER}' & '{exe}' -c '{_SLEEPER}' & wait"
+
+
+def _msys_runtime() -> str:
+    """The MSYS runtime release (``uname -r``) of the bash on PATH: the fact the plain repro depends on."""
     assert _BASH is not None
+    return subprocess.run(
+        [_BASH, '-c', 'uname -r'], capture_output=True, text=True, check=False, timeout=60
+    ).stdout.strip()
+
+
+@pytest.mark.windows  # MSYS timeout + bash only: GNU timeout ends its process group
+@_MSYS_ONLY
+def test_the_repro_plain_timeout_leaves_orphans() -> None:
+    """``timeout 3 bash -c 'x & x & wait'``: both forked runs outlive the bound.
+
+    The defect is the MSYS runtime's, and a newer runtime fixed it: Git 2.56.1's (the hosted runner's, CI 49338113773)
+    ends the native descendants with the line, 3.5.7 (Git 2.49) leaves them. Where it no longer reproduces the test
+    is an xfail naming that runtime, never a pass; the door's own guarantee is measured apart, on every runtime.
+    """
     assert _TIMEOUT is not None
-    plain = subprocess.Popen([_TIMEOUT, '3', _BASH, '-c', line], stdout=subprocess.PIPE, text=True)
+    assert _BASH is not None
+    plain = subprocess.Popen([_TIMEOUT, '3', _BASH, '-c', _line()], stdout=subprocess.PIPE, text=True)
     assert plain.stdout is not None
     left = _pids(plain.stdout, 2)
     try:
         plain.wait(timeout=60)
-        assert all(pid_alive(kid) for kid in left), 'the defect the door exists for no longer reproduces'
+        alive = [pid_alive(kid) for kid in left]
     finally:
         _cleanup(left)
+    if not any(alive):
+        pytest.xfail(f'MSYS runtime {_msys_runtime()}: its timeout ends the forked runs, the defect is fixed upstream')
+    assert all(alive), f'one forked run of two outlived the bound ({alive}): a partial defect, read it'
+
+
+@pytest.mark.windows  # MSYS timeout + bash only: GNU timeout ends its process group
+@_MSYS_ONLY
+def test_a_bounded_shell_line_through_the_door_leaves_no_orphans() -> None:
+    """``timeout 3 python -m lab_commons.launch -- bash -c 'x & x & wait'``: neither forked run outlives the bound."""
+    assert _TIMEOUT is not None
+    assert _BASH is not None
     door = subprocess.Popen(
-        [_TIMEOUT, '3', sys.executable, '-m', 'lab_commons.launch', '--', _BASH, '-c', line],
+        [_TIMEOUT, '3', sys.executable, '-m', 'lab_commons.launch', '--', _BASH, '-c', _line()],
         stdout=subprocess.PIPE,
         text=True,
     )
