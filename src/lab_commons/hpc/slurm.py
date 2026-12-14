@@ -261,6 +261,9 @@ class Quota:
     queued: dict[str, int] = field(default_factory=dict)
     #: The QOS the account's associations hold (``sacctmgr show assoc`` qos); ``()`` is unread, and bounds nothing.
     qos_allowed: tuple[str, ...] = ()
+    #: The association's own ``GrpTRES`` cpu, uncapped by the QOS (``None``: it sets none) -- the MEASURED account
+    #: ceiling a grant's concurrent cores derive from (:mod:`lab_commons.hpc.accountcores`).
+    grp_cpus: float | None = None
 
     def submit_room(self, qos: str) -> int | None:
         """How many more jobs -- each ARRAY TASK counts as one -- *qos* accepts from the caller now.
@@ -393,6 +396,7 @@ def _quota(sections: dict[str, str], account: str) -> Quota:
         qos_max_jobs={name: int(r[4]) if r[4] else None for name, r in qos_rows.items()},
         queued=_counts(sections.get('queued', '')),
         qos_allowed=tuple(dict.fromkeys(q for r in rows if r[0] == account for q in r[2].split(',') if q)),
+        grp_cpus=grp.get('cpu'),
     )
 
 

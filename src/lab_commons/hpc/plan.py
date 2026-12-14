@@ -393,7 +393,7 @@ def no_room(grant: Grant, snapshot: Snapshot, room: int, cpus: int) -> str:
     held = ', '.join(f'{tag or "untagged"}={h.cpus:g}' for tag, h in sorted(snapshot.usage.items()))
     ceiling = grant.concurrent_cores
     bound = (
-        f'concurrent_cores {ceiling} on your running + pending CPU'
+        f'concurrent_cores {ceiling} on your running + pending CPU (from {grant.concurrent_cores_source or "nothing"})'
         if ceiling is not None and ceiling - sum(h.cpus for h in snapshot.usage.values()) < cpus
         else f'quota {snapshot.quota.cpus} on your running CPU'
     )
@@ -401,7 +401,7 @@ def no_room(grant: Grant, snapshot: Snapshot, room: int, cpus: int) -> str:
         f'{grant.name}: headroom {room} CPU < {cpus} per item, bound by {bound} '
         f'(your jobs on account {snapshot.quota.account!r}: running {running:g} CPU, pending {pending:g} CPU; '
         f'by session tag, running + pending, untagged = yours without lc:session: {held or "nothing"}); '
-        "it waits for your running cores to end, or the grant's concurrent_cores is raised in its [[hpc.grant]]; "
+        'it waits for your running cores to end, or the ceiling is raised where it comes from; '
         'why each queued shard waits: `python -m lab_commons.hpc status -c <job>`'
     )
 
