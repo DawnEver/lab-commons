@@ -1,7 +1,8 @@
 """The cluster home as facts: the quota read off Ada's real output, the thresholds, the managed roots, the census.
 
 Fixtures are MEASURED on Ada 2026-11-06 (``tests/_hpc_fixtures/ada-*``): ``mmlsquota -Y`` exits 19 there while
-printing the right row, so only the rows are trusted.
+printing the right row -- and on 2026-12-07 exited 19 ("File system not found") beside a row a guard misread as
+over quota, so a non-zero exit is a FAILED read (user ruling 2026-12-07) and the home's ``df`` is read instead.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ def _fixture(name: str) -> str:
 def test_ada_mmlsquota_y_is_read_against_the_soft_quota_that_binds() -> None:
     """3,032,158 files of a 4,000,000 soft quota (4,040,000 hard): the soft one binds once grace is out."""
     text = f'@@@ fs dss2fs01\n{_fixture("ada-mmlsquota-Y-2026-11-06.txt")}@@@ quota-w\n'
-    usage = home.parse_usage(text)
+    usage = home.parse_usage(text).usage
     assert usage is not None
     assert (usage.files, usage.files_limit) == (3_032_158, 4_000_000)
     assert usage.used == 115_084_416 * 1024
@@ -34,25 +35,68 @@ def test_ada_mmlsquota_y_is_read_against_the_soft_quota_that_binds() -> None:
 
 
 def test_the_human_mmlsquota_is_the_fallback_and_agrees_with_the_y_form() -> None:
-    usage = home.parse_usage(f'@@@ fs dss2fs01\n{_fixture("ada-mmlsquota-2026-11-06.txt")}@@@ quota-w\n')
+    usage = home.parse_usage(f'@@@ fs dss2fs01\n{_fixture("ada-mmlsquota-2026-11-06.txt")}@@@ quota-w\n').usage
     assert usage is not None
     assert (usage.files, usage.files_limit) == (3_055_042, 4_000_000)
 
 
 def test_linux_quota_is_the_last_reader_and_nothing_answering_is_none_never_zero() -> None:
     linux = '@@@ fs /dev/sda1\n@@@ quota-w\nDisk quotas for user u\n  /dev/sda1  100  1000  2000  10  50  60\n'
-    usage = home.parse_usage(linux)
+    usage = home.parse_usage(linux).usage
     assert usage is not None
     assert (usage.used, usage.files, usage.files_limit) == (100 * 1024, 10, 50)
-    assert home.parse_usage('@@@ fs x\n@@@ quota-w\n') is None
+    assert home.parse_usage('@@@ fs x\n@@@ quota-w\n').usage is None
 
 
 def test_a_y_row_on_the_home_filesystem_wins_over_another() -> None:
     header, row = _fixture('ada-mmlsquota-Y-2026-11-06.txt').splitlines()
     other = row.replace('dss2fs01', 'scratchfs').replace(':3032158:', ':1:')
-    usage = home.parse_usage(f'@@@ fs /dev/dss2fs01\n{header}\n{other}\n{row}\n@@@ quota-w\n')
+    usage = home.parse_usage(f'@@@ fs /dev/dss2fs01\n{header}\n{other}\n{row}\n@@@ quota-w\n').usage
     assert usage is not None
     assert usage.files == 3_032_158, 'the home filesystem row, not the first row'
+
+
+#: ``df -Pk`` then ``df -Pi`` of the home, as :data:`home.QUOTA_SCRIPT` prints them (160 GB of 1000, 305 k of 2 M).
+DF: Final = (
+    '@@@ df\n'
+    'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+    'dss2fs01 1048576000 167981875 880594125 17% /gpfs01/home\n'
+    'Filesystem Inodes IUsed IFree IUse% Mounted on\n'
+    'dss2fs01 2000000 305722 1694278 16% /gpfs01/home\n'
+    '@@@ df exit 0\n'
+)
+
+
+def test_a_failed_mmlsquota_falls_back_to_the_homes_df_never_its_rows() -> None:
+    """Ada 2026-12-07: exit 19 "File system not found" beside a row; the read is df's, not the row's."""
+    full = _fixture('ada-mmlsquota-Y-2026-11-06.txt').replace(':3032158:', ':4040000:')
+    text = f'@@@ fs dss2fs01\n{full}@@@ mmlsquota exit 19\n@@@ quota-w\n@@@ quota-w exit 1\n{DF}'
+    reading = home.parse_usage(text)
+    assert reading.source == 'df'
+    assert reading.usage is not None
+    assert (reading.usage.files, reading.usage.files_limit) == (305_722, 2_000_000)
+    assert reading.usage.used == 167_981_875 * 1024
+    assert reading.usage.fraction() < QUOTA.soft
+
+
+def test_an_unparsable_mmlsquota_at_exit_zero_also_falls_back_to_df() -> None:
+    reading = home.parse_usage(f'@@@ fs dss2fs01\ngarbage\n@@@ mmlsquota exit 0\n@@@ quota-w\n{DF}')
+    assert reading.source == 'df'
+
+
+def test_every_read_failing_is_unmeasured_naming_each_exit() -> None:
+    text = (
+        '@@@ fs dss2fs01\nNo such device\n@@@ mmlsquota exit 19\n@@@ quota-w\n@@@ quota-w exit 1\n'
+        '@@@ df\n@@@ df exit 2\n'
+    )
+    reading = home.parse_usage(text)
+    assert reading.usage is None
+    assert reading.cause == 'unmeasured: mmlsquota exit 19, quota -w exit 1, df exit 2'
+
+
+def test_the_quota_script_records_each_readers_exit_and_reads_df() -> None:
+    for marker in ('@@@ mmlsquota exit', '@@@ quota-w exit', '@@@ df exit', 'df -Pk', 'df -Pi'):
+        assert marker in home.QUOTA_SCRIPT
 
 
 def test_the_thresholds_are_one_declaration_and_ordered() -> None:

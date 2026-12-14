@@ -22,7 +22,7 @@ Everything here is a shell string or a parser; nothing runs a command. Measured 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Final
 
@@ -33,10 +33,12 @@ __all__ = [
     'QUOTA_SCRIPT',
     'STRAY_FILES',
     'Consumer',
+    'Reading',
     'Thresholds',
     'Usage',
     'census_script',
     'parse_census',
+    'parse_df',
     'parse_mmlsquota',
     'parse_quota',
     'parse_usage',
@@ -77,15 +79,21 @@ STRAY_FILES: Final = 50_000
 
 _SOURCE: Final = '@@@ fs '
 _LINUX: Final = '@@@ quota-w'
+_MML_EXIT: Final = '@@@ mmlsquota exit'
+_DF: Final = '@@@ df'
 
 #: Prints the home's filesystem, ``mmlsquota -Y`` (GPFS, also at its absolute path: cron's PATH lacks it), then
-#: ``quota -w``. ``mmlsquota`` exits non-zero on Ada while printing the right row (other filesystems it cannot
-#: read, measured 2026-11-06), so no exit status is trusted -- only the rows.
+#: ``quota -w``, then ``df -Pk`` and ``df -Pi`` of the home, each followed by its exit status. A reader that exits
+#: non-zero, or prints nothing that parses, FAILED: Ada 2026-12-07 ``mmlsquota`` exited 19 ("File system not found")
+#: beside a row a guard misread as over quota (user ruling 2026-12-07), so its rows are not trusted and the next
+#: reader is asked; ``df`` of the home is the last.
 QUOTA_SCRIPT: Final = (
     f'printf "{_SOURCE}%s\\n" "$(df -P "$HOME" 2>/dev/null | awk \'NR==2{{print $1}}\')"; '
-    'for m in mmlsquota /usr/lpp/mmfs/bin/mmlsquota; do '
-    'if command -v "$m" >/dev/null 2>&1; then "$m" -Y 2>/dev/null; break; fi; done; '
-    f'echo "{_LINUX}"; quota -w 2>/dev/null; true'
+    'rc=127; for m in mmlsquota /usr/lpp/mmfs/bin/mmlsquota; do '
+    'if command -v "$m" >/dev/null 2>&1; then "$m" -Y 2>/dev/null; rc=$?; break; fi; done; '
+    f'echo "{_MML_EXIT} $rc"; '
+    f'echo "{_LINUX}"; quota -w 2>/dev/null; echo "{_LINUX} exit $?"; '
+    f'echo "{_DF}"; {{ df -Pk "$HOME" && df -Pi "$HOME"; }} 2>/dev/null; echo "{_DF} exit $?"; true'
 )
 
 
@@ -188,11 +196,58 @@ def _parse_y(text: str, source: str) -> Usage | None:
     )
 
 
-def parse_usage(text: str) -> Usage | None:
-    """What :data:`QUOTA_SCRIPT` printed: ``mmlsquota -Y``, else human ``mmlsquota``, else ``quota -w``; ``None``."""
-    head, _, linux = text.partition(_LINUX)
+@dataclass(frozen=True)
+class Reading:
+    """One quota read: the *usage* measured and the reader that measured it, else ``None`` and the *cause*."""
+
+    usage: Usage | None
+    source: str
+    cause: str = ''
+
+
+_EXIT: Final = re.compile(r'^@@@ (?:mmlsquota|quota-w|df) exit (\d+)\s*$', re.MULTILINE)
+_DF_COLUMNS: Final = 5
+
+
+def _status(part: str) -> tuple[str, int | None]:
+    """*part* without its exit marker, and the exit it names (``None``: none printed, the rows alone decide)."""
+    hit = _EXIT.search(part)
+    return (part[: hit.start()], int(hit.group(1))) if hit else (part, None)
+
+
+def parse_df(text: str) -> Usage | None:
+    """``df -Pk`` then ``df -Pi`` of the home: KB used of the filesystem's size, inodes used of its inodes."""
+    rows = [line.split() for line in text.splitlines() if not line.startswith('Filesystem')]
+    rows = [r for r in rows if len(r) >= _DF_COLUMNS and r[1].isdigit() and r[2].isdigit()]
+    if len(rows) < 2:  # noqa: PLR2004 -- one block row, then one inode row
+        return None
+    (_, size, used, *_), (_, inodes, iused, *_) = rows[:2]
+    return Usage(int(used) * 1024, int(size) * 1024, int(iused), int(inodes) or None)
+
+
+def parse_usage(text: str) -> Reading:
+    """What :data:`QUOTA_SCRIPT` printed: ``mmlsquota`` (``-Y``, else human), else ``quota -w``, else ``df``.
+
+    A reader that exited non-zero or printed nothing that parses is skipped; when every one fails the reading is
+    ``unmeasured``, naming each exit -- never a zero, never over quota.
+    """
+    head, _, rest = text.partition(_LINUX)
+    linux, _, df = rest.partition(_DF)
     source = next((line.removeprefix(_SOURCE).strip() for line in head.splitlines() if line.startswith(_SOURCE)), '')
-    return _parse_y(head, source) or parse_mmlsquota(head) or parse_quota(linux)
+    readers: list[tuple[str, str, Callable[[str], Usage | None]]] = [
+        ('mmlsquota', head, lambda t: _parse_y(t, source) or parse_mmlsquota(t)),
+        ('quota -w', linux, parse_quota),
+        ('df', df, parse_df),
+    ]
+    failed = []
+    for name, part, parse in readers:
+        body, code = _status(part)
+        usage = parse(body) if code in {None, 0} else None
+        if usage is not None:
+            return Reading(usage, name)
+        if code is not None:
+            failed.append(f'{name} exit {code}' + (' (unparsed)' if code == 0 else ''))
+    return Reading(None, '', 'unmeasured: ' + (', '.join(failed) or 'no reader answered'))
 
 
 #: Each census line: ``@@@ dir <name>\t<files, capped>``.
