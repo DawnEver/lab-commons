@@ -25,6 +25,8 @@ import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from lab_commons import launch
+
 __all__ = ['FORMATS', 'Floor', 'Quota', 'QuotaUnreadable', 'Usage', 'read']
 
 _UNITS = {'K': 1024, 'M': 1024**2, 'G': 1024**3, 'T': 1024**4}
@@ -145,7 +147,7 @@ def _quota_w(text: str, quota: Quota) -> Usage:
 FORMATS: dict[str, Callable[[str, Quota], Usage]] = {'mmlsquota': _mmlsquota, 'quota-w': _quota_w}
 
 
-def read(quota: Quota, run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run) -> Usage:
+def read(quota: Quota, run: Callable[..., subprocess.CompletedProcess[str]] = launch.run) -> Usage:
     """Run *quota*'s probe and read its output by its format.
 
     Raises:
