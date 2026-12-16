@@ -54,11 +54,17 @@ _KIND_DOOR: Final = (
     'stale worktree; run output)'
 )
 
-#: The door that frees a build cache, admitted by the floor (:data:`lab_commons.box.disk.FREES`); ``{cache}``: its path.
-CLEAN_DOOR: Final = 'python -m dev_lab.dev.cargobox -- cargo clean --target-dir {cache}'
-_OWN_BUILD_DOOR: Final = 'your own worktree: `' + CLEAN_DOOR + '` (the floor admits it, the next build regenerates it)'
+#: The command that frees a build cache, admitted by the floor (:data:`lab_commons.box.disk.FREES`); ``{cache}``: its
+#: path. The refusal quotes it behind the family's boxed cargo door, as text: lab-commons never launches dev-lab.
+CLEAN_DOOR: Final = 'cargo clean --target-dir {cache}'
+_OWN_BUILD_DOOR: Final = (
+    'your own worktree: `python -m dev_lab.dev.cargobox -- ' + CLEAN_DOOR + '` (the floor admits it, the next build '
+    'regenerates it)'
+)
 _OTHER_BUILD_DOOR: Final = (
-    'another worktree: `' + CLEAN_DOOR + '` run in {owner}, only when no process of that worktree is live -- a live '
+    'another worktree: `python -m dev_lab.dev.cargobox -- '
+    + CLEAN_DOOR
+    + '` run in {owner}, only when no process of that worktree is live -- a live '
     "worktree's target is never cleaned by someone else, ask its owner; or reclaim the worktree once its branch lands "
     '(`python -m dev_lab.dev.reclaimrun --root <main checkout>`)'
 )

@@ -77,8 +77,9 @@ def test_each_build_cache_names_a_door_the_floor_admits_own_or_not_live(tmp_path
     other = by_name[f'the build cache target of worktree {main.as_posix()} (branch integrate/main)']
     for holder in (own, other):
         door = holder.door.split('`')[1]
-        assert door == reclaimable.CLEAN_DOOR.format(cache=holder.path)
-        assert disk.frees(door.split(' -- ', 1)[1].split()), door
+        command = reclaimable.CLEAN_DOOR.format(cache=holder.path)
+        assert door == f'python -m dev_lab.dev.cargobox -- {command}'
+        assert disk.frees(command.split()), door
     assert own.door.startswith('your own worktree')
     assert 'no process of that worktree is live' in other.door
     assert 'never cleaned by someone else' in other.door
