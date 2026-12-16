@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from lab_commons import hostenv
-from lab_commons.box import reclaimable
+from lab_commons.box import disk, reclaimable
 
 
 def _layout(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -62,3 +62,24 @@ def test_the_refusal_names_the_biggest_worktree_cache_with_its_owner(tmp_path: P
         f'the build cache output/cache/cargo of worktree {lane.as_posix()} (branch pr/toolchain/lane)'
     )
     assert 'cargo clean' in said
+
+
+def test_each_build_cache_names_a_door_the_floor_admits_own_or_not_live(tmp_path: Path) -> None:
+    """2026-12-16 deadlock: every build-cache door is a command :func:`disk.frees` admits under the floor.
+
+    The caller's own worktree cleans as is; another's only when none of its processes is live, and the refusal says so.
+    """
+    main, lane, _bare = _layout(tmp_path)
+    (main / 'target').mkdir()
+    (main / 'target' / 'blob').write_bytes(b'x' * 8192)
+    by_name = {one.name: one for one in reclaimable.candidates(tmp_path / 'l', lane, hostenv.Host())}
+    own = by_name[f'the build cache output/cache/cargo of worktree {lane.as_posix()} (branch pr/toolchain/lane)']
+    other = by_name[f'the build cache target of worktree {main.as_posix()} (branch integrate/main)']
+    for holder in (own, other):
+        door = holder.door.split('`')[1]
+        assert door == reclaimable.CLEAN_DOOR.format(cache=holder.path)
+        assert disk.frees(door.split(' -- ', 1)[1].split()), door
+    assert own.door.startswith('your own worktree')
+    assert 'no process of that worktree is live' in other.door
+    assert 'never cleaned by someone else' in other.door
+    assert 'live' not in own.door, 'PLANTED CONTROL: the own worktree needs no liveness caveat'

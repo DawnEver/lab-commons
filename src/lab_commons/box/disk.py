@@ -24,12 +24,17 @@ there) and answers ``(refusal, warning)``:
   100 GiB watermark warned at every admission forever) -- a warning,
   still admitted, which names the volume and the floor's declarer and measures no holder (said at every admission);
 * else nothing.
+
+A DOOR THAT ONLY FREES SPACE IS NEVER REFUSED BY THE FLOOR (:data:`FREES`, :func:`frees`; measured 2026-12-16: a
+workstation at 49 GiB of a 50 GiB floor named ``cargo clean`` as the door for a 6.2 GiB target, and the boxed
+``cargo clean`` was refused by that same floor -- the wall blocked its own exit). A command is classified by what
+it does, against the one allow-list here, never by string matching at its callers.
 """
 
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -39,12 +44,14 @@ from lab_commons.compute.floor import measure
 from lab_commons.headroom import Floor
 
 __all__ = [
+    'FREES',
     'LEDGER',
     'STATE_NEED',
     'TREE',
     'WATERMARK',
     'declarer',
     'device_of',
+    'frees',
     'total_bytes',
     'verdict',
     'volumes',
@@ -64,6 +71,15 @@ STATE_NEED: Final = 1 * _GIB
 #: The role a run's path plays, as the caller names it: the ledger's volume and the working directory's.
 LEDGER: Final = 'the box ledger'
 TREE: Final = 'the working directory'
+
+#: The commands that only FREE space, as ``(program, *leading words)``: the floor admits each (:func:`frees`).
+FREES: Final = (
+    ('cargo', 'clean'),
+    ('uv', 'cache', 'prune'),
+    ('uv', 'cache', 'clean'),
+    ('python', 'dev_lab.dev.venvprune'),
+    ('python', 'dev_lab.dev.tmpsweep'),
+)
 
 _STATE_DECLARER: Final = (
     "the state's own need, lab_commons.box.disk.STATE_NEED: a database and its journal, never the cache floor"
@@ -86,6 +102,22 @@ def volumes(paths: Mapping[str, Path], device: Callable[[Path], int | None] = de
             continue
         found.setdefault(where, (here, []))[1].append(f'{role} {path}')
     return [(here, ' and '.join(roles)) for here, roles in found.values()]
+
+
+def frees(argv: Sequence[str]) -> bool:
+    """Whether *argv* only frees space (:data:`FREES`): its program's stem and its leading non-option words.
+
+    A ``python`` program counts only through ``-m <module>``; a ``cargo +toolchain`` skips the toolchain.
+    """
+    if not argv:
+        return False
+    stem = Path(argv[0]).name.lower().removesuffix('.exe')
+    program = 'python' if stem.startswith('python') else stem
+    rest = list(argv[1:])
+    if program == 'python':
+        rest = rest[rest.index('-m') + 1 :] if '-m' in rest else []
+    words = [one for one in rest if not one.startswith(('-', '+'))]
+    return any(program == row[0] and words[: len(row) - 1] == list(row[1:]) for row in FREES)
 
 
 def watermark(floor: int, total: int) -> int:
