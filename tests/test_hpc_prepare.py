@@ -64,6 +64,7 @@ def _fakes(tmp_path: Path) -> Path:
     }
     for name, text in scripts.items():
         (bin_dir / name).write_bytes(text.encode())
+        (bin_dir / name).chmod(0o755)  # Git Bash runs any shebang file; Linux only an executable one
     return bin_dir
 
 
@@ -84,6 +85,11 @@ def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: tuple[str, 
         logs.append(done.stdout)
         return done.stdout
 
+    shadowed = run('command -v git uv', None).split()
+    assert shadowed == [f'{_msys(bin_dir)}/git', f'{_msys(bin_dir)}/uv'], (
+        f'the build must reach the planted git and uv, never this host own: {shadowed}'
+    )
+    logs.clear()
     monkeypatch.setattr(artifact_module, 'fetch', lambda *_a: None)
     builds = Builds(source_roots=('src',), install='uv sync --frozen', prepare=prepare)
     spec = RunSpec(sha=SHA, repo_url='https://example.invalid/o/x.git', builds=builds)
