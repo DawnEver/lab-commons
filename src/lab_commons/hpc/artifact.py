@@ -25,7 +25,7 @@ and retention removes it once unreferenced. An artifact that exists is reused as
 a function of the commit and its declaration.
 
 Inside the artifact: ``env/`` (the venv), ``tree/<path>`` for every source root and declared path,
-``native/`` when declared, ``PREPARE`` (the declared prepare step and its exit) when declared, and
+``native/`` when declared, ``PREPARE`` (:data:`PREPARE_RECORD`, only when ``prepare`` is declared), and
 ``activate.sh``, which exports the env relative to ``$ART`` -- the one place the artifact says how it is entered.
 A job's task unpacks it, sources that file and runs in ``$ART/tree`` (:func:`enter_lines`), so a relative
 ``cases/...`` resolves as in a checkout.
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 __all__ = [
     'FORMATS',
     'IMAGE',
+    'PREPARE_LINE',
+    'PREPARE_RECORD',
     'TARBALL',
     'ArtifactRefused',
     'artifact_path',
@@ -81,6 +83,13 @@ _SUFFIX: Final = {TARBALL: 'tar.gz'}
 
 #: Lines of the build log a refusal quotes.
 _LOG_TAIL: Final = 40
+
+#: The file at an artifact's top a declared ``prepare`` leaves: exactly one :data:`PREPARE_LINE` with code 0 and a
+#: newline. Absent means the commit declared no ``prepare``.
+PREPARE_RECORD: Final = 'PREPARE'
+#: The line naming the prepare step and its exit, in the build log, a refusal and :data:`PREPARE_RECORD`;
+#: ``argv`` is the declared argv as :func:`shlex.join` spells it, ``code`` its exit code.
+PREPARE_LINE: Final = '[prepare] {argv} -> exit {code}'
 
 
 class ArtifactRefused(ValueError):
@@ -173,8 +182,8 @@ def prepare_lines(builds: Builds) -> list[str]:
     ``python`` as ``argv[0]`` is ``$E/bin/python`` -- the interpreter packed as ``env/`` and entered by
     ``activate.sh`` -- never a ``PATH`` lookup. Each element is one quoted word, so no shell reads the argv.
 
-    The step is NAMED WITH ITS EXIT, ``[prepare] <argv> -> exit <code>``, so a later "no module named ..." is told
-    from a step that never ran: on success the line is printed to the build log and packed as ``PREPARE`` (a reused
+    The step is NAMED WITH ITS EXIT (:data:`PREPARE_LINE`), so a later "no module named ..." is told from a step that
+    never ran: on success the line is printed to the build log and packed as :data:`PREPARE_RECORD` (a reused
     artifact still carries it); a non-zero exit prints it after :data:`BUILD_FAILED` with its stderr's tail and stops
     the build before anything is packed.
     """
@@ -184,14 +193,16 @@ def prepare_lines(builds: Builds) -> list[str]:
     argv = ' '.join(['"$E/bin/python"' if head == 'python' else _argument(head), *map(_argument, rest)])
     path = _pythonpath(builds, '$S/tree', '$N')
     env = f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" PYTHONPATH="{path}${{PYTHONPATH:+:$PYTHONPATH}}"'
-    named = shlex.quote(f'[prepare] {shlex.join(builds.prepare)} -> exit')
+    declared = shlex.join(builds.prepare)
+    failed = '"$rc"'.join(map(shlex.quote, PREPARE_LINE.format(argv=declared, code='\0').split('\0')))
+    ran = shlex.quote(PREPARE_LINE.format(argv=declared, code=0))
     return [
         'rc=0',
         f'(cd "$S/tree" && {env} && exec {argv}) > "$S/prepare.log" 2> "$S/prepare.err" || rc=$?',
         'if [ "$rc" -ne 0 ]; then',
-        f'  echo "{BUILD_FAILED}" {named} "$rc; its stderr tail:"; tail -n {_LOG_TAIL} "$S/prepare.err"; exit 0',
+        f'  echo "{BUILD_FAILED}" {failed}"; its stderr tail:"; tail -n {_LOG_TAIL} "$S/prepare.err"; exit 0',
         'fi',
-        f'echo {named} "$rc" | tee "$S/pack/PREPARE"',
+        f'printf \'%s\\n\' {ran} | tee "$S/pack/{PREPARE_RECORD}"',
     ]
 
 

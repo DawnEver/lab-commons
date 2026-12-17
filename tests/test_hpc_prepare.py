@@ -19,7 +19,7 @@ from typing import Final
 import pytest
 
 from lab_commons.hpc import artifact as artifact_module
-from lab_commons.hpc.artifact import build_artifact
+from lab_commons.hpc.artifact import PREPARE_LINE, PREPARE_RECORD, build_artifact
 from lab_commons.hpc.builds import Builds, read_builds
 from lab_commons.hpc.declared import InvalidDeclaration
 from lab_commons.hpc.shell import RunSpec
@@ -119,10 +119,10 @@ def test_a_prepare_that_ran_is_named_with_its_exit_in_the_build_log_and_the_arti
     """A later "no module named ..." is told from "prepare never ran": the build and the artifact both say it ran."""
     argv = ('python', '-c', WRITE_MARKER, '{root}')
     _, root, log = _build(tmp_path, monkeypatch, argv)
-    line = f'[prepare] {shlex.join(argv)} -> exit 0'
+    line = PREPARE_LINE.format(argv=shlex.join(argv), code=0)
     assert line in log.splitlines(), 'the build log names the step and its exit'
-    record = _member(root / 'artifacts' / f'{SHA}.tar.gz', 'PREPARE').decode()
-    assert record.strip() == line, 'the artifact a reused build hands every job carries the same record'
+    record = _member(root / 'artifacts' / f'{SHA}.tar.gz', PREPARE_RECORD).decode()
+    assert record == f'{line}\n', 'exactly that one line, which a reused artifact still hands every job'
 
 
 def test_a_failing_prepare_refuses_the_artifact_by_name_and_packs_nothing(
@@ -132,7 +132,7 @@ def test_a_failing_prepare_refuses_the_artifact_by_name_and_packs_nothing(
     with pytest.raises(NotSubmitted) as refused:
         _build(tmp_path, monkeypatch, failing)
     said = str(refused.value)
-    assert f'[prepare] {shlex.join(failing)} -> exit 1' in said, 'the refusal names the argv and its exit code'
+    assert PREPARE_LINE.format(argv=shlex.join(failing), code=1) in said, 'the refusal names the argv and exit'
     assert 'schema types not generated' in said, "the refusal quotes the stderr's tail"
     assert not (tmp_path / 'root' / 'artifacts' / f'{SHA}.tar.gz').exists(), 'nothing is packed, so nothing submits'
     assert isinstance(refused.value, RuntimeError), 'a grant whose artifact fails is dropped before any sbatch'
@@ -146,7 +146,7 @@ def test_no_prepare_declared_builds_the_artifact_as_before(tmp_path: Path, monke
     assert 'tree/src/pkg/__init__.py' in members
     assert not any('gen' in m for m in members)
     assert '[prepare]' not in log, 'no step declared, none named'
-    assert 'PREPARE' not in members
+    assert PREPARE_RECORD not in members, 'no record means no prepare was declared'
 
 
 def test_prepare_is_read_as_an_argv_with_root_its_only_placeholder() -> None:
