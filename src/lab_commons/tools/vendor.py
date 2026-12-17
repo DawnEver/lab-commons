@@ -41,7 +41,7 @@ from lab_commons import config, home, launch
 from lab_commons.compute.presence import Requirement, probe
 from lab_commons.compute.toolchecks import CHECKS, Check, plain_binary
 from lab_commons.home import canonical
-from lab_commons.tools.catalogue import USER_INSTALLED, Tool
+from lab_commons.tools.catalogue import CATALOGUE, USER_INSTALLED, Tool, load
 from lab_commons.tools.install import ToolReport
 from lab_commons.tools.managed import STAGING
 
@@ -52,6 +52,7 @@ __all__ = [
     'UNFILLED',
     'Declared',
     'declared_home',
+    'tool_home',
     'record',
     'stale_render',
     'unrecorded',
@@ -103,6 +104,14 @@ def declared_home(vendor: str, *, machine: Mapping[str, Any] | None = None) -> D
     if not isinstance(home, str) or not home or home == UNFILLED:
         return Declared(None, where)
     return Declared(Path(home), where)
+
+
+def tool_home(tool: str, *, machine: Mapping[str, Any] | None = None) -> Path | None:
+    """The install home this machine declares for catalogued user-installed *tool*; ``None`` for any other tool."""
+    row = load(CATALOGUE.read_text(encoding='utf-8')).get(tool)
+    if row is None or row.mode != USER_INSTALLED:
+        return None
+    return declared_home(row.vendor, machine=machine).home
 
 
 def _wanted(tool: str, requirement: Requirement | None) -> str:
