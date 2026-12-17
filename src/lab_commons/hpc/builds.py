@@ -14,6 +14,7 @@ THE REPO DECLARES ITS INPUTS ONCE, in its pyproject (read at the commit being ju
     item_wall = { multiple = 10, floor = "5 min", unmeasured = "1 h", ceiling = "2 h" }  # per-test kill (defaults)
     priced = "tests/priced.toml"                            # measured peaks/walls, no margin (read_priced)
     prep = { mem = "16 GiB", cpus = 8, wall = "1 h" }       # the prep job's ask (defaults: :class:`PrepAsk`)
+    prepare = ["python", "-m", "pkg.generate", "{root}"]    # run in a job artifact's tree before it is packed
 
 Every duration is a quantity string (user ruling 2026-11-25, :mod:`lab_commons.quantity`); the unit-suffixed
 spellings ``timeout_s`` and ``item_wall``'s ``floor_s``/``unmeasured_s``/``ceiling_s`` are refused with their new line.
@@ -22,6 +23,15 @@ THE VENV'S BUILD COMMAND IS DERIVED, never declared: ``uv sync --frozen`` of the
 ``[tool.dev_lab.dep]`` selects for the run's NEED-SET (:func:`lab_commons.extras.sync_command`), so a part or job
 that needs nothing heavy builds an environment without it, and each need-set keys its own venv. A declared
 ``install`` is retired and refused by name.
+
+``prepare`` IS AN ARGV, NEVER A SHELL STRING: a job's artifact is a ``git archive`` of the commit, so a gitignored
+GENERATED package (a consumer's schema types) is absent unless the repo declares how to make it (WS5 forum, D656).
+It runs in the exported tree after the env is built and before the tree is packed (:mod:`lab_commons.hpc.artifact`);
+a non-zero exit refuses the artifact by name, so nothing is submitted. Each element is one argument, shell-quoted
+on the cluster; ``{root}`` (the exported tree's root) is its ONLY placeholder, and any other ``{...}`` or a string
+form is refused here, by name -- the injection guard. When ``argv[0]`` is ``python`` it is the artifact env's own
+``bin/python``, the interpreter the job runs (``activate.sh``), never a ``PATH`` lookup; the step runs with that env
+active and the source roots (and native) on ``PYTHONPATH``, as the job does.
 
 A venv lives in ``<root>/envs/<env key>`` and a native build in ``<root>/native/<native key>``; each sha is
 only a ``git worktree`` whose ``source_roots`` reach the venv through ``PYTHONPATH`` -- no per-sha
@@ -58,6 +68,7 @@ from __future__ import annotations
 import hashlib
 import math
 import posixpath
+import re
 import shutil
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -76,6 +87,7 @@ __all__ = [
     'FULL',
     'INCREMENTAL',
     'RETIRED_INSTALL',
+    'ROOT_PLACEHOLDER',
     'SCOPES',
     'Builds',
     'ItemWall',
@@ -170,6 +182,8 @@ class Builds:
     item_wall: ItemWall = field(default_factory=ItemWall)
     #: What the prep job asks (:class:`PrepAsk`).
     prep: PrepAsk = field(default_factory=PrepAsk)
+    #: The argv run in a job artifact's tree before it is packed (``prepare``); empty: none.
+    prepare: tuple[str, ...] = ()
 
 
 _TABLE: Final = '[tool.lab_commons.hpc]'
@@ -246,6 +260,32 @@ def _prep(raw: object) -> PrepAsk:
 def prep_ask(text: str) -> PrepAsk:
     """The prep job's ask pyproject *text* declares (``[tool.lab_commons.hpc] prep``); the defaults when absent."""
     return _prep(kit_tables(text).get('hpc', {}).get('prep', {}))
+
+
+#: The one placeholder a ``prepare`` element may hold; every other ``{...}`` is refused.
+ROOT_PLACEHOLDER: Final = '{root}'
+_PLACEHOLDER: Final = re.compile(r'\{[^{}]*\}')
+
+
+def _prepare(raw: object) -> tuple[str, ...]:
+    """The ``prepare`` argv; a string, an empty or non-string element, or a placeholder but ``{root}`` is refused."""
+    example = 'such as prepare = ["python", "-m", "pkg.generate", "{root}"]'
+    if isinstance(raw, str):
+        msg = (
+            f'{_TABLE} prepare = {raw!r} is a string: declare a list of strings, an argv run without a shell, {example}'
+        )
+        raise InvalidDeclaration(msg)
+    if not isinstance(raw, list) or not raw or not all(isinstance(arg, str) and arg for arg in raw):
+        msg = f'{_TABLE} prepare = {raw!r}: a non-empty list of strings, an argv run without a shell, {example}'
+        raise InvalidDeclaration(msg)
+    for arg in raw:
+        if other := [found for found in _PLACEHOLDER.findall(arg) if found != ROOT_PLACEHOLDER]:
+            msg = (
+                f'{_TABLE} prepare element {arg!r} holds {", ".join(other)}: {ROOT_PLACEHOLDER} (the exported '
+                'tree) is the only placeholder'
+            )
+            raise InvalidDeclaration(msg)
+    return tuple(raw)
 
 
 def _timeout(raw: dict[str, object]) -> dict[str, int]:
@@ -338,6 +378,7 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         item_wall=_item_wall(dict(raw.get('item_wall', {}))),
         priced=str(raw.get('priced', '')),
         prep=_prep(raw.get('prep', {})),
+        prepare=_prepare(raw['prepare']) if 'prepare' in raw else (),
     )
     if builds.dependency_inputs and not builds.source_roots:
         msg = '[tool.lab_commons.hpc] dependency_inputs needs source_roots: a shared venv holds no sha source'

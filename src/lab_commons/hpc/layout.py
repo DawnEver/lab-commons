@@ -14,7 +14,8 @@ below derives from it here, in one place::
   serving roles only (an account that ticks a forge queue):
     <root>/runs/<sha>/tree       a commit's worktree for a test run
     <root>/runs/<sha>/<part>/    a part's run state
-    <root>/leases, <root>/artifacts
+    <root>/leases
+    <root>/artifacts/<sha>.tar.gz  a job's commit artifact; its contents: lab_commons.hpc.artifact
     <root>/serve/{bin,lock,log,paused}
 
 Login-only state stays in the login's home and is not part of this layout: the machine file, git credentials, the
