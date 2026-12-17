@@ -25,9 +25,10 @@ and retention removes it once unreferenced. An artifact that exists is reused as
 a function of the commit and its declaration.
 
 Inside the artifact: ``env/`` (the venv), ``tree/<path>`` for every source root and declared path,
-``native/`` when declared, and ``activate.sh``, which exports the env relative to ``$ART`` -- the one
-place the artifact says how it is entered. A job's task unpacks it, sources that file and runs in
-``$ART/tree`` (:func:`enter_lines`), so a relative ``cases/...`` resolves as in a checkout.
+``native/`` when declared, ``PREPARE`` (the declared prepare step and its exit) when declared, and
+``activate.sh``, which exports the env relative to ``$ART`` -- the one place the artifact says how it is entered.
+A job's task unpacks it, sources that file and runs in ``$ART/tree`` (:func:`enter_lines`), so a relative
+``cases/...`` resolves as in a checkout.
 
 THE TREE IS ATTESTED. ``MANIFEST`` lists the sha256 of every file under ``tree/`` (:data:`WRITE_MANIFEST`), its own
 digest a fact of the build (``manifest=``). A task refuses an artifact whose tree does not match it, naming the
@@ -170,9 +171,12 @@ def prepare_lines(builds: Builds) -> list[str]:
     """Run the declared ``prepare`` argv (:mod:`lab_commons.hpc.builds`) in ``$S/tree``, as the job runs: env ``$E``.
 
     ``python`` as ``argv[0]`` is ``$E/bin/python`` -- the interpreter packed as ``env/`` and entered by
-    ``activate.sh`` -- never a ``PATH`` lookup. Each element is one quoted word, so no shell reads the argv. A
-    non-zero exit prints :data:`BUILD_FAILED` with the argv, its exit code and its stderr's tail, and stops the build
-    before anything is packed.
+    ``activate.sh`` -- never a ``PATH`` lookup. Each element is one quoted word, so no shell reads the argv.
+
+    The step is NAMED WITH ITS EXIT, ``[prepare] <argv> -> exit <code>``, so a later "no module named ..." is told
+    from a step that never ran: on success the line is printed to the build log and packed as ``PREPARE`` (a reused
+    artifact still carries it); a non-zero exit prints it after :data:`BUILD_FAILED` with its stderr's tail and stops
+    the build before anything is packed.
     """
     if not builds.prepare:
         return []
@@ -180,13 +184,14 @@ def prepare_lines(builds: Builds) -> list[str]:
     argv = ' '.join(['"$E/bin/python"' if head == 'python' else _argument(head), *map(_argument, rest)])
     path = _pythonpath(builds, '$S/tree', '$N')
     env = f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" PYTHONPATH="{path}${{PYTHONPATH:+:$PYTHONPATH}}"'
-    named = shlex.quote(f'{BUILD_FAILED} prepare {shlex.join(builds.prepare)} exited')
+    named = shlex.quote(f'[prepare] {shlex.join(builds.prepare)} -> exit')
     return [
         'rc=0',
         f'(cd "$S/tree" && {env} && exec {argv}) > "$S/prepare.log" 2> "$S/prepare.err" || rc=$?',
         'if [ "$rc" -ne 0 ]; then',
-        f'  echo {named} "$rc; its stderr tail:"; tail -n {_LOG_TAIL} "$S/prepare.err"; exit 0',
+        f'  echo "{BUILD_FAILED}" {named} "$rc; its stderr tail:"; tail -n {_LOG_TAIL} "$S/prepare.err"; exit 0',
         'fi',
+        f'echo {named} "$rc" | tee "$S/pack/PREPARE"',
     ]
 
 

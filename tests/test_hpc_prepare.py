@@ -8,6 +8,7 @@ execs this interpreter), so what the pack holds is read from the tarball itself.
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 import sys
@@ -66,11 +67,12 @@ def _fakes(tmp_path: Path) -> Path:
     return bin_dir
 
 
-def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: tuple[str, ...]) -> tuple[str, Path]:
-    """Build the artifact of a commit declaring *prepare* through :func:`build_artifact`; its path and the root."""
+def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: tuple[str, ...]) -> tuple[str, Path, str]:
+    """Build the artifact of a commit declaring *prepare* (:func:`build_artifact`): its path, root and build log."""
     bash, bin_dir, root = _bash(), _fakes(tmp_path), tmp_path / 'root'
     root.mkdir()
     head = f'export LAB_ROOT={_msys(root)} TMPDIR={_msys(tmp_path)} PATH="{_msys(bin_dir)}:$PATH"\n'
+    logs: list[str] = []
 
     def run(script: str, _stdin: str | None) -> str:
         path = tmp_path / 'build.sh'
@@ -79,12 +81,21 @@ def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: tuple[str, 
             [bash, _msys(path)], capture_output=True, text=True, encoding='utf-8', check=False, timeout=120
         )
         assert done.returncode == 0, done.stderr
+        logs.append(done.stdout)
         return done.stdout
 
     monkeypatch.setattr(artifact_module, 'fetch', lambda *_a: None)
     builds = Builds(source_roots=('src',), install='uv sync --frozen', prepare=prepare)
     spec = RunSpec(sha=SHA, repo_url='https://example.invalid/o/x.git', builds=builds)
-    return build_artifact(spec, run, 'grant'), root
+    built = build_artifact(spec, run, 'grant')
+    return built, root, ''.join(logs)
+
+
+def _member(target: Path, name: str) -> bytes:
+    with tarfile.open(target) as tar:
+        member = tar.extractfile(f'./{name}')
+        assert member is not None
+        return member.read()
 
 
 def _members(target: Path) -> set[str]:
@@ -93,17 +104,25 @@ def _members(target: Path) -> set[str]:
 
 
 def test_prepare_writes_into_the_artifact_before_it_is_packed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    built, root = _build(tmp_path, monkeypatch, ('python', '-c', WRITE_MARKER, '{root}'))
+    built, root, _ = _build(tmp_path, monkeypatch, ('python', '-c', WRITE_MARKER, '{root}'))
     target = root / 'artifacts' / f'{SHA}.tar.gz'
     assert built.endswith(f'artifacts/{SHA}.tar.gz')
     assert 'tree/src/gen/marker.py' in _members(target), 'the generated package is packed with the source roots'
-    with tarfile.open(target) as tar:
-        marker = tar.extractfile('./tree/src/gen/marker.py')
-        assert marker is not None
-        assert marker.read() == b"ENV = '1'", 'argv[0] "python" is the env python the job runs, not a PATH lookup'
-        manifest = tar.extractfile('./MANIFEST')
-        assert manifest is not None
-        assert b'./src/gen/marker.py' in manifest.read(), 'the generated file is attested like the committed ones'
+    marker = _member(target, 'tree/src/gen/marker.py')
+    assert marker == b"ENV = '1'", 'argv[0] "python" is the env python the job runs, not a PATH lookup'
+    assert b'./src/gen/marker.py' in _member(target, 'MANIFEST'), 'the generated file is attested like the others'
+
+
+def test_a_prepare_that_ran_is_named_with_its_exit_in_the_build_log_and_the_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later "no module named ..." is told from "prepare never ran": the build and the artifact both say it ran."""
+    argv = ('python', '-c', WRITE_MARKER, '{root}')
+    _, root, log = _build(tmp_path, monkeypatch, argv)
+    line = f'[prepare] {shlex.join(argv)} -> exit 0'
+    assert line in log.splitlines(), 'the build log names the step and its exit'
+    record = _member(root / 'artifacts' / f'{SHA}.tar.gz', 'PREPARE').decode()
+    assert record.strip() == line, 'the artifact a reused build hands every job carries the same record'
 
 
 def test_a_failing_prepare_refuses_the_artifact_by_name_and_packs_nothing(
@@ -113,9 +132,7 @@ def test_a_failing_prepare_refuses_the_artifact_by_name_and_packs_nothing(
     with pytest.raises(NotSubmitted) as refused:
         _build(tmp_path, monkeypatch, failing)
     said = str(refused.value)
-    assert 'prepare' in said
-    assert 'sys.exit(1)' in said, 'the refusal names the argv'
-    assert 'exited 1' in said, 'the refusal names the exit code'
+    assert f'[prepare] {shlex.join(failing)} -> exit 1' in said, 'the refusal names the argv and its exit code'
     assert 'schema types not generated' in said, "the refusal quotes the stderr's tail"
     assert not (tmp_path / 'root' / 'artifacts' / f'{SHA}.tar.gz').exists(), 'nothing is packed, so nothing submits'
     assert isinstance(refused.value, RuntimeError), 'a grant whose artifact fails is dropped before any sbatch'
@@ -124,10 +141,12 @@ def test_a_failing_prepare_refuses_the_artifact_by_name_and_packs_nothing(
 def test_no_prepare_declared_builds_the_artifact_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """PLANTED CONTROL: undeclared, the artifact is the committed source roots only."""
     assert read_builds(TABLE).prepare == ()
-    _, root = _build(tmp_path, monkeypatch, ())
+    _, root, log = _build(tmp_path, monkeypatch, ())
     members = _members(root / 'artifacts' / f'{SHA}.tar.gz')
     assert 'tree/src/pkg/__init__.py' in members
     assert not any('gen' in m for m in members)
+    assert '[prepare]' not in log, 'no step declared, none named'
+    assert 'PREPARE' not in members
 
 
 def test_prepare_is_read_as_an_argv_with_root_its_only_placeholder() -> None:
