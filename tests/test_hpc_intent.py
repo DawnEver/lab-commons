@@ -107,6 +107,45 @@ def test_an_intent_nothing_in_slurm_knows_is_dropped_and_the_submit_starts_fresh
     assert len(json.loads(job.with_suffix('.submission.json').read_text(encoding='utf-8'))['placements']) == 1
 
 
+def _plant_intent(job: Path, key: dict[str, object], placements: list[dict[str, object]]) -> Path:
+    path = job.with_suffix('.intent.json')
+    record = {'stamp': '20261216-223538', 'sha': key['sha'], 'selected': None, 'placements': placements, 'moved': []}
+    path.write_text(json.dumps({'key': key, 'token': 'a5e1680d', 'record': record}), encoding='utf-8')
+    return path
+
+
+def test_an_intent_with_no_placement_never_blocks_a_submit_of_another_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PLANTED: a submit died before its first placement (its artifact failed to build) under another sha.
+
+    2026-12-16 (a downstream repo, commit efb56f226): the build failed, the intent held no placement, and every later
+    submit of the fixed sha was refused with "submit that again to settle it first" -- which rebuilt
+    the broken sha and failed again. Nothing was placed, so nothing can be adopted: it is dropped.
+    """
+    login = _Login()
+    job = _job(tmp_path, monkeypatch, login)
+    intent = _plant_intent(job, {'sha': 'efb56f226', 'selected': None, 'items': 5}, [])
+    assert cli.main(['submit', '-c', str(job)]) == 0
+    assert login.sbatches == 1, 'one fresh submit'
+    assert not intent.exists()
+
+
+def test_an_intent_with_a_placement_still_refuses_a_submit_of_another_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The control: a placed submit may have live jobs, so a different submit must settle it first."""
+    login = _Login()
+    job = _job(tmp_path, monkeypatch, login)
+    placement = {'grant': NEAR.name, 'items': [0, 5], 'job_ids': ['4001'], 'name': 'sweep-x'}
+    intent = _plant_intent(job, {'sha': 'efb56f226', 'selected': None, 'items': 5}, [placement])
+    assert cli.main(['submit', '-c', str(job)]) != 0
+    assert login.sbatches == 0
+    assert intent.exists()
+    said = capsys.readouterr()
+    assert 'submit that again to settle it first' in said.err + said.out
+
+
 def test_two_racing_submits_give_exactly_one_sbatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
