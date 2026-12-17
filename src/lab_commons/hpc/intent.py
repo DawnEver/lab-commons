@@ -127,10 +127,16 @@ def settle(
     if not path.exists():
         return None
     intent = json.loads(path.read_text(encoding='utf-8'))
+    record = intent['record']
+    if not record['placements']:
+        # Nothing was placed, so no job of it can exist, whatever key it was made for: a submit that
+        # died before its first placement (e.g. the artifact failed to build) never blocks the next.
+        # Its own door ("submit that again") could not settle it once the failure was the sha itself.
+        path.unlink()
+        return None
     if key is not None and intent['key'] != key:
         msg = f'{path} holds an unfinished submit of {intent["key"]}, not {key}: submit that again to settle it first'
         raise IntentUnsettled(msg)
-    record = intent['record']
     found = _adopted(record['placements'], machine, reach)
     if not found:
         path.unlink()
