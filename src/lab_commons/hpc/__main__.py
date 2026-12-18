@@ -67,7 +67,7 @@ from lab_commons.compute.durable import durable_text
 from lab_commons.hpc import affinity, allocation, cancel, clean, fetch, homedoor, intent, logread
 from lab_commons.hpc.artifact import FORMATS, TARBALL, ArtifactRefused, build_artifact
 from lab_commons.hpc.builds import builds_at
-from lab_commons.hpc.cluster import BUILD_TIMEOUT, NotOnCluster, QuotaExceeded, Unreachable, runner_for, submitter
+from lab_commons.hpc.cluster import NotOnCluster, QuotaExceeded, Unreachable, runner_for, submitter
 from lab_commons.hpc.config import Config, load_config
 from lab_commons.hpc.grants import Grant, Machine, load_grants
 from lab_commons.hpc.jobs import (
@@ -75,6 +75,7 @@ from lab_commons.hpc.jobs import (
     Reach,
     built_config,
     cancel_job,
+    ensure_artifact,
     gather_job,
     plan_job,
     retry_job,
@@ -144,16 +145,13 @@ def _save_record(config: Config, record: dict[str, Any]) -> None:
 
 
 def _ensure(config: Config, repo: Path) -> Ensure | None:
-    """``[job] sha``: each chosen grant gets the commit's one artifact file, as ``run build`` makes it."""
+    """``[job] sha``: each chosen grant gets the commit's one artifact file (:func:`ensure_artifact`)."""
     job = config.job
     if not job.sha:
         return None
-    spec = RunSpec(
-        sha=job.sha, repo_url=job.repo_url, pack_from=repo, builds=builds_at(repo, job.sha, python='', needs=job.needs)
-    )
 
     def ensure(grant: Grant) -> None:
-        build_artifact(spec, runner_for(grant, BUILD_TIMEOUT), grant.name, job.artifact)
+        ensure_artifact(job, repo, grant)
 
     return ensure
 
