@@ -34,12 +34,14 @@ import re
 import shlex
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lab_commons.hpc.affinity import place
-from lab_commons.hpc.artifact import enter_lines, require
+from lab_commons.hpc.artifact import build_artifact, enter_lines, require
 from lab_commons.hpc.budget import ask_of, charge
+from lab_commons.hpc.builds import builds_at
 from lab_commons.hpc.cluster import (
+    BUILD_TIMEOUT,
     Runner,
     Unreachable,
     failed_tail_name,
@@ -47,19 +49,24 @@ from lab_commons.hpc.cluster import (
     gather,
     probe,
     run_home,
+    runner_for,
     slurm_log_name,
     submit,
 )
-from lab_commons.hpc.config import Config, Cost
+from lab_commons.hpc.config import Config, Cost, JobSpec
 from lab_commons.hpc.grants import Grant, Machine
 from lab_commons.hpc.layout import expanded
 from lab_commons.hpc.plan import Plan, Unplaceable, plan_on
 from lab_commons.hpc.run import ACTIVE
 from lab_commons.hpc.sacct import job_states, shard_states, states_with
+from lab_commons.hpc.shell import RunSpec
 from lab_commons.hpc.slurm import Snapshot
 from lab_commons.hpc.span import Placement, span
 from lab_commons.hpc.topology import Lane, architecture
 from lab_commons.hpc.waiting import parse_waiting, pending_reasons, waiting_command, waiting_lines
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 __all__ = [
     'Ensure',
@@ -69,6 +76,7 @@ __all__ = [
     'StatusView',
     'built_config',
     'cancel_job',
+    'ensure_artifact',
     'gather_job',
     'grant_of',
     'intent_name',
@@ -112,7 +120,36 @@ def built_config(config: Config) -> Config:
     if job.workdir != '~':
         msg = f'[job] sha runs the job in its artifact; drop [job] workdir = {job.workdir!r}'
         raise ValueError(msg)
-    return replace(config, job=replace(job, setup=(*enter_lines(job.sha, job.artifact, job.python), *job.setup)))
+    entered = enter_lines(job.sha, job.artifact, job.python, native=job.native)
+    return replace(config, job=replace(job, setup=(*entered, *job.setup)))
+
+
+def ensure_artifact(job: JobSpec, repo: Path, grant: Grant, *, run: Runner | None = None) -> str:
+    """Make ``[job] sha``'s artifact exist on *grant*'s home, its declared native included; the path of its one file.
+
+    The one door a driver calls (``submit -c`` ensures each chosen grant through it): *job*'s ``sha``, ``repo_url``,
+    ``needs``, ``artifact`` and ``native`` select the build, read at that commit from *repo*, a local clone holding
+    it. ``native = "trained"`` builds the commit's declared trained (e.g. profile-guided) native in one Slurm job
+    of *grant* (:mod:`lab_commons.hpc.artifact`). An artifact that exists is reused. *run* reaches the grant's login
+    node; absent, :func:`lab_commons.hpc.cluster.runner_for` it with the build's timeout.
+
+    Raises:
+        ValueError: *job* names no ``sha`` -- there is no commit to build; or the commit's declaration is invalid
+            (:class:`lab_commons.hpc.declared.InvalidDeclaration`).
+        lab_commons.hpc.tree.NotSubmitted: a missing need, an unfetchable commit, or a failed build.
+
+    """
+    if not job.sha:
+        msg = f'[job] {job.name!r} names no sha: an artifact is of one commit; set [job] sha and repo_url'
+        raise ValueError(msg)
+    spec = RunSpec(
+        sha=job.sha,
+        repo_url=job.repo_url,
+        pack_from=repo,
+        builds=builds_at(repo, job.sha, python='', needs=job.needs, native=job.native),
+    )
+    reach = run if run is not None else runner_for(grant, BUILD_TIMEOUT)
+    return build_artifact(spec, reach, grant.name, job.artifact, grant=grant)
 
 
 def _answering(grants: tuple[Grant, ...], reach: Reach) -> list[tuple[Grant, Any]]:

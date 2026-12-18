@@ -56,6 +56,9 @@ __all__ = [
     'fetch_script',
     'group_items',
     'keyed_build',
+    'native_build',
+    'native_check_lines',
+    'native_env',
     'native_lines',
     'needs_script',
     'nothing_collected',
@@ -337,6 +340,43 @@ def keyed_build(directory: str, log: str, build: str) -> list[str]:
 _ACTIVATE: Final = 'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" UV_PROJECT_ENVIRONMENT="$E"'
 
 
+def native_env(command: str) -> str:
+    """*command* as a native step's ``bash -c`` body: the env ``$E`` active and ``$LAB_CI_NATIVE`` naming ``$N``."""
+    return f'{_ACTIVATE}\nexport LAB_CI_NATIVE="$N"\n{command}'
+
+
+def native_build(builds: Builds, build: str) -> str:
+    """The keyed build body of the native at ``$N``: its own cargo target dir, locked, then *build* and the stamp.
+
+    *build* is the declared plain ``native.build``, or a trained build (:class:`lab_commons.hpc.builds.Trained`):
+    either is stamped by the consumer's declared ``stamp`` (:mod:`lab_commons.hpc.builds`).
+    """
+    cargo = f'export CARGO_TARGET_DIR={ROOT}/{cargo_target(builds.native_key)}\nmkdir -p "$CARGO_TARGET_DIR"'
+    cargo += '\nexec 8> "$CARGO_TARGET_DIR.lock"; flock 8'
+    return native_env('\n'.join(filter(None, [cargo, build, builds.native_stamp])))
+
+
+def native_check_lines(builds: Builds, check_log: str) -> list[str]:
+    """Run the declared ``check`` on the native at ``$N`` in this tree, output at *check_log*; none when undeclared.
+
+    A native missing its stamp or stamped for other inputs prints :data:`BUILD_FAILED` with the cause and the door.
+    """
+    if not builds.native_check:
+        return []
+    check = shlex.quote(native_env(builds.native_check))
+    cause = (
+        f'is unstamped or stamped for other inputs than this tree (declared check: {builds.native_check}; output '
+        f'{check_log}). Door: fix the declared [tool.lab_commons.hpc] native stamp, or remove the native directory '
+        'so its key is rebuilt and stamped'
+    )
+    return [
+        f'mkdir -p "$(dirname {check_log})"',
+        f'if ! bash -eo pipefail -c {check} > {check_log} 2>&1; then',
+        f'  echo "{BUILD_FAILED} native $N "{shlex.quote(cause)}; tail -n {_LOG_TAIL} {check_log}; exit 0',
+        'fi',
+    ]
+
+
 def native_lines(builds: Builds, check_log: str) -> list[str]:
     """Shell lines building (or REUSING) the native at ``$N`` for the tree in the cwd, then GATING it on its stamp.
 
@@ -346,26 +386,11 @@ def native_lines(builds: Builds, check_log: str) -> list[str]:
     so no part runs on it (user ruling D196 A, :mod:`lab_commons.hpc.builds`).
     """
     native = f'{NATIVE}/{builds.native_key}'
-    cargo = f'export CARGO_TARGET_DIR={ROOT}/{cargo_target(builds.native_key)}\nmkdir -p "$CARGO_TARGET_DIR"'
-    cargo += '\nexec 8> "$CARGO_TARGET_DIR.lock"; flock 8'
-    build = '\n'.join(
-        filter(None, [_ACTIVATE, 'export LAB_CI_NATIVE="$N"', cargo, builds.native_build, builds.native_stamp])
-    )
-    lines = [f'export N={native}', *keyed_build('"$N"', f'{native}.log', build)]
-    if builds.native_check:
-        check = shlex.quote(f'{_ACTIVATE}\nexport LAB_CI_NATIVE="$N"\n{builds.native_check}')
-        cause = (
-            f'is unstamped or stamped for other inputs than this tree (declared check: {builds.native_check}; output '
-            f'{check_log}). Door: fix the declared [tool.lab_commons.hpc] native stamp, or remove the native directory '
-            'so its key is rebuilt and stamped'
-        )
-        lines += [
-            f'mkdir -p "$(dirname {check_log})"',
-            f'if ! bash -eo pipefail -c {check} > {check_log} 2>&1; then',
-            f'  echo "{BUILD_FAILED} native $N "{shlex.quote(cause)}; tail -n {_LOG_TAIL} {check_log}; exit 0',
-            'fi',
-        ]
-    return lines
+    return [
+        f'export N={native}',
+        *keyed_build('"$N"', f'{native}.log', native_build(builds, builds.native_build)),
+        *native_check_lines(builds, check_log),
+    ]
 
 
 def _timed(step: str, lines: list[str]) -> list[str]:
