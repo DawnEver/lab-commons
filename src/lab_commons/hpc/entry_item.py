@@ -7,7 +7,8 @@ COLLECTION (in the prep job, cwd the tree): ``python lab_ci_entry_item.py <modul
 ``@@@ item <json>`` line per item ``items(tree, sha)`` returns; each item names its ``node``.
 
 A RUN (:func:`run`, the array's entry): each node's payload goes to the declared entry, which returns
-``{'exit': code, ...}``. Exit 0 is ``ok``, any other ``rejected`` naming the code; an entry that RAISED could
+``{'exit': code, ...}``. Exit 0 is ``ok``, any other ``rejected`` with the ``reason`` it returned, else naming
+the code; an entry that RAISED could
 not run the item at all -- ``error`` of kind ``environment``, its reason the exception.
 """
 
@@ -29,9 +30,17 @@ ITEM_LINE: Final = '@@@ item '
 
 
 def _cell(node: str, said: object) -> dict[str, Any]:
+    """*said*'s cell: exit 0 ``ok``; else ``rejected`` with the reason the entry returned, or one naming the code.
+
+    A red must be RETURNED to be decided: anything raised is an ``error``, which answers nothing (measured 2026-12-19,
+    every red cargo item raised and its part was refused as INCONCLUSIVE, never posted).
+    """
     code = said.get('exit') if isinstance(said, dict) else None
     if code == 0:
         return {'status': 'ok'}
+    given = said.get('reason') if isinstance(said, dict) else None
+    if isinstance(given, dict) and isinstance(given.get('text'), str) and given['text']:
+        return {'status': 'rejected', 'reason': {'kind': str(given.get('kind') or 'exit'), 'text': given['text']}}
     return {'status': 'rejected', 'reason': {'kind': 'exit', 'text': f'{node}: exit {code}'}}
 
 
