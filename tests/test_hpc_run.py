@@ -1336,9 +1336,14 @@ def test_an_empty_collection_refuses_carrying_the_collectors_own_error() -> None
 def test_a_venv_that_cannot_name_its_env_refuses_the_run() -> None:
     """A run without its env hash cannot be carried as a base (P2); it is refused before any job."""
     fake = FakeRunCluster(env='')
-    with pytest.raises(RuntimeError, match='env hash'):
+    with pytest.raises(RuntimeError, match='env hash') as refused:
         _submit(fake)
     assert not fake.manifests
+    # Measured 2026-12-19: a forge status cut at ~139 characters kept 'the venv built for <sha> on <where>' and lost
+    # the cause; the cause and its door lead, the sha and host follow.
+    said = str(refused.value)
+    assert said.startswith('no env hash: lab_commons.envkey is not importable in the venv'), said
+    assert said.index('relock') < said.index(' built for '), 'the door precedes the where'
 
 
 def test_the_record_is_named_for_its_sha_part_and_request_and_round_trips_gzipped(tmp_path: Path) -> None:
