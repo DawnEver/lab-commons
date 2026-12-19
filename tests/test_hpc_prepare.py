@@ -19,10 +19,10 @@ from typing import Final
 import pytest
 
 from lab_commons.hpc import artifact as artifact_module
-from lab_commons.hpc.artifact import PREPARE_LINE, PREPARE_RECORD, build_artifact
+from lab_commons.hpc.artifact import PREPARE_RECORD, build_artifact
 from lab_commons.hpc.builds import Builds, read_builds
 from lab_commons.hpc.declared import InvalidDeclaration
-from lab_commons.hpc.shell import RunSpec
+from lab_commons.hpc.shell import PREPARE_LINE, RunSpec
 from lab_commons.hpc.tree import NotSubmitted
 
 SHA: Final = 'a' * 40
