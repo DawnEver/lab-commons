@@ -1230,6 +1230,25 @@ def test_a_uv_cache_prune_never_fails_or_races_an_env_build() -> None:
     assert "} || true'" in prune, 'a prune is housekeeping: its failure never fails an installed env'
 
 
+def test_a_native_build_holds_the_uv_cache_like_an_env_build() -> None:
+    """The native build's PEP 517 metadata lives in the uv cache for minutes; no prune may run under it.
+
+    Measured 2026-12-19 on ezxmw9 (``native/2097b0cad4772571215f378c.log``, four commits): cargo finished in 5m 57s,
+    then ``maturin failed -- MATURIN_PEP517_METADATA_DIR is set to .../cache/uv/builds-v0/.tmp.../metadata_directory/
+    ... but no .dist-info directory was found``: another sha's env build pruned the cache between uv's metadata step and
+    its build-wheel step, since the native build took no cache lock.
+
+    PLANTED CONTROL: the env build's own shared lock (test above) stays; this pins the native one beside it.
+    """
+    builds = Builds(install='uv sync', env_key='k1', native_key='n1', native_build='uv pip install ./rust')
+    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=builds))
+    native = script[script.index('export N=') :]
+    build = native[native.index('bash -eo pipefail -c') :]
+    held = f'flock -s {UV_CACHE_LOCK_FD}'
+    assert held in build, 'the native build holds the uv cache SHARED: no prune removes its build temp dirs'
+    assert build.index(held) < build.index('uv pip install ./rust')
+
+
 def test_every_round_runs_as_the_user_whose_home_holds_the_built_tree() -> None:
     """Measured 2026-10-09: built as one user, submitted as another on the same cluster -- no venv there."""
     other = Grant(user='you', hosts=GRANT.hosts, slurm_account='acct-free', partitions=GRANT.partitions)

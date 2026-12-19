@@ -348,8 +348,11 @@ def native_lines(builds: Builds, check_log: str) -> list[str]:
     native = f'{NATIVE}/{builds.native_key}'
     cargo = f'export CARGO_TARGET_DIR={ROOT}/{cargo_target(builds.native_key)}\nmkdir -p "$CARGO_TARGET_DIR"'
     cargo += '\nexec 8> "$CARGO_TARGET_DIR.lock"; flock 8'
+    # the uv cache held SHARED, as the env build holds it: the native build's PEP 517 temp dirs live in that cache for
+    # its whole cargo build, and a prune (exclusive, non-blocking) must not run under them (measured 2026-12-19)
+    cache = f'exec {UV_CACHE_LOCK_FD}> "$UV_CACHE_DIR.lock"; flock -s {UV_CACHE_LOCK_FD}'
     build = '\n'.join(
-        filter(None, [_ACTIVATE, 'export LAB_CI_NATIVE="$N"', cargo, builds.native_build, builds.native_stamp])
+        filter(None, [_ACTIVATE, 'export LAB_CI_NATIVE="$N"', cache, cargo, builds.native_build, builds.native_stamp])
     )
     lines = [f'export N={native}', *keyed_build('"$N"', f'{native}.log', build)]
     if builds.native_check:
