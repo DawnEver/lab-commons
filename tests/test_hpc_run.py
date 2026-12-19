@@ -61,6 +61,7 @@ from lab_commons.hpc.records import (
 from lab_commons.hpc.run import OOM_ROUNDS, RETRIES, NoRoom, load_state, submit_run
 from lab_commons.hpc.shards import balance
 from lab_commons.hpc.shell import (
+    BUILD_FAILED,
     FULL,
     INCREMENTAL,
     PREP_LOG,
@@ -1247,6 +1248,25 @@ def test_a_native_build_holds_the_uv_cache_like_an_env_build() -> None:
     held = f'flock -s {UV_CACHE_LOCK_FD}'
     assert held in build, 'the native build holds the uv cache SHARED: no prune removes its build temp dirs'
     assert build.index(held) < build.index('uv pip install ./rust')
+
+
+def test_a_run_tree_runs_the_declared_prepare_so_its_generated_package_exists() -> None:
+    """A gitignored GENERATED package is absent from a run's ``git worktree`` unless the declared ``prepare`` runs.
+
+    Measured 2026-12-19 on both cluster accounts: every consumer ``tests/base`` collected nothing -- ``pytest exit 4:
+    ModuleNotFoundError: No module named motronics.contracts.generated`` -- with the native built and no maturin
+    failure: the package is gitignored and only a job artifact ran ``prepare``.
+    PLANTED CONTROL: none declared, none run.
+    """
+    declared = Builds(install='uv sync', env_key='k1', prepare=('python', '-m', 'pkg.generate', '--root', '{root}'))
+    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=declared))
+    run = '"$E/bin/python" -m pkg.generate --root "$PWD"'
+    assert run in script, 'the env interpreter, never a PATH lookup, with {root} the run tree'
+    assert script.index('bash -eo pipefail -c') < script.index(run) < script.index('@@@ facts')
+    after = script[script.index(run) :]
+    assert BUILD_FAILED in after[: after.index('@@@ facts')], 'a failed prepare is named, and no part runs'
+    plain = Builds(install='uv sync', env_key='k1')
+    assert '-m pkg.generate' not in build_script(RunSpec(sha=SHA, repo_url='u', builds=plain))
 
 
 def test_every_round_runs_as_the_user_whose_home_holds_the_built_tree() -> None:

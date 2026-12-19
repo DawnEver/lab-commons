@@ -65,6 +65,7 @@ __all__ = [
     'parse_ids',
     'parse_times',
     'submodules_script',
+    'tree_prepare_lines',
 ]
 
 #: The item runner's name on the cluster -- unique, so it can shadow nothing in the tested project.
@@ -450,6 +451,7 @@ def build_script(spec: RunSpec) -> str:
         lines += _timed('native', native_lines(builds, '.lab-ci/native-check.log'))
         path.append(f'{NATIVE}/{builds.native_key}')
     pythonpath = ':'.join([*path, BIN]).replace(ROOT, ROOT.replace('"', ''))
+    lines += _timed('prepare', tree_prepare_lines(builds, pythonpath)) if builds.prepare else []
     lines += [
         'printf \'export VIRTUAL_ENV="%s" PATH="%s/bin:$PATH"\\n\' "$E" "$E" > .lab-ci/env.sh',
         f'echo "export PYTHONPATH=\\"{pythonpath}\\${{PYTHONPATH:+:\\$PYTHONPATH}}\\"" >> .lab-ci/env.sh',
@@ -459,6 +461,28 @@ def build_script(spec: RunSpec) -> str:
         f'echo "env=$({ENV} && python -c "{_ENV_FACTS}" 2>/dev/null)"',
     ]
     return '\n'.join(lines)
+
+
+def tree_prepare_lines(builds: Builds, pythonpath: str) -> list[str]:
+    """Run the declared ``prepare`` argv in the run tree (the cwd), as its parts will run: env ``$E``, *pythonpath*.
+
+    A run tree is a ``git worktree`` of the sha, so a gitignored GENERATED package (a consumer's schema types) is
+    absent unless this runs (measured 2026-12-19: every consumer ``tests/base`` on both cluster accounts collected
+    nothing, ``No module named motronics.contracts.generated``). ``python`` as ``argv[0]`` is ``$E/bin/python``,
+    never a ``PATH`` lookup; ``{root}`` is the tree; each element one quoted word. A non-zero exit is
+    :data:`BUILD_FAILED` with its stderr tail, so no part runs on a tree missing what it imports.
+    """
+    head, *rest = builds.prepare
+    words = ['"$E/bin/python"' if head == 'python' else shlex.quote(head)]
+    words += ['"$PWD"'.join(shlex.quote(piece) if piece else '' for piece in arg.split('{root}')) for arg in rest]
+    env = f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" PYTHONPATH="{pythonpath}"'
+    declared = shlex.quote(shlex.join(builds.prepare))
+    return [
+        f'if ! ({env} && {" ".join(words)}) > .lab-ci/prepare.log 2>&1; then',
+        f'  echo "{BUILD_FAILED} prepare "{declared}" failed in the run tree"; tail -n {_LOG_TAIL} .lab-ci/prepare.log',
+        '  exit 0',
+        'fi',
+    ]
 
 
 def collect_command(spec: RunSpec, *, also: str = '') -> str:
