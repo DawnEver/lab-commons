@@ -192,3 +192,14 @@ def test_an_incremental_only_never_narrows_an_entry_parts_items(tmp_path: Path) 
     submit_run(replace(_spec(), only=frozenset({'tests/a.py'})), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     gather_run(SHA, PART, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
     assert sorted(n for item in fake.manifests[0]['items'] for n in item['ids']) == sorted(_OUTCOME)
+
+
+def test_the_reason_an_entry_returns_rides_on_its_rejected_cell() -> None:
+    """Measured 2026-12-19: a red cargo item that RAISED was an ``error`` -- unanswered, so its part never posted.
+
+    Returned, the red is decided (``rejected``) and keeps the reason the entry gave; with none, the code is named.
+    """
+    given = {'kind': 'compile', 'text': 'cargo doc exited 101: error[E0599]'}
+    assert entry_item._cell('n', {'exit': 101, 'reason': given}) == {'status': 'rejected', 'reason': given}
+    assert entry_item._cell('n', {'exit': 101})['reason'] == {'kind': 'exit', 'text': 'n: exit 101'}
+    assert entry_item._cell('n', {'exit': 101, 'reason': {'text': ''}})['reason']['kind'] == 'exit'
