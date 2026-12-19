@@ -1265,6 +1265,7 @@ def test_a_run_tree_runs_the_declared_prepare_so_its_generated_package_exists() 
     assert script.index('bash -eo pipefail -c') < script.index(run) < script.index('@@@ facts')
     after = script[script.index(run) :]
     assert BUILD_FAILED in after[: after.index('@@@ facts')], 'a failed prepare is named, and no part runs'
+    assert '[prepare] python -m pkg.generate --root' in after, 'named with its exit, as an artifact names it'
     plain = Builds(install='uv sync', env_key='k1')
     assert '-m pkg.generate' not in build_script(RunSpec(sha=SHA, repo_url='u', builds=plain))
 

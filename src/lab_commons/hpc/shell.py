@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import lab_commons.launch as _door
-from lab_commons.hpc.builds import FULL, INCREMENTAL, Builds, cargo_target
+from lab_commons.hpc.builds import FULL, INCREMENTAL, ROOT_PLACEHOLDER, Builds, cargo_target
 from lab_commons.hpc.layout import (
     BIN,
     CACHES,
@@ -43,6 +43,7 @@ __all__ = [
     'INCREMENTAL',
     'ITEM_MODULE',
     'NEEDS',
+    'PREPARE_LINE',
     'PREP_LOG',
     'TIME',
     'UV_CACHE_LOCK_FD',
@@ -64,8 +65,8 @@ __all__ = [
     'parse_entry_items',
     'parse_ids',
     'parse_times',
+    'prepare_step',
     'submodules_script',
-    'tree_prepare_lines',
 ]
 
 #: The item runner's name on the cluster -- unique, so it can shadow nothing in the tested project.
@@ -90,6 +91,9 @@ def cache_dir(repo_url: str) -> str:
 
 #: The line :func:`build_script` prints instead of the facts when the build failed.
 BUILD_FAILED: Final = '@@@ build-failed'
+#: The line naming the prepare step and its exit, in the build log, a refusal and an artifact's ``PREPARE`` record;
+#: ``argv`` is the declared argv as :func:`shlex.join` spells it, ``code`` its exit code.
+PREPARE_LINE: Final = '[prepare] {argv} -> exit {code}'
 
 #: Where each preparation step's wall time is appended, relative to the tree (one line per step and run).
 PREP_LOG: Final = '.lab-ci/prep.log'
@@ -451,7 +455,8 @@ def build_script(spec: RunSpec) -> str:
         lines += _timed('native', native_lines(builds, '.lab-ci/native-check.log'))
         path.append(f'{NATIVE}/{builds.native_key}')
     pythonpath = ':'.join([*path, BIN]).replace(ROOT, ROOT.replace('"', ''))
-    lines += _timed('prepare', tree_prepare_lines(builds, pythonpath)) if builds.prepare else []
+    prepare = prepare_step(builds, tree='"$PWD"', pythonpath=pythonpath, log='.lab-ci/prepare', record=None)
+    lines += _timed('prepare', prepare) if prepare else []
     lines += [
         'printf \'export VIRTUAL_ENV="%s" PATH="%s/bin:$PATH"\\n\' "$E" "$E" > .lab-ci/env.sh',
         f'echo "export PYTHONPATH=\\"{pythonpath}\\${{PYTHONPATH:+:\\$PYTHONPATH}}\\"" >> .lab-ci/env.sh',
@@ -463,26 +468,41 @@ def build_script(spec: RunSpec) -> str:
     return '\n'.join(lines)
 
 
-def tree_prepare_lines(builds: Builds, pythonpath: str) -> list[str]:
-    """Run the declared ``prepare`` argv in the run tree (the cwd), as its parts will run: env ``$E``, *pythonpath*.
+def prepare_step(builds: Builds, *, tree: str, pythonpath: str, log: str, record: str | None) -> list[str]:
+    """Run the declared ``prepare`` argv (:mod:`lab_commons.hpc.builds`) in *tree*, as its parts or job will run.
 
-    A run tree is a ``git worktree`` of the sha, so a gitignored GENERATED package (a consumer's schema types) is
-    absent unless this runs (measured 2026-12-19: every consumer ``tests/base`` on both cluster accounts collected
-    nothing, ``No module named motronics.contracts.generated``). ``python`` as ``argv[0]`` is ``$E/bin/python``,
-    never a ``PATH`` lookup; ``{root}`` is the tree; each element one quoted word. A non-zero exit is
-    :data:`BUILD_FAILED` with its stderr tail, so no part runs on a tree missing what it imports.
+    The ONE renderer of ``prepare``, for a job artifact's tree and a forge run's tree alike: ``python`` as ``argv[0]``
+    is ``$E/bin/python``, never a ``PATH`` lookup; ``{root}`` is *tree*; each element one quoted word, so no shell
+    reads the argv; *pythonpath* heads ``PYTHONPATH``. The step is NAMED WITH ITS EXIT (:data:`PREPARE_LINE`), so a
+    later "no module named ..." is told from a step that never ran: on success the line is printed (and written to
+    *record* when given); a non-zero exit prints it after :data:`BUILD_FAILED` with its stderr tail (``<log>.err``)
+    and stops the build. Measured 2026-12-19: a forge run tree never ran it, so a gitignored generated package was
+    absent from every consumer ``tests/base`` (``No module named <consumer>.contracts.generated``).
     """
+    if not builds.prepare:
+        return []
     head, *rest = builds.prepare
-    words = ['"$E/bin/python"' if head == 'python' else shlex.quote(head)]
-    words += ['"$PWD"'.join(shlex.quote(piece) if piece else '' for piece in arg.split('{root}')) for arg in rest]
-    env = f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" PYTHONPATH="{pythonpath}"'
-    declared = shlex.quote(shlex.join(builds.prepare))
-    return [
-        f'if ! ({env} && {" ".join(words)}) > .lab-ci/prepare.log 2>&1; then',
-        f'  echo "{BUILD_FAILED} prepare "{declared}" failed in the run tree"; tail -n {_LOG_TAIL} .lab-ci/prepare.log',
-        '  exit 0',
-        'fi',
+    words = [
+        '"$E/bin/python"' if head == 'python' else _prepare_word(head, tree),
+        *(_prepare_word(a, tree) for a in rest),
     ]
+    env = f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" PYTHONPATH="{pythonpath}${{PYTHONPATH:+:$PYTHONPATH}}"'
+    declared = shlex.join(builds.prepare)
+    failed = '"$rc"'.join(map(shlex.quote, PREPARE_LINE.format(argv=declared, code='\0').split('\0')))
+    ran = shlex.quote(PREPARE_LINE.format(argv=declared, code=0))
+    return [
+        'rc=0',
+        f'(cd {tree} && {env} && exec {" ".join(words)}) > {log}.log 2> {log}.err || rc=$?',
+        'if [ "$rc" -ne 0 ]; then',
+        f'  echo "{BUILD_FAILED}" {failed}"; its stderr tail:"; tail -n {_LOG_TAIL} {log}.err; exit 0',
+        'fi',
+        f"printf '%s\\n' {ran}" + (f' | tee {record}' if record else ''),
+    ]
+
+
+def _prepare_word(arg: str, tree: str) -> str:
+    """One shell word for ``prepare`` element *arg*: shell-quoted, its ``{root}`` the shell expression *tree*."""
+    return tree.join(shlex.quote(piece) if piece else '' for piece in arg.split(ROOT_PLACEHOLDER))
 
 
 def collect_command(spec: RunSpec, *, also: str = '') -> str:
