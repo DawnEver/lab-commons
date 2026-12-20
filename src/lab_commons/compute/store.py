@@ -42,7 +42,8 @@ tier; graves are never evicted. The floor is the caller's -- the machine's ``[st
 (:func:`lab_commons.storage.free_floor`, quota included) -- never a value in this module. ``cap_bytes`` is retired.
 
 EVERY LOOKUP IS LOGGED, AND A MISS SAYS WHY (v1 ruling D125 F3). :meth:`ResultStore.lookup` asks for a UNIT, not a
-bare hash, so the store learns the unit's facts (its Identity's encoding, kept under ``<root>/.facts/``). Each lookup
+bare hash, so the store learns the unit's facts (its Identity's encoding, kept under ``<root>/.facts/``: a
+regenerable diagnostic, written whole but unfsynced, and read once per process per lineage). Each lookup
 appends one JSONL line to ``<root>/`` :data:`LOOKUPS` with OpenTelemetry-style names (``event.name``,
 ``cache.result``, ``cache.key``, ``cache.tier``, ``code.function``); a miss carries ``cache.miss.reason`` -- ``new``
 (no unit of this engine and entry seen), ``changed`` with ``cache.miss.changed`` (the facts that differ from the
@@ -71,7 +72,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from lab_commons.compute import floor
-from lab_commons.compute.durable import durable_write
+from lab_commons.compute.durable import atomic_write, durable_write
 from lab_commons.compute.unit import Unit, content_hash
 from lab_commons.headroom import Floor
 from lab_commons.outcomes.identity import canonical
@@ -97,6 +98,10 @@ __all__ = [
 LOOKUPS: Final = 'lookups.jsonl'
 #: Where the store keeps each looked-up unit's facts, by engine-and-entry lineage, to name what a miss changed.
 _FACTS: Final = '.facts'
+#: Each lineage directory's facts as last read in this process, with the directory mtime they were read at: a
+#: miss compares against them without reopening every seen unit's file, and any write to the directory (here or by
+#: another process) moves its mtime and so rereads it.
+_SEEN: dict[Path, tuple[int, dict[str, dict[str, object]]]] = {}
 
 #: The record's file name inside a result directory; never an output name.
 RECORD: Final = 'record.json'
@@ -198,7 +203,12 @@ class Tombstone:
 
 def result_hash(directory: Path, outputs: tuple[str, ...]) -> str:
     """The hash of the *outputs* in *directory*, by content."""
-    return hashlib.sha256(canonical({name: content_hash(directory / name) for name in outputs})).hexdigest()
+    return _digests_hash({name: content_hash(directory / name) for name in outputs})
+
+
+def _digests_hash(digests: Mapping[str, str]) -> str:
+    """:func:`result_hash` over each output's sha256 already in hand (name -> hex digest)."""
+    return hashlib.sha256(canonical(dict(digests))).hexdigest()
 
 
 class SharedTier(Protocol):
@@ -361,8 +371,12 @@ class ResultStore:
         """
         identity = unit.identity(files)
         facts = json.loads(identity.canonical)
-        local = self._local(identity.key) is not None
-        found = self.get(identity.key)
+        self._sync(identity.key)
+        held = self._local(identity.key)
+        local = held is not None
+        if held is not None:
+            self._hit(held)
+        found: Result | Tombstone | None = held if held is not None else self.get(identity.key)
         line: dict[str, object] = {
             'timestamp': datetime.now(UTC).isoformat(timespec='milliseconds'),
             'event.name': 'cache.lookup',
@@ -384,23 +398,41 @@ class ResultStore:
         digest = hashlib.sha256(canonical([facts['engine'], facts['entry']])).hexdigest()
         return self.root / _FACTS / digest[:32]
 
+    def _seen(self, lineage: Path) -> dict[str, dict[str, object]]:
+        """Every unit's facts seen in *lineage*, by unit hash: read once per process, reread when its mtime moves."""
+        try:
+            stamp = lineage.stat().st_mtime_ns
+        except FileNotFoundError:
+            return {}
+        cached = _SEEN.get(lineage)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        seen = {p.stem: json.loads(p.read_text(encoding='utf-8')) for p in sorted(lineage.glob('*.json'))}
+        _SEEN[lineage] = (stamp, seen)
+        return seen
+
     def _remember(self, unit_hash: str, facts: Mapping[str, object]) -> None:
-        held = self._lineage(facts) / f'{unit_hash}.json'
-        if not held.is_file():
-            held.parent.mkdir(parents=True, exist_ok=True)
-            durable_write(held, canonical(facts))
+        """Keep *unit_hash*'s facts for a later miss to compare against.
+
+        A regenerable diagnostic, never a result: written whole but not fsynced (a power loss costs one miss reason).
+        """
+        lineage = self._lineage(facts)
+        seen = self._seen(lineage)
+        if unit_hash in seen:
+            return
+        atomic_write(lineage / f'{unit_hash}.json', canonical(facts))
+        _SEEN[lineage] = (lineage.stat().st_mtime_ns, {**seen, unit_hash: dict(facts)})
 
     def _why(self, unit_hash: str, facts: Mapping[str, object], found: Tombstone | None) -> dict[str, object]:
         """A miss's reason: invalidated, absent (seen before), changed (against the nearest seen unit), or new."""
         if isinstance(found, Tombstone):
             return {'cache.miss.reason': 'invalidated', 'cache.miss.detail': found.reason}
-        lineage = self._lineage(facts)
-        if (lineage / f'{unit_hash}.json').is_file():
+        seen = self._seen(self._lineage(facts))
+        if unit_hash in seen:
             return {'cache.miss.reason': 'absent'}
-        seen = [json.loads(p.read_text(encoding='utf-8')) for p in sorted(lineage.glob('*.json'))]
         if not seen:
             return {'cache.miss.reason': 'new'}
-        changed = min((_changed(facts, other) for other in seen), key=len)
+        changed = min((_changed(facts, other) for _, other in sorted(seen.items())), key=len)
         return {'cache.miss.reason': 'changed', 'cache.miss.changed': changed}
 
     def _arrived(self, unit_hash: str, staged: Path) -> Record:
@@ -450,12 +482,15 @@ class ResultStore:
                 msg = f'file name {name!r}: a payload file is one plain name, never {RECORD!r} or a path'
                 raise ValueError(msg)
         staged = self.staging()
+        digests: dict[str, str] = {}
         for name, content in files.items():
             if isinstance(content, Path):
                 shutil.copyfile(content, staged / name)
+                digests[name] = content_hash(staged / name)
             else:
                 (staged / name).write_bytes(content)
-        return self.put(staged, replace(record, result_hash=result_hash(staged, tuple(sorted(files)))))
+                digests[name] = hashlib.sha256(content).hexdigest()  # content_hash of the file, without rereading it
+        return self.put(staged, replace(record, result_hash=_digests_hash(digests)))
 
     def invalidate(self, unit_hash: str, reason: str, *, host: str) -> Tombstone:
         """Tombstone *unit_hash*'s live result for *reason*, here and (unless local-only) on the shared tier."""

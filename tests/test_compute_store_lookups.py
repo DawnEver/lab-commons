@@ -10,7 +10,10 @@ is new, was invalidated (with the tombstone's reason) or was evicted.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from lab_commons.compute.model import Demand
 from lab_commons.compute.store import LOOKUPS, Record, Result, ResultStore
@@ -102,3 +105,29 @@ def test_lookups_reads_the_log_back_in_order(tmp_path: Path) -> None:
     store.lookup(unit, {})
     assert list(store.lookups()) == _lines(store)
     assert [line['cache.result'] for line in store.lookups()] == ['miss', 'hit']
+
+
+def test_a_run_of_misses_reads_each_seen_unit_once_and_never_fsyncs_its_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B88: a 72-pose run spent 38.5 s reopening every seen unit's facts on each miss and fsynced each new one.
+    store = ResultStore(tmp_path / 'store')
+    reads: list[Path] = []
+    fsyncs: list[int] = []
+    real_read, real_fsync = Path.read_text, os.fsync
+    monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: reads.append(self) or real_read(self, *a, **k))
+    monkeypatch.setattr(os, 'fsync', lambda fd: fsyncs.append(fd) or real_fsync(fd))
+    misses = 20
+    for rpm in range(misses):
+        assert store.lookup(_unit(rpm=float(rpm)), {}) is None
+    assert not [p for p in reads if '.facts' in p.parts]
+    assert not fsyncs
+    assert _lines(store)[-1]['cache.miss.changed'] == ['params.rpm']
+
+
+def test_facts_written_by_another_process_are_read_when_the_lineage_moves(tmp_path: Path) -> None:
+    root = tmp_path / 'store'
+    ResultStore(root).lookup(_unit(rpm=1.0), {})
+    ResultStore(root).lookup(_unit('2', rpm=1.0), {})  # another store (as another process) adds a seen unit
+    assert ResultStore(root).lookup(_unit('2', rpm=5.0), {}) is None
+    assert _lines(ResultStore(root))[-1]['cache.miss.changed'] == ['params.rpm']
