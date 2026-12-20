@@ -1801,6 +1801,35 @@ def test_where_counts_queued_running_and_done_then_finished() -> None:
     assert where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY).finished
 
 
+class _NoRowFor(FakeRunCluster):
+    """sacct answers for every array task but the planted *lost* shards (2026-12-19: shards 0-1 in no row)."""
+
+    def __init__(self, lost: set[int]) -> None:
+        super().__init__()
+        self.lost = lost
+
+    def _sacct_rows(self) -> list[str]:
+        return [row for row in super()._sacct_rows() if int(row.split('|')[0]) not in self.lost]
+
+
+def test_where_names_a_shard_no_array_task_answers_for_and_never_counts_it_done() -> None:
+    """2026-12-19: 'running 1/9 done 8/9' for hours while shards 0-1 had no job; PLANTED CONTROL: none lost."""
+    fake = _NoRowFor({0, 1})
+    _submit(fake)
+    fake.queue = _queue(5, 'shortq,defq', pending=0, running=0)
+    shards = json.loads(fake.state)['current']['shards']
+    progress = where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY)
+    assert progress.missing == (0, 1)
+    assert progress.done == shards - 2
+    assert 'no job for shard(s) 0,1' in progress.describe()
+    control = _NoRowFor(set())
+    _submit(control)
+    control.queue = fake.queue
+    whole = where(SHA, BASE, MACHINE, lambda _g: control, policy=POLICY)
+    assert (whole.missing, whole.done) == ((), shards)
+    assert 'no job' not in whole.describe()
+
+
 def test_a_pend_past_the_threshold_beside_an_unnamed_idle_partition_names_the_requeue() -> None:
     fake = FakeRunCluster()
     _submit(fake)
@@ -1857,7 +1886,7 @@ def test_gather_wait_polls_until_the_run_has_its_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 
-    fake = FakeRunCluster(active=2)
+    fake = FakeRunCluster(active=4)  # each poll reads sacct twice: the gather's, then where's per-shard rows
     fake.queue = _queue(3, 'shortq,defq', pending=2, running=2)
     cli, slept = _gather_cli(fake, tmp_path, monkeypatch)
     assert cli.main(['run', 'gather', '--sha', SHA, '--wait', '-o', str(tmp_path / 'out')]) == 0
