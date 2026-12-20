@@ -58,3 +58,18 @@ def test_a_drawing_adapter_draws_a_named_layer_as_an_unnamed_one() -> None:
 def test_a_name_in_an_unstated_language_is_refused_naming_the_languages() -> None:
     with pytest.raises(ValueError, match='en, zh'):
         layers.layer_name('labels', 'fr')
+
+
+def test_an_arrow_only_frame_views_its_arrows() -> None:
+    # an arrow is an annotation, which does not grow the data limits by itself: a phasor diagram drawn with arrows
+    # alone kept the default 0-1 view while its arrows ran to +-115, and a tight save then spanned 99 000 px
+    renderer = MplRenderer()
+    frame = renderer.frame()
+    frame.draw_segments([Segment(0.0, 0.0, -115.0, 0.0, arrow=True), Segment(0.0, 0.0, 57.5, 99.6, arrow=True)])
+    left, right = frame.axes.get_xlim()
+    bottom, top = frame.axes.get_ylim()
+    assert left <= -115.0
+    assert right >= 57.5
+    assert bottom <= 0.0
+    assert top >= 99.6
+    renderer.close()
