@@ -266,17 +266,17 @@ class SceneFrame(_Recording):
 
     kind = _PLANE
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_title``; nothing is drawn."""
-        self._record('set_title', text=text)
+        self._record('set_title', text=text, label_id=label_id)
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_xlabel``; nothing is drawn."""
-        self._record('set_xlabel', text=text)
+        self._record('set_xlabel', text=text, label_id=label_id)
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_ylabel``; nothing is drawn."""
-        self._record('set_ylabel', text=text)
+        self._record('set_ylabel', text=text, label_id=label_id)
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:
         """Record ``set_limits``; nothing is drawn."""
@@ -386,21 +386,21 @@ class SceneFrame3D(_Recording):
 
     kind = _SPACE
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_title``; nothing is drawn."""
-        self._record('set_title', text=text)
+        self._record('set_title', text=text, label_id=label_id)
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_xlabel``; nothing is drawn."""
-        self._record('set_xlabel', text=text)
+        self._record('set_xlabel', text=text, label_id=label_id)
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_ylabel``; nothing is drawn."""
-        self._record('set_ylabel', text=text)
+        self._record('set_ylabel', text=text, label_id=label_id)
 
-    def set_zlabel(self, text: str) -> None:
+    def set_zlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_zlabel``; nothing is drawn."""
-        self._record('set_zlabel', text=text)
+        self._record('set_zlabel', text=text, label_id=label_id)
 
     def set_limits(
         self,

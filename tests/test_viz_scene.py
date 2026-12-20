@@ -47,7 +47,7 @@ def test_every_verb_of_a_description_is_recorded_in_call_order() -> None:
     frame.legend()
     (recorded,) = scene(renderer)['frames']
     assert [verb['verb'] for verb in recorded['verbs']] == ['set_title', 'draw_line', 'legend']
-    assert recorded['verbs'][0]['arguments'] == {'text': 'a title'}
+    assert recorded['verbs'][0]['arguments'] == {'text': 'a title', 'label_id': None}
     assert recorded['verbs'][2]['arguments'] == {'on': True}
 
 
@@ -260,6 +260,24 @@ def test_every_labeled_primitive_carries_its_label_id_into_the_scene() -> None:
     assert arguments[3]['circles'][0]['label_id'] == 'terms.circle'
     assert arguments[4]['segments'][0] == {**arguments[4]['segments'][0], 'label': 'segment', 'label_id': None}
     assert space[0]['arguments']['meshes'][0]['label_id'] == 'terms.body'
+
+
+def test_every_axis_text_carries_its_label_id_into_the_scene() -> None:
+    renderer = SceneRenderer()
+    frame = renderer.frame()
+    frame.set_title('Torque', label_id='quantities.torque')
+    frame.set_xlabel('angle (deg)', label_id='terms.rotor_angle')
+    frame.set_ylabel('torque (N m)')
+    space = renderer.frame_3d()
+    space.set_zlabel('height (mm)', label_id='terms.height')
+    document = json.loads(json.dumps(scene(renderer), allow_nan=False))
+    plane, solid = (frame['verbs'] for frame in document['frames'])
+    assert [(verb['verb'], verb['arguments']) for verb in plane] == [
+        ('set_title', {'text': 'Torque', 'label_id': 'quantities.torque'}),
+        ('set_xlabel', {'text': 'angle (deg)', 'label_id': 'terms.rotor_angle'}),
+        ('set_ylabel', {'text': 'torque (N m)', 'label_id': None}),
+    ]
+    assert solid[0]['arguments'] == {'text': 'height (mm)', 'label_id': 'terms.height'}
 
 
 def test_a_label_carries_the_id_of_its_name_and_its_value_with_unit_into_the_scene() -> None:

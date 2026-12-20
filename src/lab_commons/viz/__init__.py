@@ -911,13 +911,17 @@ class Frame(Protocol):
     rect: Rect | None
     projection: str
 
-    def set_title(self, text: str) -> None:
-        """Set the figure's title."""
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+        """Set the figure's title.
 
-    def set_xlabel(self, text: str) -> None:
+        *label_id*, here and on every axis label, is a translation id naming *text* for a client that renders text
+        in its reader's language (as on :class:`Series`); a renderer that draws *text* itself ignores it.
+        """
+
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the x axis's label."""
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the y axis's label."""
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:
@@ -1137,13 +1141,13 @@ class NullFrame:
         self.rect = rect
         self.projection = projection
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:

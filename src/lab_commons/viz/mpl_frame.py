@@ -178,16 +178,19 @@ class MplFrame:
         self._drawn = drawn
         self._animations = animations
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's title."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_title(text)
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's x axis label."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_xlabel(text)
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's y axis label."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_ylabel(text)
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:

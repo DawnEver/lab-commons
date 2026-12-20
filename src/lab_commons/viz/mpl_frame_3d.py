@@ -65,20 +65,24 @@ class MplFrame3D:
         self._drawn = drawn
         self._animations = animations
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's title."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_title(text)
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the x axis's label."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_xlabel(text)
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the y axis's label."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_ylabel(text)
 
-    def set_zlabel(self, text: str) -> None:
+    def set_zlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the z axis's label — the axis a plane frame has no counterpart for."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_zlabel(text)
 
     def set_limits(

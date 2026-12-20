@@ -187,16 +187,16 @@ class Frame3D(Protocol):
     rect: Rect | None
     projection: str
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Set the panel's title."""
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the x axis's label."""
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the y axis's label."""
 
-    def set_zlabel(self, text: str) -> None:
+    def set_zlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the z axis's label — the one axis a plane frame does not have."""
 
     def set_limits(
@@ -273,16 +273,16 @@ class NullFrame3D:
         self.rect = rect
         self.projection = projection
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_zlabel(self, text: str) -> None:
+    def set_zlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
     def set_limits(
