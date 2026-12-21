@@ -598,14 +598,15 @@ class FakeRunCluster:
         env: str = 'e0ffee0123456789',
         collected: str | None = None,
         hog: str = '',
-        mem_ceiling: str = '360G',
+        mem_ceiling: str | None = '360G',
         held: str = '',
         peak_mb: float = 2048.0,
     ) -> None:
         """*have*: the cache holds the commit; *oom*: round 0 is OUT_OF_MEMORY; *active*: sacct polls RUNNING.
 
         *hog*: an id whose item is OOM-killed in every round it runs in; *mem_ceiling*: the account's quota
-        memory; *closed* (set later): every grant refuses the next round; *peak_mb*: what a finished item peaks at.
+        memory (``None``: the account declares none);
+        *closed* (set later): every grant refuses the next round; *peak_mb*: what a finished item peaks at.
         """
         self.have, self.dies, self.kills, self.oom = have, dies, kills, oom
         self.fetch_error = fetch_error  # what git printed before the fetch step's verdict
@@ -672,7 +673,10 @@ class FakeRunCluster:
             return ''.join(f'@@@ missing {c}\n' for c in self.lacking)
         if command.startswith('echo "@@@ nodes"'):
             quota = 'cpu=0' if self.closed else 'cpu=96'
-            probed = IDLE.replace('|free|cpu=96,', f'|free|{quota},').replace('mem=360G', f'mem={self.mem_ceiling}')
+            mem = ',mem=360G' if self.mem_ceiling is None else 'mem=360G'
+            probed = IDLE.replace('|free|cpu=96,', f'|free|{quota},').replace(
+                mem, '' if self.mem_ceiling is None else f'mem={self.mem_ceiling}'
+            )
             return probed + self.held + '@@@ shared\n8|1G|1|lc:session=other\n'
         if 'cat-file' in command:
             return self.fetch_error + ('have\n' if self.have else 'missing\n')
@@ -873,6 +877,30 @@ def test_a_lone_id_oom_killed_round_after_round_below_the_ceiling_settles_out_of
     assert words['tests/b.py::t4'] == 'out_of_memory', 'the machine said no: never REJECTED, never INFRA'
     assert _whys(record['cells'])['tests/b.py::t4'] == f'killed for memory alone in {OOM_ROUNDS} rounds'
     assert [words[f'tests/b.py::t{n}'] for n in (3, 5)] == ['ok', 'ok'], 'PLANTED CONTROL: its mates got results'
+
+
+def test_a_lone_id_oom_killed_with_no_ceiling_is_bisected_past_the_retries_and_settles_out_of_memory() -> None:
+    """B156: with no grantable ceiling an OOM round counted against RETRIES, so the hog folded INFRA 'lost'.
+
+    Ids descended from an OOM-killed item keep being retried until oom_bounded ends each lone one.
+    """
+    fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling=None)
+    _submit(fake)
+    records = [_gather(fake) for _ in range(1 + OOM_ROUNDS)]
+    assert records[:-1] == [None] * OOM_ROUNDS, 'past RETRIES: the OOM line is still being retried'
+    record = records[-1]
+    assert record is not None
+    assert len(record['rounds']) == 1 + OOM_ROUNDS > 1 + RETRIES
+    words = _words(record['cells'])
+    assert words['tests/b.py::t4'] == 'out_of_memory', 'never INFRA lost'
+    assert [words[f'tests/b.py::t{n}'] for n in (3, 5)] == ['ok', 'ok']
+
+
+def test_with_no_ceiling_ids_no_oom_killed_keep_the_retries() -> None:
+    """PLANTED CONTROL: an id cut by a TIMEOUT is still INFRA after RETRIES, ceiling or none."""
+    record = _run(FakeRunCluster(dies=frozenset({'tests/b.py'}), kills=1 + RETRIES, mem_ceiling=None))
+    assert len(record['rounds']) == 1 + RETRIES
+    assert [_words(record['cells'])[f'tests/b.py::t{n}'] for n in (4, 5)] == ['infra', 'infra']
 
 
 def test_a_round_no_grant_can_take_settles_as_unavailable_naming_why() -> None:
