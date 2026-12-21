@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -108,6 +109,8 @@ class Allocation:
     sessions: Mapping[str, Session]
     borrow: frozenset[str] = frozenset()
     accounts: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    #: Why the record's ``accounts`` were not read (empty: they were); see :func:`parse`.
+    fault: str = ''
 
     def in_force(self, now: datetime) -> bool:
         """Whether the record decides at *now*: it names no expiry, or *now* is before it."""
@@ -130,8 +133,14 @@ def parse(text: str) -> Allocation:
     if not isinstance(accounts, dict) or not all(
         isinstance(v, list) and v and all(isinstance(t, str) and t for t in v) for v in accounts.values()
     ):
-        msg = f'{RECORD}: accounts {accounts!r} is not a map of research account -> list of task names'
-        raise ValueError(msg)
+        # THE ACCOUNTS ONLY GRANT RESEARCH BORROWING: an unreadable map borrows nothing, and never stops the
+        # sessions and borrow directions beside it (a stale record once stalled every cluster run).
+        fault = (
+            f'{RECORD}: accounts {accounts!r} is not a map of research account -> list of task names; no research '
+            'account borrows until it is rewritten with `dev_lab.dev.hpcaccount allocate --until <utc> '
+            '--assign <account>=<task>` (or `allocate --clear`)'
+        )
+        return Allocation(expires, sessions, borrow, {}, fault)
     return Allocation(expires, sessions, borrow, {str(k): frozenset(map(str, v)) for k, v in accounts.items()})
 
 
@@ -168,7 +177,7 @@ def assignment(record: str | None, account: str, *, now: datetime) -> tuple[froz
     allocation = parse(record)
     tasks = allocation.accounts.get(account, frozenset())
     if not tasks:
-        return frozenset(), 'unassigned'
+        return frozenset(), allocation.fault or 'unassigned'
     return (tasks, '') if allocation.in_force(now) else (frozenset(), 'expired')
 
 
@@ -220,6 +229,10 @@ def recorded() -> bytes | None:
     return None
 
 
+#: Faults :func:`resolve` has reported: each is said once per process.
+_REPORTED: set[str] = set()
+
+
 def resolve(machine: Machine, read: Callable[[], bytes | None] | None = None) -> Machine:
     """*machine* with its session's share from the record *read* returns (default :func:`recorded`).
 
@@ -233,6 +246,9 @@ def resolve(machine: Machine, read: Callable[[], bytes | None] | None = None) ->
     except OSError, ValueError:
         held = None
     text = None if held is None else held.decode('utf-8')
+    if text is not None and (fault := parse(text).fault) and fault not in _REPORTED:
+        _REPORTED.add(fault)
+        sys.stderr.write(f'[allocation] {fault}\n')
     return replace(machine, session=session_for(session.name, text, now=datetime.now(UTC)))
 
 
