@@ -415,7 +415,14 @@ class ResultStore:
         seen = self._seen(lineage)
         if unit_hash in seen:
             return
-        atomic_write(lineage / f'{unit_hash}.json', canonical(facts))
+        held = lineage / f'{unit_hash}.json'
+        try:
+            atomic_write(held, canonical(facts))
+        except PermissionError:
+            # A concurrent lookup of the same unit (a point set's threads) installed the same bytes first and a
+            # reader holds them open; the facts are the unit's, so theirs are ours. Any other refusal is raised.
+            if not held.is_file():
+                raise
         _SEEN[lineage] = (lineage.stat().st_mtime_ns, {**seen, unit_hash: dict(facts)})
 
     def _why(self, unit_hash: str, facts: Mapping[str, object], found: Tombstone | None) -> dict[str, object]:

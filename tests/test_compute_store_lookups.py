@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from lab_commons.compute import store as store_module
 from lab_commons.compute.model import Demand
 from lab_commons.compute.store import LOOKUPS, Record, Result, ResultStore
 from lab_commons.compute.unit import Engine, Unit
@@ -131,3 +132,22 @@ def test_facts_written_by_another_process_are_read_when_the_lineage_moves(tmp_pa
     ResultStore(root).lookup(_unit('2', rpm=1.0), {})  # another store (as another process) adds a seen unit
     assert ResultStore(root).lookup(_unit('2', rpm=5.0), {}) is None
     assert _lines(ResultStore(root))[-1]['cache.miss.changed'] == ['params.rpm']
+
+
+def test_a_concurrent_lookup_whose_facts_file_is_held_open_keeps_the_installed_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses replacing a file a reader holds open; two lookups of one unit write the same facts (B108)."""
+    store = ResultStore(tmp_path / 'store')
+    unit = _unit()
+    store.lookup(unit, {})
+    real = store_module.atomic_write
+
+    def held_open(target: Path, data: bytes) -> Path:
+        if target.is_file():
+            raise PermissionError(13, 'held open', str(target))
+        return real(target, data)
+
+    monkeypatch.setattr(store_module, 'atomic_write', held_open)
+    monkeypatch.setattr(store_module, '_SEEN', {})
+    assert store.lookup(unit, {}) is None
