@@ -41,9 +41,10 @@ recorded it ``PENDING``: never reported.
 AN ``OUT_OF_MEMORY`` BISECTS, IT NEVER OUTGROWS EVERY GRANT. ISOLATE BEFORE GROWING: a killed item of several
 ids is halved and re-run at the SAME ask (:func:`lab_commons.hpc.gather.held_after`); the round after asks twice
 the memory only for a LONE id killed alone (:func:`lab_commons.hpc.gather.grown_after`; an id that then finishes
-is back at its peak), HELD TO the most any grant gives (:func:`lab_commons.hpc.plan.grantable_gb`), and OOM
-rounds are not counted against :data:`RETRIES` while that ceiling exists: each one either grows the ask toward it or
-halves the killed items, so they end. A lone test still killed at the ceiling is ``failed`` by id
+is back at its peak), HELD TO the most any grant gives (:func:`lab_commons.hpc.plan.grantable_gb`), and an id
+descended from an OOM-killed item is retried past :data:`RETRIES`, ceiling or none
+(:func:`lab_commons.hpc.gather.retried`): each round either grows its ask or halves its item, so it ends. A lone
+test still killed at the ceiling is ``failed`` by id
 (:func:`lab_commons.hpc.records.fold`); so is a lone test killed for memory in :data:`OOM_ROUNDS` rounds
 below it (:func:`lab_commons.hpc.gather.oom_bounded`; motronics ca127cc9f5: 7 ids killed at ~435 MB in rounds
 3-11 and the run never closed). A round that NO GRANT CAN TAKE settles at once: its ids are
@@ -347,7 +348,6 @@ def submit_round(
         'job_ids': job_ids,
         'shards': len(whole.shards),
         'bands': bands,
-        'ceiling': grantable is not None,  # an OOM round is not counted against RETRIES while a ceiling exists
     }
 
 
