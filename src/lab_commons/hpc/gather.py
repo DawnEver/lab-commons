@@ -222,14 +222,14 @@ def oom_bounded(
 ) -> list[list[str]]:
     """*pending* less each lone id killed for memory in :data:`~lab_commons.hpc.run.OOM_ROUNDS` rounds.
 
-    A lone id re-queued after an OOM round, from an item that ran it alone in a shard not killed for time
-    (item index -> shard in *shard_of*, shard -> state in *states*), counts one round in
+    A lone id re-queued after an OOM round, from an item that ran it alone in a shard killed for memory
+    (``OUT_OF_MEMORY``; item index -> shard in *shard_of*, shard -> state in *states*), counts one round in
     ``state['oom_lost']``; at the bound its cell is
     ``OUT_OF_MEMORY`` -- the machine said no, never ``REJECTED`` -- and the run can close. Bisection is
     untouched: a group of several ids is halved as before, and only a lone id ever counts.
     """
-    alive = {index for index, shard in shard_of.items() if states.get(shard) != 'TIMEOUT'}
-    ran_alone = {item['ids'][0] for index, item in enumerate(items) if len(item['ids']) == 1 and index in alive}
+    oomed = {index for index, shard in shard_of.items() if states.get(shard) == 'OUT_OF_MEMORY'}
+    ran_alone = {item['ids'][0] for index, item in enumerate(items) if len(item['ids']) == 1 and index in oomed}
     lost: dict[str, int] = state.setdefault('oom_lost', {})
     kept = []
     for group in pending:

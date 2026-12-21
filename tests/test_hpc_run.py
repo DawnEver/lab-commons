@@ -38,7 +38,7 @@ from lab_commons.hpc import shell, watch
 from lab_commons.hpc.builds import Builds, ItemWall, PrepAsk, cargo_target
 from lab_commons.hpc.cluster import SUBMIT_LIMIT, Unreachable
 from lab_commons.hpc.config import Config, Cost, Limits, Policy
-from lab_commons.hpc.gather import gather_run, grown_after
+from lab_commons.hpc.gather import gather_run, grown_after, oom_bounded
 from lab_commons.hpc.grants import Grant, Machine, Session
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.phases import describe, phases
@@ -2583,3 +2583,18 @@ def test_an_oom_grows_no_id_of_a_multi_id_item() -> None:
     states = {0: 'OUT_OF_MEMORY', 1: 'OUT_OF_MEMORY'}
     after = grown_after(items, {}, {0: 0, 1: 1}, states, {}, oom=True)
     assert after == {'tests/g.py::a': OOM_GROWTH}
+
+
+def test_only_a_lone_id_killed_for_memory_counts_an_oom_round() -> None:
+    """A lone id whose shard FAILED (or was forgotten) in an OOM round was not killed for memory: it counts nothing.
+
+    PLANTED CONTROL: the same id in an OUT_OF_MEMORY shard counts one round.
+    """
+    items = [{'ids': ['tests/f.py::a']}, {'ids': ['tests/g.py::a']}]
+    pending = [['tests/f.py::a'], ['tests/g.py::a']]
+    state: dict = {'cells': {}}
+    kept = oom_bounded(pending, items, state, shard_of={0: 0, 1: 1}, states={0: 'OUT_OF_MEMORY', 1: 'FAILED'})
+    assert kept == pending
+    assert state['oom_lost'] == {'tests/f.py::a': 1}, 'a FAILED shard is no memory kill'
+    oom_bounded(pending, items, state, shard_of={0: 0, 1: 1}, states={0: 'OUT_OF_MEMORY'})
+    assert state['oom_lost'] == {'tests/f.py::a': 2}, 'a shard with no state is no memory kill'
