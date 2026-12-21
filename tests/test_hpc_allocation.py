@@ -246,7 +246,39 @@ def test_a_record_without_expiry_holds_until_cleared() -> None:
     assert allocation.assignment(record, 'rsa1', now=far) == (frozenset({'toolchain'}), '')
 
 
-def test_a_one_task_account_value_is_refused_by_name() -> None:
-    """The record maps an account to a LIST of tasks; a bare string is no longer its shape (no dual reader)."""
-    with pytest.raises(ValueError, match='list of task'):
-        parse('{"sessions": {}, "accounts": {"rsa1": "toolchain"}}')
+def test_a_malformed_accounts_map_borrows_nothing_and_never_stops_serving(capsys: pytest.CaptureFixture[str]) -> None:
+    """A stale ``'task@sha'`` value once stalled every cluster run: the accounts only grant research borrowing.
+
+    Unreadable, they degrade to no research borrow; sessions, borrow directions and the session share still hold,
+    and the cause is reported once, naming the file and the allocate door.
+    """
+    stale = (
+        '{"sessions": {"a": {"cpus": 8, "mem_gb": 16}}, "borrow": ["verify->research"],'
+        ' "accounts": {"rsa1": "toolchain@abc123"}}'
+    )
+    held = parse(stale)
+    assert held.accounts == {}
+    assert held.sessions == {'a': Session('a', cpus=8, mem_gb=16)}
+    assert allocation.borrowing(stale, now=NOW) == frozenset({allocation.VERIFY_BORROWS_RESEARCH})
+    tasks, why = allocation.assignment(stale, 'rsa1', now=NOW)
+    assert tasks == frozenset()
+    assert allocation.RECORD in why
+    assert 'allocate' in why
+    machine = Machine(session=Session('a'), grants=(GRANT,))
+    assert allocation.resolve(machine, stale.encode).session == Session('a', cpus=8, mem_gb=16)
+    allocation.resolve(machine, stale.encode)
+    err = capsys.readouterr().err
+    assert err.count(allocation.RECORD) == 1, 'reported once, naming the file'
+    assert 'allocate' in err, 'the report names the door'
+    # PLANTED CONTROL: a well-formed record still assigns its account.
+    good = '{"sessions": {}, "accounts": {"rsa1": ["toolchain"]}}'
+    assert allocation.assignment(good, 'rsa1', now=NOW) == (frozenset({'toolchain'}), '')
+    assert parse(good).fault == ''
+
+
+def test_the_writer_refuses_an_account_value_that_is_not_a_set_of_tasks() -> None:
+    """``render`` is the one writer: a bare ``'task@sha'`` string never reaches the record again."""
+    with pytest.raises(TypeError, match='not a set of task names'):
+        render(Allocation(None, {}, accounts={'rsa1': 'toolchain@abc123'}))  # type: ignore[dict-item]
+    # PLANTED CONTROL: a set of tasks is written as a list.
+    assert '"toolchain"' in render(Allocation(None, {}, accounts={'rsa1': frozenset({'toolchain'})}))
