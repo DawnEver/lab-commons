@@ -138,7 +138,7 @@ def gather_run(
         current['items'], state['cells'], shard_of, states, state.get('grown', {}), oom=oom, taught=measured.taught
     )
     pending, dropped = retried(pending, current['items'], state, shard_of=shard_of, states=states, oom=oom)
-    _lose(dropped, state, policy)
+    _lose(dropped, state, policy, items=current['items'], shard_of=shard_of, states=states)
     if pending:
         grant = next(g for g in machine.grants if g.account == account)
         try:
@@ -157,7 +157,7 @@ def gather_run(
         else:
             save_state(home, state)
             return None
-    _lose(pending, state, policy)
+    _lose(pending, state, policy, items=current['items'], shard_of=shard_of, states=states)
     return _recorded(state, home, account, machine, measured, cost=cost)
 
 
@@ -198,18 +198,34 @@ def retried(
     return retry, [group for group in pending if group not in retry]
 
 
-def _lose(groups: list[list[str]], state: dict[str, Any], policy: Policy) -> None:
-    """Fold each id of *groups* as INFRA ``lost`` (:func:`_lost_why`)."""
-    lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy)))
-    state['cells'].update({node: TestCell(lost).to_plain() for group in groups for node in group})
+def _lose(
+    groups: list[list[str]],
+    state: dict[str, Any],
+    policy: Policy,
+    *,
+    items: list[dict[str, Any]],
+    shard_of: Mapping[int, int],
+    states: Mapping[int, str],
+) -> None:
+    """Fold each id of *groups*, all of this round's *items*, as INFRA ``lost`` naming its shard (:func:`_lost_why`)."""
+    shard = {node: shard_of[index] for index, item in enumerate(items) for node in item['ids']}
+    forgotten = set(state['rounds'][-1].get('forgotten', ()))
+    for node in (node for group in groups for node in group):
+        n = shard[node]
+        slurm = 'forgotten' if n in forgotten or n not in states else states[n]
+        lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy, n, slurm)))
+        state['cells'][node] = TestCell(lost).to_plain()
 
 
-def _lost_why(state: Mapping[str, Any], policy: Policy) -> str:
-    """Why an id is unfinished after the last round, naming each shard Slurm forgot (:func:`_awaits_accounting`)."""
-    forgotten = sorted({n for one in state['rounds'] for n in one.get('forgotten', ())})
-    why = f'still unfinished after {len(state["rounds"])} round(s)'
-    if forgotten:
-        why += f'; shard(s) {forgotten} had no terminal Slurm state within stall_minutes = {policy.stall_minutes:g}'
+def _lost_why(state: Mapping[str, Any], policy: Policy, shard: int, slurm: str) -> str:
+    """Why an id is unfinished: the rounds run, the *shard* it last ran in and that shard's *slurm* state.
+
+    A shard Slurm forgot (:func:`_awaits_accounting`) is ``forgotten``, named with the stall bound that ended its wait.
+    """
+    why = f'still unfinished after {len(state["rounds"])} round(s); last ran in shard {shard}'
+    why += f' of round {len(state["rounds"]) - 1}: {slurm}'
+    if slurm == 'forgotten':
+        why += f' (no terminal Slurm state within stall_minutes = {policy.stall_minutes:g})'
     return why
 
 

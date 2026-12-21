@@ -903,6 +903,15 @@ def test_with_no_ceiling_ids_no_oom_killed_keep_the_retries() -> None:
     assert [_words(record['cells'])[f'tests/b.py::t{n}'] for n in (4, 5)] == ['infra', 'infra']
 
 
+def test_a_lost_id_names_its_last_shard_and_its_slurm_state() -> None:
+    """B156: 'still unfinished after 3 round(s)' named no shard and no state; the lost id now names both."""
+    record = _run(FakeRunCluster(dies=frozenset({'tests/b.py'}), kills=1 + RETRIES))
+    whys = _whys(record['cells'])
+    lead = f'still unfinished after {1 + RETRIES} round(s); last ran in shard'
+    assert whys['tests/b.py::t4'] == f'{lead} 0 of round {RETRIES}: TIMEOUT'
+    assert whys['tests/b.py::t5'] == f'{lead} 1 of round {RETRIES}: COMPLETED', 'each id names its own shard'
+
+
 def test_a_round_no_grant_can_take_settles_as_unavailable_naming_why() -> None:
     """Ada 2026-10-14: 'cannot advance: no grant can take this work' repeated for hours, and no verdict came."""
     fake = FakeRunCluster(dies=frozenset({'tests/b.py'}))
