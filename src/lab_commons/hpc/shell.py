@@ -158,7 +158,8 @@ class RunSpec:
     builds: Builds = field(default_factory=Builds)
     only: frozenset[str] | None = None
     #: ``module:function`` running ONE item of a part whose items are not pytest ids (``{'exit': code}``);
-    #: :attr:`items` (``module:function``, ``items(tree, sha)``) lists them in the prep. Empty: pytest.
+    #: :attr:`items` (``module:function``, ``items(tree, sha, collect)``, :attr:`collect` passed whole) lists them
+    #: in the prep. Empty: pytest.
     entry: str = ''
     items: str = ''
 
@@ -508,7 +509,8 @@ def _prepare_word(arg: str, tree: str) -> str:
 def collect_command(spec: RunSpec, *, also: str = '') -> str:
     """Collect in the tree; ONE ``-m`` joins ``select`` and the marker expression *also*.
 
-    A part with an entry collects through its ``items`` callable instead (:mod:`lab_commons.hpc.entry_item`).
+    A part with an entry collects through its ``items`` callable instead, handed ``collect`` as one shell word
+    (:mod:`lab_commons.hpc.entry_item`).
 
     One expression, because pytest keeps only the last ``-m`` -- a second one would silently drop the first.
     When ``collect`` is paths only, the per-file cache (:mod:`lab_commons.hpc.collect`) recollects only the
@@ -516,7 +518,7 @@ def collect_command(spec: RunSpec, *, also: str = '') -> str:
     """
     head = f'cd {run_tree(spec.sha)} && {ENV} && '
     if spec.entry:
-        body = f'python {BIN}/{ENTRY_MODULE}.py {shlex.quote(spec.items)} {spec.sha}'
+        body = f'python {BIN}/{ENTRY_MODULE}.py {shlex.quote(spec.items)} {spec.sha} {shlex.quote(spec.collect)}'
         return head + '; '.join(_timed('collect', [f'{{ {body}; }}']))
     parts = [f'({spec.select})'] if spec.select else []
     if also:

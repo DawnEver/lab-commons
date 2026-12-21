@@ -3,11 +3,13 @@
 Shipped as text to ``<root>/serve/bin/lab_ci_entry_item.py`` beside the pytest item runner, whose stream
 writer and reader it imports by that shipped name; stdlib-only otherwise, like it.
 
-COLLECTION (in the prep job, cwd the tree): ``python lab_ci_entry_item.py <module:items> <sha>`` prints one
-``@@@ item <json>`` line per item ``items(tree, sha)`` returns; each item names its ``node``.
+COLLECTION (in the prep job, cwd the tree): ``python lab_ci_entry_item.py <module:items> <sha> <collect>`` prints
+one ``@@@ item <json>`` line per item ``items(tree, sha, collect)`` returns; each item names its ``node``. *collect* is
+the run's collect string (shell-quoted paths and arguments, possibly empty), which an entry that needs none ignores.
 
 A RUN (:func:`run`, the array's entry): each node's payload goes to the declared entry, which returns
-``{'exit': code, ...}``. Exit 0 is ``ok``, any other ``rejected`` naming the code; an entry that RAISED could
+``{'exit': code, ...}``. Exit 0 is ``ok``, any other ``rejected`` with the ``reason`` it returned, else naming
+the code; an entry that RAISED could
 not run the item at all -- ``error`` of kind ``environment``, its reason the exception.
 """
 
@@ -29,9 +31,17 @@ ITEM_LINE: Final = '@@@ item '
 
 
 def _cell(node: str, said: object) -> dict[str, Any]:
+    """*said*'s cell: exit 0 ``ok``; else ``rejected`` with the reason the entry returned, or one naming the code.
+
+    A red must be RETURNED to be decided: anything raised is an ``error``, which answers nothing (measured 2026-12-19,
+    every red cargo item raised and its part was refused as INCONCLUSIVE, never posted).
+    """
     code = said.get('exit') if isinstance(said, dict) else None
     if code == 0:
         return {'status': 'ok'}
+    given = said.get('reason') if isinstance(said, dict) else None
+    if isinstance(given, dict) and isinstance(given.get('text'), str) and given['text']:
+        return {'status': 'rejected', 'reason': {'kind': str(given.get('kind') or 'exit'), 'text': given['text']}}
     return {'status': 'rejected', 'reason': {'kind': 'exit', 'text': f'{node}: exit {code}'}}
 
 
@@ -57,9 +67,9 @@ def run(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
-    """Print the items of ``<module:items> <sha>`` over the tree in the cwd, one :data:`ITEM_LINE` each."""
-    items, sha = argv
-    for one in pkgutil.resolve_name(items)(Path.cwd(), sha):
+    """Print the items of ``<module:items> <sha> <collect>`` over the tree in the cwd, one :data:`ITEM_LINE` each."""
+    items, sha, collect = argv
+    for one in pkgutil.resolve_name(items)(Path.cwd(), sha, collect):
         print(ITEM_LINE + json.dumps(one))  # noqa: T201 -- the prep step's output is this
     return 0
 

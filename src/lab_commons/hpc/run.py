@@ -512,9 +512,9 @@ def plan_first_round(
         raise NotSubmitted(_prep_refusal(state, said, where))
     told = facts(said['built'])
     if not told.get('env'):
-        msg = (
-            f'the venv built for {state["sha"][:12]} on {where} reported no env hash (lab_commons.envkey is not '
-            'importable there), so its part could never be carried; nothing was submitted'
+        msg = (  # the cause and its door lead: a forge status keeps only the first ~139 characters of this
+            'no env hash: lab_commons.envkey is not importable in the venv, so no part could be carried -- relock '
+            f'the repo onto a lab-commons that ships it; built for {state["sha"][:12]} on {where}, nothing submitted'
         )
         raise NotSubmitted(msg)
     collected = said['collected']

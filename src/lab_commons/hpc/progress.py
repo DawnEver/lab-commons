@@ -1,7 +1,9 @@
 """Where a remote run is -- queued with Slurm's reason, running k of n, done -- and when a pend is a STALL.
 
-Read-only over the run's state on the cluster (:mod:`lab_commons.hpc.run`) plus one ``squeue`` of its
-current job; a stall is judged against a fresh probe of every grant, never guessed from a wait alone.
+Read-only over the run's state on the cluster (:mod:`lab_commons.hpc.run`) plus one ``squeue`` and one ``sacct``
+of its current jobs: every shard of the round is found by its own (array id, task) row, and a shard Slurm holds no
+row of is MISSING by name, never counted done. A stall is judged against a fresh probe of every grant, never guessed
+from a wait alone.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from lab_commons.hpc.config import Cost, Policy
 from lab_commons.hpc.grants import Grant, Machine
 from lab_commons.hpc.plan import free_slots
 from lab_commons.hpc.run import load_state, shares_home
+from lab_commons.hpc.sacct import shard_clock
 
 __all__ = ['Progress', 'held_by_a_limit', 'parse_queue', 'where']
 
@@ -46,11 +49,13 @@ class Progress:
     pending_minutes: float = 0.0
     finished: bool = False
     stall: str = ''
+    #: Shards of the round no array task of its jobs answers for (no ``sacct`` row, or ``UNKNOWN``): never done.
+    missing: tuple[int, ...] = ()
 
     @property
     def done(self) -> int:
-        """Tasks no longer in the queue -- ended, however they ended."""
-        return self.shards - self.pending - self.running
+        """Tasks that ended, however they ended -- neither queued, running nor :attr:`missing`."""
+        return self.shards - self.pending - self.running - len(self.missing)
 
     def describe(self) -> str:
         """One line a human reads; a stall adds a second, with its remedy."""
@@ -58,6 +63,10 @@ class Progress:
         if self.finished:
             return head + 'finished; its record is ready'
         parts = [f'running {self.running} of {self.shards}', f'done {self.done}']
+        if self.missing:
+            parts.append(
+                f'no job for shard(s) {",".join(map(str, self.missing))} (the gather resubmits them or names them lost)'
+            )
         if self.pending:
             why = ', '.join(self.reasons) or 'no reason given'
             on = ','.join(self.partitions)
@@ -185,6 +194,8 @@ def where(sha: str, part: str, machine: Machine, connect: Callable[[Grant], Runn
             raise
         return Progress(sha=sha, job_id=job_id, shards=current['shards'], finished=True)
     pending, running, reasons, partitions, minutes = parse_queue(queue)
+    states = {n: c.state for n, c in shard_clock(runners[tuple(current['account'])], current['job_ids']).items()}
+    missing = tuple(n for n in range(current['shards']) if states.get(n, 'UNKNOWN') == 'UNKNOWN')
     progress = Progress(
         sha=sha,
         job_id=job_id,
@@ -194,5 +205,6 @@ def where(sha: str, part: str, machine: Machine, connect: Callable[[Grant], Runn
         reasons=reasons,
         partitions=partitions,
         pending_minutes=minutes,
+        missing=missing,
     )
     return replace(progress, stall=_stall(progress, state, machine, runners, policy))

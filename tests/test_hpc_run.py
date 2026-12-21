@@ -1336,9 +1336,14 @@ def test_an_empty_collection_refuses_carrying_the_collectors_own_error() -> None
 def test_a_venv_that_cannot_name_its_env_refuses_the_run() -> None:
     """A run without its env hash cannot be carried as a base (P2); it is refused before any job."""
     fake = FakeRunCluster(env='')
-    with pytest.raises(RuntimeError, match='env hash'):
+    with pytest.raises(RuntimeError, match='env hash') as refused:
         _submit(fake)
     assert not fake.manifests
+    # Measured 2026-12-19: a forge status cut at ~139 characters kept 'the venv built for <sha> on <where>' and lost
+    # the cause; the cause and its door lead, the sha and host follow.
+    said = str(refused.value)
+    assert said.startswith('no env hash: lab_commons.envkey is not importable in the venv'), said
+    assert said.index('relock') < said.index(' built for '), 'the door precedes the where'
 
 
 def test_the_record_is_named_for_its_sha_part_and_request_and_round_trips_gzipped(tmp_path: Path) -> None:
@@ -1796,6 +1801,35 @@ def test_where_counts_queued_running_and_done_then_finished() -> None:
     assert where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY).finished
 
 
+class _NoRowFor(FakeRunCluster):
+    """sacct answers for every array task but the planted *lost* shards (2026-12-19: shards 0-1 in no row)."""
+
+    def __init__(self, lost: set[int]) -> None:
+        super().__init__()
+        self.lost = lost
+
+    def _sacct_rows(self) -> list[str]:
+        return [row for row in super()._sacct_rows() if int(row.split('|')[0]) not in self.lost]
+
+
+def test_where_names_a_shard_no_array_task_answers_for_and_never_counts_it_done() -> None:
+    """2026-12-19: 'running 1/9 done 8/9' for hours while shards 0-1 had no job; PLANTED CONTROL: none lost."""
+    fake = _NoRowFor({0, 1})
+    _submit(fake)
+    fake.queue = _queue(5, 'shortq,defq', pending=0, running=0)
+    shards = json.loads(fake.state)['current']['shards']
+    progress = where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY)
+    assert progress.missing == (0, 1)
+    assert progress.done == shards - 2
+    assert 'no job for shard(s) 0,1' in progress.describe()
+    control = _NoRowFor(set())
+    _submit(control)
+    control.queue = fake.queue
+    whole = where(SHA, BASE, MACHINE, lambda _g: control, policy=POLICY)
+    assert (whole.missing, whole.done) == ((), shards)
+    assert 'no job' not in whole.describe()
+
+
 def test_a_pend_past_the_threshold_beside_an_unnamed_idle_partition_names_the_requeue() -> None:
     fake = FakeRunCluster()
     _submit(fake)
@@ -1852,7 +1886,7 @@ def test_gather_wait_polls_until_the_run_has_its_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 
-    fake = FakeRunCluster(active=2)
+    fake = FakeRunCluster(active=4)  # each poll reads sacct twice: the gather's, then where's per-shard rows
     fake.queue = _queue(3, 'shortq,defq', pending=2, running=2)
     cli, slept = _gather_cli(fake, tmp_path, monkeypatch)
     assert cli.main(['run', 'gather', '--sha', SHA, '--wait', '-o', str(tmp_path / 'out')]) == 0
