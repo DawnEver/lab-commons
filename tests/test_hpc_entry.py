@@ -45,9 +45,10 @@ _OUTCOME: dict[str, Any] = {
 def _cargo_module(monkeypatch: pytest.MonkeyPatch) -> None:
     module = types.ModuleType(_FAKE)
 
-    def items(tree: Path, sha: str) -> list[dict[str, Any]]:
+    def items(tree: Path, sha: str, collect: str) -> list[dict[str, Any]]:
         assert tree.is_dir()
         assert sha == SHA
+        assert collect == COLLECT
         return [{'node': node, 'manifest': 'a/Cargo.toml'} for node in _OUTCOME]
 
     def run_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -60,10 +61,19 @@ def _cargo_module(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, _FAKE, module)
 
 
+#: A run's collect: the request's shell-quoted paths, passed whole as the third argument of ``items``.
+COLLECT = 'data/cases/a b/case.toml --flag'
+
+
+def test_an_empty_collect_still_reaches_items_as_an_argument() -> None:
+    spec = RunSpec(sha=SHA, repo_url='u', entry=f'{_FAKE}:run_item', items=f'{_FAKE}:items')
+    assert collect_command(spec).count(f"{_FAKE}:items {SHA} ''") == 1
+
+
 def _spec() -> RunSpec:
     return RunSpec(
         sha=SHA, repo_url='https://g/r.git', part=PART, builds=Builds(install='uv sync --frozen', env_key='k1'),
-        entry=f'{_FAKE}:run_item', items=f'{_FAKE}:items',
+        entry=f'{_FAKE}:run_item', items=f'{_FAKE}:items', collect=COLLECT,
     )  # fmt: skip
 
 
@@ -80,7 +90,7 @@ def test_a_part_declares_entry_and_items_together() -> None:
 def test_the_entry_collector_prints_one_line_per_item(capsys: pytest.CaptureFixture[str], tmp_path: Path,
                                                       monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     monkeypatch.chdir(tmp_path)
-    assert entry_item.main([f'{_FAKE}:items', SHA]) == 0
+    assert entry_item.main([f'{_FAKE}:items', SHA, COLLECT]) == 0
     said = parse_entry_items('noise\n' + capsys.readouterr().out)
     assert list(said) == list(_OUTCOME)
     assert said['cargo fmt a/Cargo.toml'] == {'node': 'cargo fmt a/Cargo.toml', 'manifest': 'a/Cargo.toml'}
@@ -117,7 +127,7 @@ def test_each_item_is_a_cell_its_exit_decides_and_a_raise_is_an_environment_erro
 def test_the_prep_collects_through_the_entry_items_never_pytest() -> None:
     fake = FakeRunCluster()
     submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
-    assert f'{ENTRY_MODULE}.py {_FAKE}:items {SHA}' in fake.prep
+    assert f"{ENTRY_MODULE}.py {_FAKE}:items {SHA} '{COLLECT}'" in fake.prep, 'the run collect reaches items'
     assert 'pytest' not in fake.prep.split('"$P/collected.sh"')[1], 'no pytest collection for an entry part'
     sent = _login_text(fake)
     assert not [c for c in sent if any(word in c for word in _BUILDING)], 'the login node runs nothing heavy'
@@ -192,3 +202,14 @@ def test_an_incremental_only_never_narrows_an_entry_parts_items(tmp_path: Path) 
     submit_run(replace(_spec(), only=frozenset({'tests/a.py'})), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     gather_run(SHA, PART, MACHINE, lambda _g: fake, cost=COST, policy=POLICY)
     assert sorted(n for item in fake.manifests[0]['items'] for n in item['ids']) == sorted(_OUTCOME)
+
+
+def test_the_reason_an_entry_returns_rides_on_its_rejected_cell() -> None:
+    """Measured 2026-12-19: a red cargo item that RAISED was an ``error`` -- unanswered, so its part never posted.
+
+    Returned, the red is decided (``rejected``) and keeps the reason the entry gave; with none, the code is named.
+    """
+    given = {'kind': 'compile', 'text': 'cargo doc exited 101: error[E0599]'}
+    assert entry_item._cell('n', {'exit': 101, 'reason': given}) == {'status': 'rejected', 'reason': given}
+    assert entry_item._cell('n', {'exit': 101})['reason'] == {'kind': 'exit', 'text': 'n: exit 101'}
+    assert entry_item._cell('n', {'exit': 101, 'reason': {'text': ''}})['reason']['kind'] == 'exit'
