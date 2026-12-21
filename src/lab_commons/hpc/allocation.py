@@ -154,6 +154,10 @@ def render(allocation: Allocation) -> str:
     record: dict[str, object] = {} if expires is None else {'expires': expires.astimezone(UTC).isoformat()}
     record |= {'sessions': sessions}
     record |= {'borrow': sorted(allocation.borrow)} if allocation.borrow else {}
+    for account, tasks in allocation.accounts.items():
+        if not isinstance(tasks, frozenset) or not all(isinstance(t, str) and t for t in tasks):
+            msg = f'{RECORD}: account {account!r} -> {tasks!r} is not a set of task names; write each with --assign'
+            raise TypeError(msg)
     accounts = {account: sorted(tasks) for account, tasks in sorted(allocation.accounts.items()) if tasks}
     record |= {'accounts': accounts} if accounts else {}
     return json.dumps(record, indent=2)

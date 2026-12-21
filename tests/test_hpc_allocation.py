@@ -274,3 +274,11 @@ def test_a_malformed_accounts_map_borrows_nothing_and_never_stops_serving(capsys
     good = '{"sessions": {}, "accounts": {"rsa1": ["toolchain"]}}'
     assert allocation.assignment(good, 'rsa1', now=NOW) == (frozenset({'toolchain'}), '')
     assert parse(good).fault == ''
+
+
+def test_the_writer_refuses_an_account_value_that_is_not_a_set_of_tasks() -> None:
+    """``render`` is the one writer: a bare ``'task@sha'`` string never reaches the record again."""
+    with pytest.raises(TypeError, match='not a set of task names'):
+        render(Allocation(None, {}, accounts={'rsa1': 'toolchain@abc123'}))  # type: ignore[dict-item]
+    # PLANTED CONTROL: a set of tasks is written as a list.
+    assert '"toolchain"' in render(Allocation(None, {}, accounts={'rsa1': frozenset({'toolchain'})}))
