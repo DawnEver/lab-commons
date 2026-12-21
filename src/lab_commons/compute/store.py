@@ -21,8 +21,11 @@ installs locally and raises :class:`TooLarge` -- it is never truncated, and neve
 stays on the box that made it (user ruling 2026-11-30; the large-object path that moved such files to a remote is
 retired with the run store).
 
-A TOMBSTONE INVALIDATES; NOTHING IS DELETED. :meth:`ResultStore.invalidate` moves the live result, with a
-:class:`Tombstone` naming the reason, to ``<root>/<hh>/<unit hash>.graves/<generation>/``; a later get answers
+A TOMBSTONE INVALIDATES AND FREES. :meth:`ResultStore.invalidate` writes a :class:`Tombstone` naming the reason (and
+the buried result's hash) to ``<root>/<hh>/<unit hash>.graves/<generation>/`` and removes the live result's bytes --
+a dropped result is regenerable, so its bytes are never kept (runtime-execution B119: a drop that kept them grew
+lane stores past 100 GB). The removal renames the result out of place first, retrying a foreign handle's Windows
+refusal per :data:`INSTALL_BACKOFF_S`, so a crash never leaves half of it. A later get answers
 the tombstone (a miss with its reason) until a new result is put. Each tombstone opens the next GENERATION and
 first-wins holds per generation, so the re-put after it is a new result, not a non-determinism. The shared tier
 carries the tombstones (``bury`` / ``graves``) and posts per generation, and every get, put and invalidate first
@@ -38,7 +41,7 @@ reproducible and stays evictable. If the floor cannot hold, the install is undon
 (:class:`~lab_commons.compute.floor.BelowFloor`), naming the protected references and their door: free space, or
 publish them. Eviction removes a live copy only (renamed out of place first, so
 a crash never leaves half a result): an evicted unit is a miss here and a shareable one comes back from the shared
-tier; graves are never evicted. The floor is the caller's -- the machine's ``[storage] free_floor``
+tier; graves (tombstones only) are never evicted. The floor is the caller's -- the machine's ``[storage] free_floor``
 (:func:`lab_commons.storage.free_floor`, quota included) -- never a value in this module. ``cap_bytes`` is retired.
 
 EVERY LOOKUP IS LOGGED, AND A MISS SAYS WHY (v1 ruling D125 F3). :meth:`ResultStore.lookup` asks for a UNIT, not a
@@ -302,31 +305,23 @@ class ResultStore:
     def _graves(self, unit_hash: str) -> Path:
         return self.root / unit_hash[:2] / f'{unit_hash}.graves'
 
-    def history(self, unit_hash: str) -> tuple[tuple[Tombstone, Result | None], ...]:
-        """Every tombstone here for *unit_hash*, by generation, with the result it buried (``None``: none)."""
+    def history(self, unit_hash: str) -> tuple[Tombstone, ...]:
+        """Every tombstone here for *unit_hash*, by generation (each names the result hash it buried)."""
         graves = self._graves(unit_hash)
         found = sorted((int(g.name), g) for g in graves.iterdir() if g.name.isdigit()) if graves.is_dir() else []
-        return tuple(
-            (
-                Tombstone.read(grave / TOMBSTONE),
-                Result(grave / 'result', Record.read(grave / 'result' / RECORD))
-                if (grave / 'result' / RECORD).is_file()
-                else None,
-            )
-            for _, grave in found
-        )
+        return tuple(Tombstone.read(grave / TOMBSTONE) for _, grave in found)
 
     def generation(self, unit_hash: str) -> int:
         """The generation a result for *unit_hash* is put in here: the number of tombstones before it."""
         return len(self.history(unit_hash))
 
     def _bury(self, tombstone: Tombstone) -> None:
-        """Move the live result, with *tombstone*, into its grave; one rename installs the whole grave."""
+        """Install *tombstone*'s grave (one rename) and free the live result it buries."""
         grave = self.staging()
         durable_write(grave / TOMBSTONE, tombstone.to_bytes())
         live = self.path(tombstone.unit_hash)
         if (live / RECORD).is_file():
-            live.rename(grave / 'result')
+            self._evict(live)
         target = self._graves(tombstone.unit_hash) / str(tombstone.generation)
         target.parent.mkdir(parents=True, exist_ok=True)
         grave.rename(target)
@@ -360,7 +355,7 @@ class ResultStore:
             if staged is not None:
                 return self._install(staged, self._arrived(unit_hash, staged))
             shutil.rmtree(dest, ignore_errors=True)
-        return self.history(unit_hash)[-1][0] if generation else None
+        return self.history(unit_hash)[-1] if generation else None
 
     def lookup(self, unit: Unit, files: Mapping[str, Path]) -> Result | Tombstone | None:
         """:meth:`get` for *unit* over its resolved input *files*, logged to :data:`LOOKUPS` with a miss's reason.
@@ -589,10 +584,31 @@ class ResultStore:
         return result
 
     def _evict(self, held: Path) -> None:
-        """Remove the live result *held*: renamed out of place first, so a crash never leaves half of it."""
+        """Remove the live result *held*: renamed out of place first, so a crash never leaves half of it.
+
+        Windows refuses a directory rename (WinError 5 / 32) while an indexer, a scanner or a just-exited child holds
+        a handle inside it; that hold is transient, so the rename is retried per :data:`INSTALL_BACKOFF_S`, then the
+        refusal is raised naming the directory. A read-only file is made writable before its removal.
+
+        Raises:
+            PermissionError: the rename still refused after every retry.
+
+        """
         gone = self.staging()
-        held.rename(gone / 'evicted')
-        shutil.rmtree(gone)
+        for wait in (*INSTALL_BACKOFF_S, None):
+            try:
+                held.rename(gone / 'evicted')
+                break
+            except PermissionError as refused:
+                if wait is None:
+                    msg = (
+                        f'removal of {held} still refused after {len(INSTALL_BACKOFF_S)} retries over '
+                        f'{sum(INSTALL_BACKOFF_S)} s: {refused} -- a process holds a file inside it open; close it '
+                        'and drop again'
+                    )
+                    raise PermissionError(refused.errno, msg) from refused
+                time.sleep(wait)
+        shutil.rmtree(gone, onexc=_writable_then_retry)
 
     @staticmethod
     def _first_stands(staged: Path, record: Record, held: Result) -> Result:
@@ -605,6 +621,12 @@ class ResultStore:
             )
             raise Nondeterministic(msg) from None
         return held
+
+
+def _writable_then_retry(remove: Any, path: str, _: BaseException) -> None:  # noqa: ANN401 -- shutil's callback
+    """Clear a read-only file's attribute (Windows refuses its removal with WinError 5) and remove it again."""
+    Path(path).chmod(0o700)
+    remove(path)
 
 
 def _changed(facts: Mapping[str, Any], other: Mapping[str, Any]) -> list[str]:
