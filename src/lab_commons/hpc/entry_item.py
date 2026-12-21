@@ -3,8 +3,9 @@
 Shipped as text to ``<root>/serve/bin/lab_ci_entry_item.py`` beside the pytest item runner, whose stream
 writer and reader it imports by that shipped name; stdlib-only otherwise, like it.
 
-COLLECTION (in the prep job, cwd the tree): ``python lab_ci_entry_item.py <module:items> <sha>`` prints one
-``@@@ item <json>`` line per item ``items(tree, sha)`` returns; each item names its ``node``.
+COLLECTION (in the prep job, cwd the tree): ``python lab_ci_entry_item.py <module:items> <sha> <collect>`` prints
+one ``@@@ item <json>`` line per item ``items(tree, sha, collect)`` returns; each item names its ``node``. *collect* is
+the run's collect string (shell-quoted paths and arguments, possibly empty), which an entry that needs none ignores.
 
 A RUN (:func:`run`, the array's entry): each node's payload goes to the declared entry, which returns
 ``{'exit': code, ...}``. Exit 0 is ``ok``, any other ``rejected`` with the ``reason`` it returned, else naming
@@ -66,9 +67,9 @@ def run(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def main(argv: list[str]) -> int:
-    """Print the items of ``<module:items> <sha>`` over the tree in the cwd, one :data:`ITEM_LINE` each."""
-    items, sha = argv
-    for one in pkgutil.resolve_name(items)(Path.cwd(), sha):
+    """Print the items of ``<module:items> <sha> <collect>`` over the tree in the cwd, one :data:`ITEM_LINE` each."""
+    items, sha, collect = argv
+    for one in pkgutil.resolve_name(items)(Path.cwd(), sha, collect):
         print(ITEM_LINE + json.dumps(one))  # noqa: T201 -- the prep step's output is this
     return 0
 
