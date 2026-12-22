@@ -329,7 +329,8 @@ def test_a_test_that_hangs_past_its_wall_is_killed_named_and_the_item_runs_on(
 ) -> None:
     """A hang pytest-timeout is not asked to catch: the runner kills the tree, records a timeout, runs the rest.
 
-    Sized for load: a 2 s wall (was 3 s) still sits far under the 600 s child and the 60 s bound.
+    Sized for load: a 4 s wall still sits far under the 600 s child and the 60 s bound (under 2 s a busy box charged
+    the empty tests too, 2026-12-22).
     """
     runner = _item_runner(tmp_path, monkeypatch)
     body = (
@@ -342,10 +343,10 @@ def test_a_test_that_hangs_past_its_wall_is_killed_named_and_the_item_runs_on(
     )
     ids = _tree(tmp_path, body)
     began = time.monotonic()
-    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 2)})
+    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 4)})
     assert time.monotonic() - began < 60, 'the hang ended within its wall, not at the scheduler limit'
     assert _words(result['cells']) == {ids[0]: 'ok', ids[1]: 'timeout', ids[2]: 'ok'}, result['tail']
-    assert _whys(result['cells'])[ids[1]].startswith('timeout after 2s')
+    assert _whys(result['cells'])[ids[1]].startswith('timeout after 4s')
     assert ids[1] not in result['seconds'], 'the bound it hit is no measurement of the test'
     assert result['done'] is not None
 
@@ -367,11 +368,12 @@ def test_a_test_that_declares_a_longer_timeout_outlives_the_measured_wall(
 def test_a_launch_slower_than_the_wall_is_charged_to_no_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Imports and collection are the launch's time, never a test's (measured 2026-11-04: 4-7 s on a workstation).
 
-    PLANTED: the module itself takes 3 s to import under a 1 s wall; the old watch killed the item at launch.
+    PLANTED: the module itself takes 6 s to import under a 4 s wall; the old watch killed the item at launch. Sized for
+    load: under a 1 s wall a busy box charged the test itself (three runs of 2026-12-22).
     """
     runner = _item_runner(tmp_path, monkeypatch)
-    ids = _tree(tmp_path, 'import time\n\ntime.sleep(3)\n\ndef test_quick():\n    pass\n')
-    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 1)})
+    ids = _tree(tmp_path, 'import time\n\ntime.sleep(6)\n\ndef test_quick():\n    pass\n')
+    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 4)})
     assert _words(result['cells']) == {ids[0]: 'ok'}, result['tail']
 
 
