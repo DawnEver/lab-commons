@@ -348,6 +348,10 @@ class ResultStore:
         if found is not None:
             self._hit(found)
             return found
+        return self._absent(unit_hash)
+
+    def _absent(self, unit_hash: str) -> Result | Tombstone | None:
+        """:meth:`get` for a unit already synced and not held here: the shared tier's result, else its tombstone."""
         generation = self.generation(unit_hash)
         if self.shared is not None:
             dest = self.staging()
@@ -371,7 +375,7 @@ class ResultStore:
         local = held is not None
         if held is not None:
             self._hit(held)
-        found: Result | Tombstone | None = held if held is not None else self.get(identity.key)
+        found: Result | Tombstone | None = held if held is not None else self._absent(identity.key)
         line: dict[str, object] = {
             'timestamp': datetime.now(UTC).isoformat(timespec='milliseconds'),
             'event.name': 'cache.lookup',
@@ -423,6 +427,8 @@ class ResultStore:
             # reader holds them open; the facts are the unit's, so theirs are ours. Any other refusal is raised.
             if not held.is_file():
                 raise
+        # A unit another process wrote between the read above and this stamp stays unseen until the directory next
+        # moves: that can only name a farther unit in a miss reason, never change a result.
         _SEEN[lineage] = (lineage.stat().st_mtime_ns, {**seen, unit_hash: dict(facts)})
 
     def _why(self, unit_hash: str, facts: Mapping[str, object], found: Tombstone | None) -> dict[str, object]:

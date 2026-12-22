@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_compute_store import Shared
 
 from lab_commons.compute import store as store_module
 from lab_commons.compute.model import Demand
@@ -127,11 +128,23 @@ def test_a_run_of_misses_reads_each_seen_unit_once_and_never_fsyncs_its_facts(
 
 
 def test_facts_written_by_another_process_are_read_when_the_lineage_moves(tmp_path: Path) -> None:
-    root = tmp_path / 'store'
-    ResultStore(root).lookup(_unit(rpm=1.0), {})
-    ResultStore(root).lookup(_unit('2', rpm=1.0), {})  # another store (as another process) adds a seen unit
-    assert ResultStore(root).lookup(_unit('2', rpm=5.0), {}) is None
-    assert _lines(ResultStore(root))[-1]['cache.miss.changed'] == ['params.rpm']
+    store = ResultStore(tmp_path / 'store')
+    store.lookup(_unit(rpm=1.0), {})
+    # Plain file IO, as another process writes it: this process's view of the lineage never hears of the unit.
+    (lineage,) = (store.root / '.facts').iterdir()
+    other = _unit('2', rpm=1.0).identity({})
+    (lineage / f'{other.key}.json').write_text(other.canonical, encoding='utf-8')
+    assert store.lookup(_unit('2', rpm=5.0), {}) is None
+    assert _lines(store)[-1]['cache.miss.changed'] == ['params.rpm']
+
+
+def test_a_miss_reads_the_shared_tiers_graves_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = Shared(tmp_path / 'forge')
+    asked: list[str] = []
+    real = shared.graves
+    monkeypatch.setattr(shared, 'graves', lambda unit_hash: asked.append(unit_hash) or real(unit_hash))
+    assert ResultStore(tmp_path / 'store', shared=shared).lookup(_unit(), {}) is None
+    assert asked == [_unit().unit_hash({})]
 
 
 def test_a_concurrent_lookup_whose_facts_file_is_held_open_keeps_the_installed_facts(
