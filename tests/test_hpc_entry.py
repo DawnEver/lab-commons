@@ -96,6 +96,19 @@ def test_the_entry_collector_prints_one_line_per_item(capsys: pytest.CaptureFixt
     assert said['cargo fmt a/Cargo.toml'] == {'node': 'cargo fmt a/Cargo.toml', 'manifest': 'a/Cargo.toml'}
 
 
+def test_an_entry_that_names_no_collect_is_called_without_it(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured 2026-12-22: five heads' cargo parts said "no test was collected": ``items() takes 2 ... but 3``.
+
+    PLANTED CONTROL: the entry that names collect receives it (the test above).
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys.modules[_FAKE], 'items', lambda tree, sha: [{'node': f'{sha} {tree.is_dir()}'}])
+    assert entry_item.main([f'{_FAKE}:items', SHA, COLLECT]) == 0
+    assert list(parse_entry_items(capsys.readouterr().out)) == [f'{SHA} True']
+
+
 def test_an_item_naming_no_node_is_a_named_refusal_showing_the_item() -> None:
     """v1 #1 (62854): dev-lab's cargo items were ``{manifest, command}`` -- the gather died on ``KeyError: 'node'``.
 

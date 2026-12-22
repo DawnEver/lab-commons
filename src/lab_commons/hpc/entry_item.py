@@ -4,8 +4,10 @@ Shipped as text to ``<root>/serve/bin/lab_ci_entry_item.py`` beside the pytest i
 writer and reader it imports by that shipped name; stdlib-only otherwise, like it.
 
 COLLECTION (in the prep job, cwd the tree): ``python lab_ci_entry_item.py <module:items> <sha> <collect>`` prints
-one ``@@@ item <json>`` line per item ``items(tree, sha, collect)`` returns; each item names its ``node``. *collect* is
-the run's collect string (shell-quoted paths and arguments, possibly empty), which an entry that needs none ignores.
+one ``@@@ item <json>`` line per item ``items`` returns; each item names its ``node``. ``items(tree, sha)`` is the
+contract; one that names a third parameter also receives the run's collect string (shell-quoted paths and arguments,
+possibly empty). This runner is the ACCOUNT's and ``items`` is the TREE's, whose lock pins any older kit: measured
+2026-12-22, a runner that passed collect to all ended every cargo part of the trees pinned before it.
 
 A RUN (:func:`run`, the array's entry): each node's payload goes to the declared entry, which returns
 ``{'exit': code, ...}``. Exit 0 is ``ok``, any other ``rejected`` with the ``reason`` it returned, else naming
@@ -15,6 +17,7 @@ not run the item at all -- ``error`` of kind ``environment``, its reason the exc
 
 from __future__ import annotations
 
+import inspect
 import json
 import pkgutil
 import sys
@@ -69,7 +72,9 @@ def run(item: dict[str, Any]) -> dict[str, Any]:
 def main(argv: list[str]) -> int:
     """Print the items of ``<module:items> <sha> <collect>`` over the tree in the cwd, one :data:`ITEM_LINE` each."""
     items, sha, collect = argv
-    for one in pkgutil.resolve_name(items)(Path.cwd(), sha, collect):
+    listed = pkgutil.resolve_name(items)
+    wants_collect = len(inspect.signature(listed).parameters) > len(('tree', 'sha'))
+    for one in listed(Path.cwd(), sha, *([collect] if wants_collect else [])):
         print(ITEM_LINE + json.dumps(one))  # noqa: T201 -- the prep step's output is this
     return 0
 
