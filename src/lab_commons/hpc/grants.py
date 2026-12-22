@@ -45,7 +45,9 @@ The ``[hpc]`` table (:mod:`lab_commons.config`; the declarations usually come fr
     setup = ["module load git/2.42.0"]   # optional: run first in every array task
     architecture = "site-arch"           # optional: its entry in the cluster catalog (lab_commons.hpc.topology)
     root = "/work/proj/{user}"           # optional: an account's trees, when compute nodes cannot see home
-    exclude_nodes = ["node047"]          # optional: nodes no job may use (--exclude), one node name each
+    exclude_nodes = [{ node = "node047", until = 2027-01-05, evidence = "jobs 81_0, 82_0 failed 2:0 in seconds" }]
+                                         # optional: nodes no job may use (--exclude) UNTIL a date, each with its
+                                         # evidence; on/after until it no longer excludes and every load says so
     max_wall = { shortq = "12 h" }       # optional: the longest wall each partition admits (a duration)
     qos_max_wall = { free = "2 d" }      # optional: the longest wall each QOS admits, binding below max_wall
 
@@ -98,6 +100,12 @@ prepended to every shard script its grants submit, before the job's own set-up.
 comp049 read GPFS small files at ~15 KB/s and a gate job stalled 56 min on one -- is avoided by every job its grants
 submit (``#SBATCH --exclude``, :func:`lab_commons.hpc.cluster.render_script`), and a grant's probe drops it
 (:func:`lab_commons.hpc.cluster.probe`), so no plan counts capacity its jobs may not use.
+
+An exclusion is TEMPORARY BY DESIGN (user ruling 2026-12-22): each entry carries its ``evidence`` and an ``until``
+date, so a faulty-node exclusion can never silently become permanent. Before ``until`` the node is excluded; on and
+after it the entry excludes nothing and every load prints one line naming the entry, its evidence and the door
+(re-verify the node, then delete the entry or extend ``until`` with new evidence). It warns rather than refuses: a
+lapsed date must not break unrelated runs on every cluster, yet the line is printed by every plan, submit and status.
 """
 
 from __future__ import annotations
@@ -106,8 +114,10 @@ import importlib
 import math
 import os
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Final
 
 from lab_commons.config import config_path, section
@@ -514,16 +524,63 @@ def _billing(facts: object, where: str, source: str) -> tuple[bool, Budget | Non
     return facts['billed'], Budget(**{**budget, 'core_time': core_time})
 
 
-def _exclude_nodes(value: object, where: str, source: str) -> None:
-    """Refuse an ``exclude_nodes`` that is not a list of plain node names."""
-    if not isinstance(value, list) or not all(
-        isinstance(node, str) and node and not _NOT_IN_A_NODE_NAME.search(node) for node in value
-    ):
-        msg = (
-            f'{source}: {where} exclude_nodes lists node names, one per entry (["node047", "node049"]; no comma, '
-            f'space or hostlist range), got {value!r}'
-        )
-        raise ValueError(msg)
+#: The keys of one ``exclude_nodes`` entry; all are required.
+_EXCLUSION_KEYS: Final = frozenset({'node', 'until', 'evidence'})
+_EXCLUSION_FORM: Final = (
+    '[{ node = "comp001", until = 2027-01-05, evidence = "jobs 81_0, 82_0 failed 2:0 in seconds" }] -- '
+    'a node name, a TOML date the exclusion lapses on, and the evidence for it'
+)
+#: The expired entries already announced by this process, so a command that loads twice says it once.
+_ANNOUNCED: set[tuple[str, str, date]] = set()
+
+
+def _today() -> date:
+    """The clock an exclusion's ``until`` is judged by; tests replace it."""
+    return datetime.now().astimezone().date()
+
+
+def _exclude_nodes(value: object, where: str, source: str) -> tuple[str, ...]:
+    """The ACTIVE excluded node names; an expired entry is announced on stderr and excludes nothing.
+
+    Raises:
+        ValueError: not a list of ``{ node, until, evidence }`` tables (a bare node name included).
+
+    """
+    if not isinstance(value, list):
+        msg = f'{source}: {where} exclude_nodes is a list of entries {_EXCLUSION_FORM}, got {value!r}'
+        raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
+    active, today = [], _today()
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != _EXCLUSION_KEYS:
+            msg = (
+                f'{source}: {where} exclude_nodes entry {entry!r} is not {{ node, until, evidence }}; an exclusion is '
+                f'temporary and evidenced: {_EXCLUSION_FORM}'
+            )
+            raise ValueError(msg)
+        node, until, evidence = entry['node'], entry['until'], entry['evidence']
+        if not isinstance(node, str) or not node or _NOT_IN_A_NODE_NAME.search(node):
+            msg = f'{source}: {where} exclude_nodes node is one node name (no comma, space or range), got {node!r}'
+            raise ValueError(msg)
+        if not isinstance(until, date) or isinstance(until, datetime):
+            msg = f'{source}: {where} exclude_nodes {node} until is a TOML date (until = 2027-01-05), got {until!r}'
+            raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
+        if not isinstance(evidence, str) or not evidence.strip():
+            msg = f'{source}: {where} exclude_nodes {node} evidence names why (failed job ids), got {evidence!r}'
+            raise ValueError(msg)
+        if today < until:
+            active.append(node)
+        elif (where, node, until) not in _ANNOUNCED:
+            _ANNOUNCED.add((where, node, until))
+            sys.stderr.write(expired_line(where, node, until, evidence, source) + '\n')
+    return tuple(active)
+
+
+def expired_line(where: str, node: str, until: date, evidence: str, source: str) -> str:
+    """The one line an expired exclusion prints: the entry, its evidence and the door."""
+    return (
+        f'{source}: {where} exclude_nodes {node} EXPIRED on {until.isoformat()} and no longer excludes it '
+        f'(evidence: {evidence}); re-verify {node}, then delete the entry or extend until with new evidence'
+    )
 
 
 def _walls(value: object, key: str, where: str, source: str) -> dict[str, float]:
@@ -549,10 +606,10 @@ def _clusters(raw: object, source: str) -> dict[str, dict[str, Any]]:
         if not table.get('hosts') or not isinstance(accounts, dict) or not accounts:
             msg = f'{source}: {where} declares its login hosts and at least one slurm_accounts.<account>'
             raise ValueError(msg)
-        _exclude_nodes(table.get('exclude_nodes', []), where, source)
+        excluded = _exclude_nodes(table.get('exclude_nodes', []), where, source)
         walls = {key: _walls(table.get(key, {}), key, where, source) for key in ('max_wall', 'qos_max_wall')}
         resolved = {acct: _account(facts, f'{where} slurm_accounts.{acct}', source) for acct, facts in accounts.items()}
-        clusters[name] = {**table, **walls, 'slurm_accounts': resolved}
+        clusters[name] = {**table, **walls, 'exclude_nodes': excluded, 'slurm_accounts': resolved}
     return clusters
 
 

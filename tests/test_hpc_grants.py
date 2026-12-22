@@ -10,6 +10,7 @@ import hashlib
 import tarfile
 import tomllib
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ import pytest
 from lab_commons.config import CONFIG_ENV
 from lab_commons.hpc import __main__ as cli
 from lab_commons.hpc import cluster as cluster_module
+from lab_commons.hpc import grants as grants_module
 from lab_commons.hpc.builds import Builds
 from lab_commons.hpc.cluster import Unreachable, failover_runner, render_script
 from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
@@ -131,11 +133,53 @@ def _grant(**extra: object) -> str:
         (_grant().replace('billed = false', _BUDGETED), 'a budget belongs to a billed account'),
         (_grant().replace('billed = false', 'billed = false, cores = 0'), 'cores is a whole number of cores >= 1'),
         (_grant().replace('reach = ["r"]\n', ''), 'reach must list the roles'),
-        (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = "comp047"'), r'\] exclude_nodes lists'),
-        (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [""]'), r'\] exclude_nodes lists'),
-        (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [47]'), r'\] exclude_nodes lists'),
-        (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = ["a,b"]'), r'\] exclude_nodes lists'),
-        (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = ["c[1-2]"]'), r'\] exclude_nodes lists'),
+        (
+            _grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = "comp047"'),
+            r'exclude_nodes is a list of entries',
+        ),
+        (_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = ["comp047"]'), r'temporary and evidenced'),
+        (
+            _grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [{ node = "c" }]'),
+            r'temporary and evidenced',
+        ),
+        (
+            _grant().replace(
+                'hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [{ node = "", until = 2099-01-01, evidence = "e" }]'
+            ),
+            r'node is one node name',
+        ),
+        (
+            _grant().replace(
+                'hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [{ node = "a,b", until = 2099-01-01, evidence = "e" }]'
+            ),
+            r'node is one node name',
+        ),
+        (
+            _grant().replace(
+                'hosts = ["h"]',
+                'hosts = ["h"]\nexclude_nodes = [{ node = "c[1-2]", until = 2099-01-01, evidence = "e" }]',
+            ),
+            r'node is one node name',
+        ),
+        (
+            _grant().replace(
+                'hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [{ node = "c", until = "2099-01-01", evidence = "e" }]'
+            ),
+            r'until is a TOML date',
+        ),
+        (
+            _grant().replace(
+                'hosts = ["h"]',
+                'hosts = ["h"]\nexclude_nodes = [{ node = "c", until = 2099-01-01T00:00:00, evidence = "e" }]',
+            ),
+            r'until is a TOML date',
+        ),
+        (
+            _grant().replace(
+                'hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = [{ node = "c", until = 2099-01-01, evidence = " " }]'
+            ),
+            r'evidence names why',
+        ),
         (_grant(concurrent_cores='0'), 'concurrent_cores is a whole number of cores >= 1'),
         (_grant(concurrent_cores='"16"'), 'concurrent_cores is a whole number of cores >= 1'),
         ({'grant': [], 'reach': []}, r'no \[\[hpc\.grant\]\]'),
@@ -410,12 +454,48 @@ def test_the_grant_table_reads_setup() -> None:
     assert load_grants(table).grants[0].setup == ('module load git',), "the cluster's set-up reaches its grants"
 
 
-def test_the_grant_table_reads_the_clusters_excluded_nodes() -> None:
-    table = tomllib.loads(_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nexclude_nodes = ["comp047", "comp049"]'))
-    grant = load_grants(table).grants[0]
-    assert grant.exclude_nodes == ('comp047', 'comp049'), "the cluster's slow nodes reach its grants"
+_EXCLUDED = (
+    'exclude_nodes = [{ node = "comp047", until = 2027-01-05, evidence = "jobs 1_0, 2_0 failed 2:0" }, '
+    '{ node = "comp049", until = 2027-02-01, evidence = "job 3 stalled" }]'
+)
+
+
+def _excluding(monkeypatch: pytest.MonkeyPatch, today: date) -> Grant:
+    monkeypatch.setattr(grants_module, '_today', lambda: today)
+    monkeypatch.setattr(grants_module, '_ANNOUNCED', set())
+    return load_grants(tomllib.loads(_grant().replace('hosts = ["h"]', f'hosts = ["h"]\n{_EXCLUDED}'))).grants[0]
+
+
+def test_the_grant_table_reads_the_clusters_excluded_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    grant = _excluding(monkeypatch, date(2027, 1, 4))
+    assert grant.exclude_nodes == ('comp047', 'comp049'), "the cluster's unfit nodes reach its grants until expiry"
     assert grant.cluster().exclude_nodes == ('comp047', 'comp049'), 'and the planner sees them'
     assert load_grants(tomllib.loads(_grant())).grants[0].exclude_nodes == (), 'PLANTED CONTROL: undeclared is none'
+
+
+def test_an_active_exclusion_reaches_sbatch_exclude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    excluded = _excluding(monkeypatch, date(2027, 1, 4)).exclude_nodes
+    _, plan = allocate(
+        10, Cost(seconds=60), [(replace(GRANT, exclude_nodes=excluded), _snap())], session=WIDE, policy=Policy()
+    )
+    script = render_script(plan, Config(job=JobSpec(name='j'), source=tmp_path / 'h.toml'), '~/r')
+    assert '--exclude=comp047,comp049' in script
+
+
+def test_an_expired_exclusion_excludes_nothing_and_says_so_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    grant = _excluding(monkeypatch, date(2027, 1, 5))
+    assert grant.exclude_nodes == ('comp049',), 'on its until date the entry lapses; the other stays'
+    err = capsys.readouterr().err
+    assert err.count('EXPIRED') == 1
+    assert 'comp047 EXPIRED on 2027-01-05' in err
+    assert 'evidence: jobs 1_0, 2_0 failed 2:0' in err
+    assert 'delete the entry or extend until with new evidence' in err
+    load_grants(tomllib.loads(_grant().replace('hosts = ["h"]', f'hosts = ["h"]\n{_EXCLUDED}')))
+    assert 'EXPIRED' not in capsys.readouterr().err, 'a second load in one process says it once'
+    _excluding(monkeypatch, date(2027, 1, 4))
+    assert 'EXPIRED' not in capsys.readouterr().err, 'PLANTED CONTROL: before until, silence'
 
 
 def test_the_script_excludes_exactly_the_clusters_declared_nodes(tmp_path: Path) -> None:
