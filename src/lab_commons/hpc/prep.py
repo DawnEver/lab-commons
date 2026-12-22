@@ -67,6 +67,7 @@ __all__ = [
     'read_prep',
     'refuse_unsatisfiable',
     'submit_env_prep',
+    'submit_line',
     'submit_prep',
 ]
 
@@ -75,6 +76,9 @@ INSTALLED: Final = '.lab-ci-installed'
 
 #: The prep's steps, in order: each one's output is ``<prep_dir>/<step>.txt``; ``also-<i>`` follow ``collected``.
 STEPS: Final = ('needs', 'fetch', 'built', 'collected')
+
+#: Whose ``.prep`` record names the account's last prep that had an env to build, whatever its key.
+ENV_BUILDS: Final = f'{ENVS}/any'
 
 #: The heredoc delimiter that carries each step's script verbatim (quoted: nothing in it is expanded twice).
 _STEP: Final = 'LAB_CI_PREP_STEP'
@@ -163,6 +167,34 @@ def prep_script(spec: RunSpec, plan: Plan, *, name: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def submit_line(spec: RunSpec) -> str:
+    """The login shell line that ``sbatch``-es *spec*'s prep BEHIND the live preps whose builds it would meet.
+
+    ONE KEY IS BUILT BY ONE JOB AT A TIME: the build's own ``flock`` lives on the shared root and does not stop
+    another node (measured on Ada 2026-12-22: ``look locks``; two preps of one commit compiled one cargo target at
+    once, and the first lost an output the second was replacing). Each unbuilt key records its last prep's job id
+    beside it (``<root>/envs/<key>.prep``, ``<root>/native/<key>.prep``); a new prep depends ``afterany`` on the ones
+    still queued, then finds the key built, or builds it when that one failed. ANY TWO ENV BUILDS OF ONE ACCOUNT WAIT
+    FOR EACH OTHER TOO (:data:`ENV_BUILDS`): uv compiles a git dependency inside the ONE cache's checkout, so two env
+    keys on two nodes replaced each other's outputs there (measured 2026-12-22, a dependency's extension module).
+    Submits are serial on the login host (:func:`lab_commons.hpc.run.admission`), so a record is never read half-way.
+    """
+    builds = spec.builds
+    keys = [f'{ENVS}/{shlex.quote(builds.env_key)}'] if builds.env_key else []
+    keys += [f'{NATIVE}/{shlex.quote(builds.native_key)}'] if builds.native_key else []
+    # every env build of the account ends in the shared uv cache: its record is met only while this env is unbuilt
+    shared = f'[ -f {keys[0]}/{INSTALLED} ] || S={ENV_BUILDS}; ' if builds.env_key else ''
+    unbuilt = f'for K in {" ".join(keys)} $S; do [ -f "$K/{INSTALLED}" ] && continue;'
+    return (
+        f'( cd {prep_dir(spec.sha, spec.part)} || exit 1; A=; S=; {shared}'
+        f'{unbuilt} J=$(cat "$K.prep" 2>/dev/null); [ -n "$J" ] || continue; '
+        '[ -n "$(squeue -h -o %i -j "$J" 2>/dev/null)" ] || continue; '
+        'case "$A:" in *":$J:"*) ;; *) A="$A:$J" ;; esac; done; '
+        'J=$(sbatch --parsable ${A:+--dependency=afterany$A} prep.sbatch) || exit 1; J=${J%%;*}; '
+        f'{unbuilt} mkdir -p "${{K%/*}}"; echo "$J" > "$K.prep"; done; echo "$J" )'
+    )
+
+
 def submit_prep(spec: RunSpec, run: Runner, plan: Plan, *, name: str) -> str:
     """Ship the prep's inputs to the login node as TEXT, ``sbatch`` :func:`prep_script`; the prep's job id.
 
@@ -180,7 +212,7 @@ def submit_prep(spec: RunSpec, run: Runner, plan: Plan, *, name: str) -> str:
     if spec.pack_from is not None:  # indexed by the prep's fetch only when origin lacks the commit
         run(f'base64 -d > {PACKS}/{spec.sha}.pack', pack(spec.pack_from, spec.sha))
     run(f'cat > {where}/prep.sbatch', prep_script(spec, plan, name=name))
-    out = run(f'cd {where} && sbatch --parsable prep.sbatch', None)
+    out = run(submit_line(spec), None)
     job_id = out.strip().split(';')[0]
     if not job_id.isdigit():
         msg = f'sbatch did not return a job id for the prep: {out!r}'

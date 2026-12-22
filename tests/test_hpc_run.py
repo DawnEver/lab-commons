@@ -38,7 +38,7 @@ from lab_commons.hpc import shell, watch
 from lab_commons.hpc.builds import Builds, ItemWall, PrepAsk, cargo_target
 from lab_commons.hpc.cluster import SUBMIT_LIMIT, Unreachable
 from lab_commons.hpc.config import Config, Cost, Limits, Policy
-from lab_commons.hpc.gather import gather_run, grown_after
+from lab_commons.hpc.gather import gather_run, grown_after, oom_bounded
 from lab_commons.hpc.grants import Grant, Machine, Session
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.phases import describe, phases
@@ -68,7 +68,6 @@ from lab_commons.hpc.shell import (
     ROOT,
     TIME,
     UV_CACHE_LOCK_FD,
-    UV_PRUNE,
     RunSpec,
     build_script,
     cache_dir,
@@ -330,7 +329,8 @@ def test_a_test_that_hangs_past_its_wall_is_killed_named_and_the_item_runs_on(
 ) -> None:
     """A hang pytest-timeout is not asked to catch: the runner kills the tree, records a timeout, runs the rest.
 
-    Sized for load: a 2 s wall (was 3 s) still sits far under the 600 s child and the 60 s bound.
+    Sized for load: a 4 s wall still sits far under the 600 s child and the 60 s bound (under 2 s a busy box charged
+    the empty tests too, 2026-12-22).
     """
     runner = _item_runner(tmp_path, monkeypatch)
     body = (
@@ -343,10 +343,10 @@ def test_a_test_that_hangs_past_its_wall_is_killed_named_and_the_item_runs_on(
     )
     ids = _tree(tmp_path, body)
     began = time.monotonic()
-    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 2)})
+    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 4)})
     assert time.monotonic() - began < 60, 'the hang ended within its wall, not at the scheduler limit'
     assert _words(result['cells']) == {ids[0]: 'ok', ids[1]: 'timeout', ids[2]: 'ok'}, result['tail']
-    assert _whys(result['cells'])[ids[1]].startswith('timeout after 2s')
+    assert _whys(result['cells'])[ids[1]].startswith('timeout after 4s')
     assert ids[1] not in result['seconds'], 'the bound it hit is no measurement of the test'
     assert result['done'] is not None
 
@@ -368,11 +368,12 @@ def test_a_test_that_declares_a_longer_timeout_outlives_the_measured_wall(
 def test_a_launch_slower_than_the_wall_is_charged_to_no_test(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Imports and collection are the launch's time, never a test's (measured 2026-11-04: 4-7 s on a workstation).
 
-    PLANTED: the module itself takes 3 s to import under a 1 s wall; the old watch killed the item at launch.
+    PLANTED: the module itself takes 6 s to import under a 4 s wall; the old watch killed the item at launch. Sized for
+    load: under a 1 s wall a busy box charged the test itself (three runs of 2026-12-22).
     """
     runner = _item_runner(tmp_path, monkeypatch)
-    ids = _tree(tmp_path, 'import time\n\ntime.sleep(3)\n\ndef test_quick():\n    pass\n')
-    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 1)})
+    ids = _tree(tmp_path, 'import time\n\ntime.sleep(6)\n\ndef test_quick():\n    pass\n')
+    result = runner.run({'ids': ids, 'stream': '.lab-ci/t.jsonl', 'item': 0, 'walls': dict.fromkeys(ids, 4)})
     assert _words(result['cells']) == {ids[0]: 'ok'}, result['tail']
 
 
@@ -598,14 +599,15 @@ class FakeRunCluster:
         env: str = 'e0ffee0123456789',
         collected: str | None = None,
         hog: str = '',
-        mem_ceiling: str = '360G',
+        mem_ceiling: str | None = '360G',
         held: str = '',
         peak_mb: float = 2048.0,
     ) -> None:
         """*have*: the cache holds the commit; *oom*: round 0 is OUT_OF_MEMORY; *active*: sacct polls RUNNING.
 
         *hog*: an id whose item is OOM-killed in every round it runs in; *mem_ceiling*: the account's quota
-        memory; *closed* (set later): every grant refuses the next round; *peak_mb*: what a finished item peaks at.
+        memory (``None``: the account declares none);
+        *closed* (set later): every grant refuses the next round; *peak_mb*: what a finished item peaks at.
         """
         self.have, self.dies, self.kills, self.oom = have, dies, kills, oom
         self.fetch_error = fetch_error  # what git printed before the fetch step's verdict
@@ -662,6 +664,9 @@ class FakeRunCluster:
         if command.endswith('state.json') and 'cat >' in command:
             self.state = self.states[command.rsplit('cat > ', maxsplit=1)[-1]] = stdin or ''
             return ''
+        if command.startswith('rm -f ') and command.endswith('/state.json'):
+            self.states.pop(command.rsplit(maxsplit=1)[-1], None)
+            return ''
         if 'squeue -h -r -j' in command:
             if isinstance(self.queue, Exception):
                 raise self.queue
@@ -672,7 +677,10 @@ class FakeRunCluster:
             return ''.join(f'@@@ missing {c}\n' for c in self.lacking)
         if command.startswith('echo "@@@ nodes"'):
             quota = 'cpu=0' if self.closed else 'cpu=96'
-            probed = IDLE.replace('|free|cpu=96,', f'|free|{quota},').replace('mem=360G', f'mem={self.mem_ceiling}')
+            mem = ',mem=360G' if self.mem_ceiling is None else 'mem=360G'
+            probed = IDLE.replace('|free|cpu=96,', f'|free|{quota},').replace(
+                mem, '' if self.mem_ceiling is None else f'mem={self.mem_ceiling}'
+            )
             return probed + self.held + '@@@ shared\n8|1G|1|lc:session=other\n'
         if 'cat-file' in command:
             return self.fetch_error + ('have\n' if self.have else 'missing\n')
@@ -807,6 +815,7 @@ def test_the_run_records_cells_and_never_passes_what_it_did_not_run() -> None:
     assert record['overheads'] == {'tests/a.py': 5.0, 'tests/b.py': 5.0}
     assert record['peaks_mb'] == {'tests/a.py': 2048.0, 'tests/b.py': 2048.0}
     assert '#SBATCH --comment=lc:session=ws-a' in fake.scripts[0]
+    assert 'CARGO_TARGET_DIR' not in fake.scripts[0], 'a pytest part builds where its tree says'
     assert 'cd "$LAB_ROOT"/runs/' + SHA + '/tree' in fake.scripts[0]
     assert 'lab_ci_pytest_item' in json.dumps(fake.manifests[0])
 
@@ -873,6 +882,39 @@ def test_a_lone_id_oom_killed_round_after_round_below_the_ceiling_settles_out_of
     assert words['tests/b.py::t4'] == 'out_of_memory', 'the machine said no: never REJECTED, never INFRA'
     assert _whys(record['cells'])['tests/b.py::t4'] == f'killed for memory alone in {OOM_ROUNDS} rounds'
     assert [words[f'tests/b.py::t{n}'] for n in (3, 5)] == ['ok', 'ok'], 'PLANTED CONTROL: its mates got results'
+
+
+def test_a_lone_id_oom_killed_with_no_ceiling_is_bisected_past_the_retries_and_settles_out_of_memory() -> None:
+    """B156: with no grantable ceiling an OOM round counted against RETRIES, so the hog folded INFRA 'lost'.
+
+    Ids descended from an OOM-killed item keep being retried until oom_bounded ends each lone one.
+    """
+    fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling=None)
+    _submit(fake)
+    records = [_gather(fake) for _ in range(1 + OOM_ROUNDS)]
+    assert records[:-1] == [None] * OOM_ROUNDS, 'past RETRIES: the OOM line is still being retried'
+    record = records[-1]
+    assert record is not None
+    assert len(record['rounds']) == 1 + OOM_ROUNDS > 1 + RETRIES
+    words = _words(record['cells'])
+    assert words['tests/b.py::t4'] == 'out_of_memory', 'never INFRA lost'
+    assert [words[f'tests/b.py::t{n}'] for n in (3, 5)] == ['ok', 'ok']
+
+
+def test_with_no_ceiling_ids_no_oom_killed_keep_the_retries() -> None:
+    """PLANTED CONTROL: an id cut by a TIMEOUT is still INFRA after RETRIES, ceiling or none."""
+    record = _run(FakeRunCluster(dies=frozenset({'tests/b.py'}), kills=1 + RETRIES, mem_ceiling=None))
+    assert len(record['rounds']) == 1 + RETRIES
+    assert [_words(record['cells'])[f'tests/b.py::t{n}'] for n in (4, 5)] == ['infra', 'infra']
+
+
+def test_a_lost_id_names_its_last_shard_and_its_slurm_state() -> None:
+    """B156: 'still unfinished after 3 round(s)' named no shard and no state; the lost id now names both."""
+    record = _run(FakeRunCluster(dies=frozenset({'tests/b.py'}), kills=1 + RETRIES))
+    whys = _whys(record['cells'])
+    lead = f'still unfinished after {1 + RETRIES} round(s); last ran in shard'
+    assert whys['tests/b.py::t4'] == f'{lead} 0 of round {RETRIES}: TIMEOUT'
+    assert whys['tests/b.py::t5'] == f'{lead} 1 of round {RETRIES}: COMPLETED', 'each id names its own shard'
 
 
 def test_a_round_no_grant_can_take_settles_as_unavailable_naming_why() -> None:
@@ -1215,20 +1257,19 @@ def test_a_build_marks_its_tree_in_flight_before_the_env_step() -> None:
     assert script.index(f'cd "$LAB_ROOT"/runs/{SHA}/tree') < script.index(mark) < script.index('uv venv')
 
 
-def test_a_uv_cache_prune_never_fails_or_races_an_env_build() -> None:
-    """Concurrent env builds share ONE uv cache; its prune excludes every install and never fails the env.
+def test_no_build_prunes_the_shared_uv_cache() -> None:
+    """No build removes anything from the ONE uv cache: other nodes' builds are live in it.
 
-    Measured 2026-12-01 on ezxmw9 (``envs/41fdb805...log``, v1 #585 released ``no part log``): one build's extraction
-    lost ``cache/uv/.tmp7fharz/...`` to another's prune (``failed to open file ... No such file or directory``), and
-    the retry installed all 94 packages, then died on its own prune: ``Failed to prune cache at: .../cache/uv``.
+    Measured 2026-12-01: one build's extraction lost ``cache/uv/.tmp...`` to another's prune. Measured 2026-12-19 and
+    again 2026-12-21, after every build held ``$UV_CACHE_DIR.lock`` shared: a native build's ``metadata_directory``
+    vanished between uv's metadata and build-wheel steps. A lock file is not proven to exclude another node, so no
+    build prunes at all; the account's retention does, while no job of the account is queued or running.
     """
-    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=Builds(install='uv sync', env_key='k1')))
-    build = script[script.index('bash -eo pipefail -c') :]
-    assert f'flock -s {UV_CACHE_LOCK_FD}' in build, 'every install holds the cache lock SHARED: no prune runs under it'
-    assert build.index(f'flock -s {UV_CACHE_LOCK_FD}') < build.index('uv sync') < build.index(UV_PRUNE)
-    prune = next(line for line in build.splitlines() if UV_PRUNE in line)
-    assert f'flock -xn {UV_CACHE_LOCK_FD}' in prune, 'the prune runs only when no build holds the cache'
-    assert "} || true'" in prune, 'a prune is housekeeping: its failure never fails an installed env'
+    builds = Builds(install='uv sync', env_key='k1', native_key='n1', native_build='uv pip install ./rust')
+    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=builds))
+    assert 'uv sync' in script, 'planted control: the script holds the env build'
+    assert 'uv cache' not in script
+    assert f'flock -s {UV_CACHE_LOCK_FD}' in script, 'a prune on this node still waits for the build'
 
 
 def test_a_native_build_holds_the_uv_cache_like_an_env_build() -> None:
@@ -1336,9 +1377,14 @@ def test_an_empty_collection_refuses_carrying_the_collectors_own_error() -> None
 def test_a_venv_that_cannot_name_its_env_refuses_the_run() -> None:
     """A run without its env hash cannot be carried as a base (P2); it is refused before any job."""
     fake = FakeRunCluster(env='')
-    with pytest.raises(RuntimeError, match='env hash'):
+    with pytest.raises(RuntimeError, match='env hash') as refused:
         _submit(fake)
     assert not fake.manifests
+    # Measured 2026-12-19: a forge status cut at ~139 characters kept 'the venv built for <sha> on <where>' and lost
+    # the cause; the cause and its door lead, the sha and host follow.
+    said = str(refused.value)
+    assert said.startswith('no env hash: lab_commons.envkey is not importable in the venv'), said
+    assert said.index('relock') < said.index(' built for '), 'the door precedes the where'
 
 
 def test_the_record_is_named_for_its_sha_part_and_request_and_round_trips_gzipped(tmp_path: Path) -> None:
@@ -1796,6 +1842,35 @@ def test_where_counts_queued_running_and_done_then_finished() -> None:
     assert where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY).finished
 
 
+class _NoRowFor(FakeRunCluster):
+    """sacct answers for every array task but the planted *lost* shards (2026-12-19: shards 0-1 in no row)."""
+
+    def __init__(self, lost: set[int]) -> None:
+        super().__init__()
+        self.lost = lost
+
+    def _sacct_rows(self) -> list[str]:
+        return [row for row in super()._sacct_rows() if int(row.split('|')[0]) not in self.lost]
+
+
+def test_where_names_a_shard_no_array_task_answers_for_and_never_counts_it_done() -> None:
+    """2026-12-19: 'running 1/9 done 8/9' for hours while shards 0-1 had no job; PLANTED CONTROL: none lost."""
+    fake = _NoRowFor({0, 1})
+    _submit(fake)
+    fake.queue = _queue(5, 'shortq,defq', pending=0, running=0)
+    shards = json.loads(fake.state)['current']['shards']
+    progress = where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY)
+    assert progress.missing == (0, 1)
+    assert progress.done == shards - 2
+    assert 'no job for shard(s) 0,1' in progress.describe()
+    control = _NoRowFor(set())
+    _submit(control)
+    control.queue = fake.queue
+    whole = where(SHA, BASE, MACHINE, lambda _g: control, policy=POLICY)
+    assert (whole.missing, whole.done) == ((), shards)
+    assert 'no job' not in whole.describe()
+
+
 def test_a_pend_past_the_threshold_beside_an_unnamed_idle_partition_names_the_requeue() -> None:
     fake = FakeRunCluster()
     _submit(fake)
@@ -1852,7 +1927,7 @@ def test_gather_wait_polls_until_the_run_has_its_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 
-    fake = FakeRunCluster(active=2)
+    fake = FakeRunCluster(active=4)  # each poll reads sacct twice: the gather's, then where's per-shard rows
     fake.queue = _queue(3, 'shortq,defq', pending=2, running=2)
     cli, slept = _gather_cli(fake, tmp_path, monkeypatch)
     assert cli.main(['run', 'gather', '--sha', SHA, '--wait', '-o', str(tmp_path / 'out')]) == 0
@@ -2062,7 +2137,8 @@ def test_two_out_of_memory_rounds_then_a_completed_one_is_gathered_from_the_late
     assert all(_words(record['cells'])[f'tests/b.py::t{n}'] == 'ok' for n in (3, 4, 5)), 'r2 results gathered'
     asked = [c.split(' -j ')[1].split()[0] for c, _ in fake.calls if c.startswith('sacct ')]
     assert list(dict.fromkeys(asked)) == ['4243', '4244', '4245'], 'each gather asks sacct about the current round only'
-    rounds = [c for c, _ in fake.calls if 'squeue' in c and ' -j 4242 ' not in c]  # 4242: the prep job
+    # 4242: the prep job, whose own submit asks squeue about the last prep of its keys
+    rounds = [c for c, _ in fake.calls if 'squeue' in c and ' -j 4242 ' not in c and 'prep.sbatch' not in c]
     assert not any(' -j ' in c for c in rounds), 'squeue decides no round in a gather'
 
 
@@ -2549,3 +2625,18 @@ def test_an_oom_grows_no_id_of_a_multi_id_item() -> None:
     states = {0: 'OUT_OF_MEMORY', 1: 'OUT_OF_MEMORY'}
     after = grown_after(items, {}, {0: 0, 1: 1}, states, {}, oom=True)
     assert after == {'tests/g.py::a': OOM_GROWTH}
+
+
+def test_only_a_lone_id_killed_for_memory_counts_an_oom_round() -> None:
+    """A lone id whose shard FAILED (or was forgotten) in an OOM round was not killed for memory: it counts nothing.
+
+    PLANTED CONTROL: the same id in an OUT_OF_MEMORY shard counts one round.
+    """
+    items = [{'ids': ['tests/f.py::a']}, {'ids': ['tests/g.py::a']}]
+    pending = [['tests/f.py::a'], ['tests/g.py::a']]
+    state: dict = {'cells': {}}
+    kept = oom_bounded(pending, items, state, shard_of={0: 0, 1: 1}, states={0: 'OUT_OF_MEMORY', 1: 'FAILED'})
+    assert kept == pending
+    assert state['oom_lost'] == {'tests/f.py::a': 1}, 'a FAILED shard is no memory kill'
+    oom_bounded(pending, items, state, shard_of={0: 0, 1: 1}, states={0: 'OUT_OF_MEMORY'})
+    assert state['oom_lost'] == {'tests/f.py::a': 2}, 'a shard with no state is no memory kill'

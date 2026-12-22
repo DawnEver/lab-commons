@@ -217,15 +217,68 @@ def test_a_tasks_stream_is_its_tag_else_forge_for_a_run_name_else_untagged() -> 
     assert held['a'].cpus == 2
 
 
-def test_the_record_assigns_research_accounts_to_tasks_until_it_expires() -> None:
+def test_the_record_assigns_research_accounts_to_tasks_many_to_many_until_it_expires() -> None:
+    """User ruling 2026-12-20: one account serves several tasks, and one task uses several accounts."""
     now = datetime(2026, 12, 3, 12, tzinfo=UTC)
-    held = allocation.Allocation(now + timedelta(hours=1), {}, accounts=allocation.parse_assigns(['rsa1=toolchain']))
-    record = allocation.render(held)
-    assert allocation.parse(record).accounts == {'rsa1': 'toolchain'}
-    assert allocation.assignment(record, 'rsa1', now=now) == ('toolchain', '')
-    assert allocation.assignment(record, 'rsa2', now=now) == ('', 'unassigned')
-    assert allocation.assignment(record, 'rsa1', now=now + timedelta(hours=2)) == ('', 'expired')
-    assert allocation.assignment(None, 'rsa1', now=now) == ('', 'unassigned')
+    accounts = allocation.parse_assigns(['rsa1=toolchain', 'rsa1=migration', 'rsa2=toolchain'])
+    assert accounts == {'rsa1': frozenset({'toolchain', 'migration'}), 'rsa2': frozenset({'toolchain'})}
+    record = allocation.render(allocation.Allocation(now + timedelta(hours=1), {}, accounts=accounts))
+    assert allocation.parse(record).accounts == accounts
+    assert allocation.assignment(record, 'rsa1', now=now) == (frozenset({'toolchain', 'migration'}), '')
+    assert allocation.assignment(record, 'rsa3', now=now) == (frozenset(), 'unassigned')
+    assert allocation.assignment(record, 'rsa1', now=now + timedelta(hours=2)) == (frozenset(), 'expired')
+    assert allocation.assignment(None, 'rsa1', now=now) == (frozenset(), 'unassigned')
     assert 'accounts' not in allocation.render(allocation.Allocation(now, {})), 'PLANTED CONTROL: none, none written'
     with pytest.raises(ValueError, match='account>=<task'):
         allocation.parse_assigns(['rsa1'])
+
+
+def test_a_record_without_expiry_holds_until_cleared() -> None:
+    """User ruling 2026-12-20: allocating a task sets no upper time limit; an expiry stays an option."""
+    borrow = frozenset({allocation.VERIFY_BORROWS_RESEARCH})
+    open_ended = Allocation(None, {'a': Session('a', cpus=8, mem_gb=16)}, borrow, {'rsa1': frozenset({'toolchain'})})
+    record = render(open_ended)
+    assert 'expires' not in record
+    assert parse(record) == open_ended
+    far = NOW + timedelta(days=3650)
+    assert session_for('a', record, now=far) == Session('a', cpus=8, mem_gb=16)
+    assert allocation.borrowing(record, now=far) == frozenset({allocation.VERIFY_BORROWS_RESEARCH})
+    assert allocation.assignment(record, 'rsa1', now=far) == (frozenset({'toolchain'}), '')
+
+
+def test_a_malformed_accounts_map_borrows_nothing_and_never_stops_serving(capsys: pytest.CaptureFixture[str]) -> None:
+    """A stale ``'task@sha'`` value once stalled every cluster run: the accounts only grant research borrowing.
+
+    Unreadable, they degrade to no research borrow; sessions, borrow directions and the session share still hold,
+    and the cause is reported once, naming the file and the allocate door.
+    """
+    stale = (
+        '{"sessions": {"a": {"cpus": 8, "mem_gb": 16}}, "borrow": ["verify->research"],'
+        ' "accounts": {"rsa1": "toolchain@abc123"}}'
+    )
+    held = parse(stale)
+    assert held.accounts == {}
+    assert held.sessions == {'a': Session('a', cpus=8, mem_gb=16)}
+    assert allocation.borrowing(stale, now=NOW) == frozenset({allocation.VERIFY_BORROWS_RESEARCH})
+    tasks, why = allocation.assignment(stale, 'rsa1', now=NOW)
+    assert tasks == frozenset()
+    assert allocation.RECORD in why
+    assert 'allocate' in why
+    machine = Machine(session=Session('a'), grants=(GRANT,))
+    assert allocation.resolve(machine, stale.encode).session == Session('a', cpus=8, mem_gb=16)
+    allocation.resolve(machine, stale.encode)
+    err = capsys.readouterr().err
+    assert err.count(allocation.RECORD) == 1, 'reported once, naming the file'
+    assert 'allocate' in err, 'the report names the door'
+    # PLANTED CONTROL: a well-formed record still assigns its account.
+    good = '{"sessions": {}, "accounts": {"rsa1": ["toolchain"]}}'
+    assert allocation.assignment(good, 'rsa1', now=NOW) == (frozenset({'toolchain'}), '')
+    assert parse(good).fault == ''
+
+
+def test_the_writer_refuses_an_account_value_that_is_not_a_set_of_tasks() -> None:
+    """``render`` is the one writer: a bare ``'task@sha'`` string never reaches the record again."""
+    with pytest.raises(TypeError, match='not a set of task names'):
+        render(Allocation(None, {}, accounts={'rsa1': 'toolchain@abc123'}))  # type: ignore[dict-item]
+    # PLANTED CONTROL: a set of tasks is written as a list.
+    assert '"toolchain"' in render(Allocation(None, {}, accounts={'rsa1': frozenset({'toolchain'})}))

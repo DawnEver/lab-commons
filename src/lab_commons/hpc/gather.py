@@ -8,6 +8,7 @@ written. Nothing resident waits: the retries are driven by gather calls.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
@@ -36,6 +37,7 @@ from lab_commons.hpc.run import (
     RETRIES,
     NoRoom,
     admission,
+    drop_state,
     load_state,
     plan_first_round,
     prep_active,
@@ -46,9 +48,10 @@ from lab_commons.hpc.run import (
 from lab_commons.hpc.sacct import shard_clock
 from lab_commons.hpc.slurm import Snapshot
 from lab_commons.hpc.testcells import TestCell
+from lab_commons.hpc.tree import NotSubmitted
 from lab_commons.outcomes import Cell, Reason, Status
 
-__all__ = ['gather_run', 'grown_after', 'held_after', 'oom_bounded', 'rethrottled']
+__all__ = ['gather_run', 'grown_after', 'held_after', 'oom_bounded', 'rethrottled', 'retried']
 
 
 def gather_run(
@@ -69,7 +72,8 @@ def gather_run(
     *carry*), or raises :class:`~lab_commons.hpc.tree.NotSubmitted` naming the step that stopped it.
 
     A finished round is folded; what a killed shard left unfinished is re-submitted (up to
-    :data:`~lab_commons.hpc.run.RETRIES` more rounds) and the call returns pending -- THE RETRIES ARE DRIVEN
+    :data:`~lab_commons.hpc.run.RETRIES` more rounds, past them for an id of an OOM-killed item: :func:`retried`)
+    and the call returns pending -- THE RETRIES ARE DRIVEN
     BY GATHER CALLS, nothing resident waits. An outage raises :class:`~lab_commons.hpc.cluster.Unreachable`
     and loses nothing: the jobs keep running and the state stays on the cluster, so the next gather
     picks up where this one could not.
@@ -129,14 +133,15 @@ def gather_run(
     before, state['measured'] = state['measured'], measured.record()
     learned.learn_round(state['repo'], before, state['measured'])
     oom = 'OUT_OF_MEMORY' in states.values() or (killed and 'TIMEOUT' not in states.values())
-    pending = oom_bounded(pending, current['items'], state, shard_of=shard_of, states=states) if oom else pending
     state['held'] = held_after(
         current['items'], state['cells'], shard_of, states, band_of=band_of, held=state.get('held', {})
     )
     state['grown'] = grown_after(
         current['items'], state['cells'], shard_of, states, state.get('grown', {}), oom=oom, taught=measured.taught
     )
-    if pending and (len(state['rounds']) <= RETRIES or (oom and current['ceiling'])):
+    pending, dropped = retried(pending, current['items'], state, shard_of=shard_of, states=states, oom=oom)
+    _lose(dropped, state, policy, items=current['items'], shard_of=shard_of, states=states)
+    if pending:
         grant = next(g for g in machine.grants if g.account == account)
         try:
             with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as snapshots:
@@ -154,17 +159,75 @@ def gather_run(
         else:
             save_state(home, state)
             return None
-    lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy)))
-    state['cells'].update({node: TestCell(lost).to_plain() for group in pending for node in group})
+    _lose(pending, state, policy, items=current['items'], shard_of=shard_of, states=states)
     return _recorded(state, home, account, machine, measured, cost=cost)
 
 
-def _lost_why(state: Mapping[str, Any], policy: Policy) -> str:
-    """Why an id is unfinished after the last round, naming each shard Slurm forgot (:func:`_awaits_accounting`)."""
-    forgotten = sorted({n for one in state['rounds'] for n in one.get('forgotten', ())})
-    why = f'still unfinished after {len(state["rounds"])} round(s)'
-    if forgotten:
-        why += f'; shard(s) {forgotten} had no terminal Slurm state within stall_minutes = {policy.stall_minutes:g}'
+def retried(
+    pending: list[list[str]],
+    items: list[dict[str, Any]],
+    state: dict[str, Any],
+    *,
+    shard_of: Mapping[int, int],
+    states: Mapping[int, str],
+    oom: bool,
+) -> tuple[list[list[str]], list[list[str]]]:
+    """``(retry, lost)``: what the next round re-runs, and what is lost now.
+
+    After an *oom* round a lone id :func:`oom_bounded` ends is neither: its cell is ``OUT_OF_MEMORY``.
+
+    Every pending id is retried for :data:`~lab_commons.hpc.run.RETRIES` rounds. An id DESCENDED FROM AN OOM-KILLED
+    item (``state['oom_line']``, grown here from this round's ``OUT_OF_MEMORY`` shards) keeps being retried past
+    them, ceiling or none -- halved while its item holds several ids, grown while alone -- until
+    :func:`oom_bounded` ends it as ``OUT_OF_MEMORY``. Bisection takes ``ceil(log2(n))`` rounds for the largest item
+    of *n* ids the line ever held, and a lone id :data:`~lab_commons.hpc.run.OOM_ROUNDS` more, so the line is cut
+    after ``RETRIES + OOM_ROUNDS + ceil(log2(n))`` rounds: it always ends.
+    """
+    pending = oom_bounded(pending, items, state, shard_of=shard_of, states=states) if oom else pending
+    line = set(state.get('oom_line', ())) - set(state['cells'])
+    for index, item in enumerate(items):
+        if states.get(shard_of[index]) == 'OUT_OF_MEMORY':
+            line |= {node for node in item['ids'] if node not in state['cells']}
+            state['oom_largest'] = max(state.get('oom_largest', 1), len(item['ids']))
+    state['oom_line'] = sorted(line)
+    rounds = len(state['rounds'])
+    if rounds <= RETRIES:
+        return pending, []
+    bound = RETRIES + OOM_ROUNDS + math.ceil(math.log2(state.get('oom_largest', 1)))
+    if rounds > bound:
+        return [], pending
+    retry = [group for group in pending if all(node in line for node in group)]
+    return retry, [group for group in pending if group not in retry]
+
+
+def _lose(
+    groups: list[list[str]],
+    state: dict[str, Any],
+    policy: Policy,
+    *,
+    items: list[dict[str, Any]],
+    shard_of: Mapping[int, int],
+    states: Mapping[int, str],
+) -> None:
+    """Fold each id of *groups*, all of this round's *items*, as INFRA ``lost`` naming its shard (:func:`_lost_why`)."""
+    shard = {node: shard_of[index] for index, item in enumerate(items) for node in item['ids']}
+    forgotten = set(state['rounds'][-1].get('forgotten', ()))
+    for node in (node for group in groups for node in group):
+        n = shard[node]
+        slurm = 'forgotten' if n in forgotten or n not in states else states[n]
+        lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy, n, slurm)))
+        state['cells'][node] = TestCell(lost).to_plain()
+
+
+def _lost_why(state: Mapping[str, Any], policy: Policy, shard: int, slurm: str) -> str:
+    """Why an id is unfinished: the rounds run, the *shard* it last ran in and that shard's *slurm* state.
+
+    A shard Slurm forgot (:func:`_awaits_accounting`) is ``forgotten``, named with the stall bound that ended its wait.
+    """
+    why = f'still unfinished after {len(state["rounds"])} round(s); last ran in shard {shard}'
+    why += f' of round {len(state["rounds"]) - 1}: {slurm}'
+    if slurm == 'forgotten':
+        why += f' (no terminal Slurm state within stall_minutes = {policy.stall_minutes:g})'
     return why
 
 
@@ -203,11 +266,19 @@ def _after_prep(
     """Pending while the prep job is in Slurm; then round 0 submitted (pending) or the record (all carried).
 
     No room for round 0 raises :class:`~lab_commons.hpc.run.NoRoom` (capacity: released RETRYABLE, so a host with
-    room takes the part), as a refused submit always did.
+    room takes the part), as a refused submit always did, and keeps the finished prep. Any other refusal is the prep's
+    own failure: its state is dropped (:func:`~lab_commons.hpc.run.drop_state`), else a retry would adopt the dead job
+    and read the same failure for ever (measured 2026-12-22); its step outputs stay in the prep directory.
     """
     if prep_active(home, state):
         return None
-    plan_first_round(state, runners, machine, cost=cost, policy=policy, carry=carry)
+    try:
+        plan_first_round(state, runners, machine, cost=cost, policy=policy, carry=carry)
+    except NoRoom:
+        raise
+    except NotSubmitted:
+        drop_state(home, state)
+        raise
     save_state(home, state)
     return state.get('record')
 
@@ -222,14 +293,14 @@ def oom_bounded(
 ) -> list[list[str]]:
     """*pending* less each lone id killed for memory in :data:`~lab_commons.hpc.run.OOM_ROUNDS` rounds.
 
-    A lone id re-queued after an OOM round, from an item that ran it alone in a shard not killed for time
-    (item index -> shard in *shard_of*, shard -> state in *states*), counts one round in
+    A lone id re-queued after an OOM round, from an item that ran it alone in a shard killed for memory
+    (``OUT_OF_MEMORY``; item index -> shard in *shard_of*, shard -> state in *states*), counts one round in
     ``state['oom_lost']``; at the bound its cell is
     ``OUT_OF_MEMORY`` -- the machine said no, never ``REJECTED`` -- and the run can close. Bisection is
     untouched: a group of several ids is halved as before, and only a lone id ever counts.
     """
-    alive = {index for index, shard in shard_of.items() if states.get(shard) != 'TIMEOUT'}
-    ran_alone = {item['ids'][0] for index, item in enumerate(items) if len(item['ids']) == 1 and index in alive}
+    oomed = {index for index, shard in shard_of.items() if states.get(shard) == 'OUT_OF_MEMORY'}
+    ran_alone = {item['ids'][0] for index, item in enumerate(items) if len(item['ids']) == 1 and index in oomed}
     lost: dict[str, int] = state.setdefault('oom_lost', {})
     kept = []
     for group in pending:

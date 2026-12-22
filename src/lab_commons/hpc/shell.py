@@ -47,7 +47,6 @@ __all__ = [
     'PREP_LOG',
     'TIME',
     'UV_CACHE_LOCK_FD',
-    'UV_PRUNE',
     'RunSpec',
     'build_script',
     'cache_dir',
@@ -101,10 +100,6 @@ PREP_LOG: Final = '.lab-ci/prep.log'
 #: The prefix of a ``<step>=<seconds>s`` timing line -- printed AND appended to :data:`PREP_LOG`.
 TIME: Final = '@@@ time'
 
-#: Ends every env build: the cache keeps only what was built from source, never a resident copy of the
-#: downloads (a file is an HPC resource; the uv cache measured 43-48 k files per account, 2026-10-17).
-UV_PRUNE: Final = 'uv cache prune --ci -q'
-
 #: The fd of the uv cache's ONE lock (``$UV_CACHE_DIR.lock``): every install holds it shared, the prune exclusive
 #: and non-blocking -- measured 2026-12-01 (ezxmw9), a concurrent prune removed another build's extraction temp
 #: dir and then failed on one itself, failing two envs. Not 9: :func:`keyed_build`'s own lock is inherited.
@@ -133,6 +128,11 @@ _GIT: Final = shutil.which('git') or 'git'
 
 #: Enter the tree's environment (venv, source roots, native build) -- written by :func:`build_script`.
 ENV: Final = '. .lab-ci/env.sh'
+#: NO TWO TASKS OF AN ENTRY PART BUILD IN ONE CARGO TARGET. They share one tree, on several nodes at once, and cargo
+#: guards a target with ``flock``, which on the cluster's shared filesystem stops no other node (measured on Ada
+#: 2026-12-22): they overwrote each other's outputs, and every cargo part failed in another crate. A tool cache of the
+#: tree, so what clears a finished tree's caches clears it; set by the account's script, so a tree of any kit has it.
+TASK_CARGO_TARGET: Final = 'export CARGO_TARGET_DIR="$PWD/output/cache/cargo/task-$SLURM_ARRAY_TASK_ID"'
 
 #: The per-file collector's name on the cluster (:mod:`lab_commons.hpc.collect`).
 COLLECT_MODULE: Final = 'lab_ci_collect'
@@ -158,7 +158,8 @@ class RunSpec:
     builds: Builds = field(default_factory=Builds)
     only: frozenset[str] | None = None
     #: ``module:function`` running ONE item of a part whose items are not pytest ids (``{'exit': code}``);
-    #: :attr:`items` (``module:function``, ``items(tree, sha)``) lists them in the prep. Empty: pytest.
+    #: :attr:`items` (``module:function``, ``items(tree, sha, collect)``, :attr:`collect` passed whole) lists them
+    #: in the prep. Empty: pytest.
     entry: str = ''
     items: str = ''
 
@@ -443,7 +444,6 @@ def build_script(spec: RunSpec) -> str:
                         f'uv venv -q --allow-existing{python} "$E"',
                         _ACTIVATE,
                         builds.install,
-                        f'{{ flock -xn {UV_CACHE_LOCK_FD} && {UV_PRUNE}; }} || true',
                     ]
                 ),
             ),
@@ -508,7 +508,8 @@ def _prepare_word(arg: str, tree: str) -> str:
 def collect_command(spec: RunSpec, *, also: str = '') -> str:
     """Collect in the tree; ONE ``-m`` joins ``select`` and the marker expression *also*.
 
-    A part with an entry collects through its ``items`` callable instead (:mod:`lab_commons.hpc.entry_item`).
+    A part with an entry collects through its ``items`` callable instead, handed ``collect`` as one shell word
+    (:mod:`lab_commons.hpc.entry_item`).
 
     One expression, because pytest keeps only the last ``-m`` -- a second one would silently drop the first.
     When ``collect`` is paths only, the per-file cache (:mod:`lab_commons.hpc.collect`) recollects only the
@@ -516,7 +517,7 @@ def collect_command(spec: RunSpec, *, also: str = '') -> str:
     """
     head = f'cd {run_tree(spec.sha)} && {ENV} && '
     if spec.entry:
-        body = f'python {BIN}/{ENTRY_MODULE}.py {shlex.quote(spec.items)} {spec.sha}'
+        body = f'python {BIN}/{ENTRY_MODULE}.py {shlex.quote(spec.items)} {spec.sha} {shlex.quote(spec.collect)}'
         return head + '; '.join(_timed('collect', [f'{{ {body}; }}']))
     parts = [f'({spec.select})'] if spec.select else []
     if also:

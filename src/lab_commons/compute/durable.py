@@ -10,6 +10,9 @@ found the file.
   leaves the whole old file or the whole new one; a failed write removes its temp. The compute journal,
   result store, learned table, presence cache, box end records and hpc records write through it, and so does
   the forge's outbox (which builds on this side, never the reverse).
+* :func:`atomic_write` -- the same whole-or-old replace WITHOUT the fsyncs, for a regenerable cache file whose loss
+  on power failure costs only its recomputation (the result store's per-unit facts): a crash still never leaves a
+  torn file, but the newest write may be lost.
 * :func:`read_table` -- a JSON table that cannot be read is QUARANTINED (``<name>.corrupt-<stamp>``, kept as
   evidence), warned about loudly naming its path, and read as ``{}``. Such a table is regenerable; a dead
   box is not.
@@ -27,7 +30,7 @@ from typing import Any, Final
 
 from lab_commons.log import emit
 
-__all__ = ['REPLACE_RETRY_S', 'durable_text', 'durable_write', 'read_table']
+__all__ = ['REPLACE_RETRY_S', 'atomic_write', 'durable_text', 'durable_write', 'read_table']
 
 
 def _fsync_directory(directory: Path) -> None:
@@ -51,19 +54,30 @@ def durable_write(target: Path, data: bytes) -> Path:
     onto a file another process holds open raises ``PermissionError``; it is retried for
     :data:`REPLACE_RETRY_S`, then raised. A write that fails at any point removes its temp.
     """
+    return _whole(target, data, durable=True)
+
+
+def atomic_write(target: Path, data: bytes) -> Path:
+    """:func:`durable_write` without its fsyncs: whole or old after a crash, but the newest write may be lost."""
+    return _whole(target, data, durable=False)
+
+
+def _whole(target: Path, data: bytes, *, durable: bool) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     staged = target.with_name(f'{target.name}.{os.getpid()}.{threading.get_ident()}.tmp')
     try:
         with staged.open('wb') as handle:
             handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
+            if durable:
+                handle.flush()
+                os.fsync(handle.fileno())
         _replace(staged, target)
     except BaseException:
         with contextlib.suppress(OSError):
             staged.unlink()
         raise
-    _fsync_directory(target.parent)
+    if durable:
+        _fsync_directory(target.parent)
     return target
 
 

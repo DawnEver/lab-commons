@@ -1,4 +1,4 @@
-"""How much of the pool a SESSION may hold -- derived from Slurm, or overridden by one expiring forge record.
+"""How much of the pool a SESSION may hold -- derived from Slurm, or overridden by one forge record.
 
 AN ALLOCATION BETWEEN SESSIONS IS TEMPORARY AND NEVER LIVES IN A MACHINE FILE (user ruling 2026-10-17).
 
@@ -13,11 +13,12 @@ submissions WAIT (:func:`session_room` gives them no room); nothing is ever canc
 
 THE OVERRIDE IS ONE RECORD, :data:`RECORD`, on the forge's records home; only its WRITER, the verb deciding
 shares, is the forge's (``python -m dev_lab.dev.hpcaccount allocate``). Its shape:
-``{"expires": <UTC iso>, "sessions": {name: {cpus, mem_gb, tasks?, task_cpus?, task_mem_gb?}}}``.
-While it is unexpired it FIXES the named sessions' shares; the remainder -- the pool less what each named
-session uses of its share, floored at 0 -- is divided by the same max-min among the unnamed active streams,
-untagged included, so a named session's slack lends out exactly as a derived share's does. Expired
-or absent, the derived default stands.
+``{"expires"?: <UTC iso>, "sessions": {name: {cpus, mem_gb, tasks?, task_cpus?, task_mem_gb?}}}``.
+An expiry is optional (user ruling 2026-12-20: "allocating a task should not set an upper time limit"): a record
+without one holds until it is cleared or rewritten. While it is in force it FIXES the named sessions' shares; the
+remainder -- the pool less what each named session uses of its share, floored at 0 -- is divided by the same max-min
+among the unnamed active streams, untagged included, so a named session's slack lends out exactly as a derived share's
+does. Expired or absent, the derived default stands.
 
 THE SAME RECORD CARRIES THE ONLY CROSS-BORROW (user ruling 2026-10-30). By default research and verify accounts
 never borrow from each other, in either direction: a research submit never lands on a verify account
@@ -26,8 +27,9 @@ by naming a direction in the record's ``borrow`` list (:data:`BORROWS`); it hold
 (:func:`borrowing`), and a record without it borrows nothing.
 
 THE SAME RECORD ASSIGNS RESEARCH ACCOUNTS TO TASKS (user ruling 2026-12-03, #705). Its ``accounts`` map,
-``{"<research account>": "<task slug>"}``, is the integrator's allocation of each research seat to the task whose
-pinned requests it runs (``allocate --assign <account>=<task>``); it holds until the record expires
+``{"<research account>": ["<task>", ...]}``, is the integrator's allocation of each research seat to the tasks whose
+pinned requests it runs (``allocate --assign <account>=<task>``). It is MANY-TO-MANY (user ruling 2026-12-20): one
+account may serve several tasks, and several accounts may list one task. It holds while the record is in force
 (:func:`assignment`), and an account it does not name is unassigned.
 
 Every submitter -- any agent, any tool, a human's ``python -m lab_commons.hpc plan|submit|retry|run submit``
@@ -43,6 +45,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -97,19 +100,28 @@ BORROWS: Final = frozenset({RESEARCH_BORROWS_VERIFY, VERIFY_BORROWS_RESEARCH})
 
 @dataclass(frozen=True)
 class Allocation:
-    """The override: each named session's caps, and the cross-borrow directions allowed, until *expires* (UTC)."""
+    """The override: session caps, cross-borrow directions and research account tasks, until *expires*.
 
-    expires: datetime
+    *expires* is UTC; ``None`` holds until the record is cleared.
+    """
+
+    expires: datetime | None
     sessions: Mapping[str, Session]
     borrow: frozenset[str] = frozenset()
-    accounts: Mapping[str, str] = field(default_factory=dict[str, str])  # research account -> task slug
+    accounts: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    #: Why the record's ``accounts`` were not read (empty: they were); see :func:`parse`.
+    fault: str = ''
+
+    def in_force(self, now: datetime) -> bool:
+        """Whether the record decides at *now*: it names no expiry, or *now* is before it."""
+        return self.expires is None or now < self.expires
 
 
 def parse(text: str) -> Allocation:
     """:data:`RECORD`'s JSON; a malformed record is refused by name."""
     raw = json.loads(text)
-    expires = datetime.fromisoformat(raw['expires'])
-    if expires.tzinfo is None:
+    expires = None if raw.get('expires') is None else datetime.fromisoformat(raw['expires'])
+    if expires is not None and expires.tzinfo is None:
         msg = f'{RECORD}: expires {raw["expires"]!r} names no timezone; write it in UTC'
         raise ValueError(msg)
     borrow = frozenset(raw.get('borrow', ()))
@@ -118,10 +130,18 @@ def parse(text: str) -> Allocation:
         raise ValueError(msg)
     sessions = {name: Session(name, **caps) for name, caps in raw.get('sessions', {}).items()}
     accounts = raw.get('accounts', {})
-    if not isinstance(accounts, dict) or not all(isinstance(v, str) and v for v in accounts.values()):
-        msg = f'{RECORD}: accounts {accounts!r} is not a map of research account -> task slug'
-        raise ValueError(msg)
-    return Allocation(expires, sessions, borrow, {str(k): str(v) for k, v in accounts.items()})
+    if not isinstance(accounts, dict) or not all(
+        isinstance(v, list) and v and all(isinstance(t, str) and t for t in v) for v in accounts.values()
+    ):
+        # THE ACCOUNTS ONLY GRANT RESEARCH BORROWING: an unreadable map borrows nothing, and never stops the
+        # sessions and borrow directions beside it (a stale record once stalled every cluster run).
+        fault = (
+            f'{RECORD}: accounts {accounts!r} is not a map of research account -> list of task names; no research '
+            'account borrows until it is rewritten with `dev_lab.dev.hpcaccount allocate --until <utc> '
+            '--assign <account>=<task>` (or `allocate --clear`)'
+        )
+        return Allocation(expires, sessions, borrow, {}, fault)
+    return Allocation(expires, sessions, borrow, {str(k): frozenset(map(str, v)) for k, v in accounts.items()})
 
 
 def render(allocation: Allocation) -> str:
@@ -130,9 +150,16 @@ def render(allocation: Allocation) -> str:
         name: {k: v for k, v in asdict(session).items() if k not in {'name', 'fixed'} and v is not None}
         for name, session in sorted(allocation.sessions.items())
     }
-    record = {'expires': allocation.expires.astimezone(UTC).isoformat(), 'sessions': sessions}
+    expires = allocation.expires
+    record: dict[str, object] = {} if expires is None else {'expires': expires.astimezone(UTC).isoformat()}
+    record |= {'sessions': sessions}
     record |= {'borrow': sorted(allocation.borrow)} if allocation.borrow else {}
-    record |= {'accounts': dict(sorted(allocation.accounts.items()))} if allocation.accounts else {}
+    for account, tasks in allocation.accounts.items():
+        if not isinstance(tasks, frozenset) or not all(isinstance(t, str) and t for t in tasks):
+            msg = f'{RECORD}: account {account!r} -> {tasks!r} is not a set of task names; write each with --assign'
+            raise TypeError(msg)
+    accounts = {account: sorted(tasks) for account, tasks in sorted(allocation.accounts.items()) if tasks}
+    record |= {'accounts': accounts} if accounts else {}
     return json.dumps(record, indent=2)
 
 
@@ -141,32 +168,32 @@ def borrowing(record: str | None, *, now: datetime) -> frozenset[str]:
     if record is None:
         return frozenset()
     allocation = parse(record)
-    return allocation.borrow if now < allocation.expires else frozenset()
+    return allocation.borrow if allocation.in_force(now) else frozenset()
 
 
-def assignment(record: str | None, account: str, *, now: datetime) -> tuple[str, str]:
-    """``(task, why)``: the task *record* assigns research *account* to at *now*, else ``''`` and why it is none.
+def assignment(record: str | None, account: str, *, now: datetime) -> tuple[frozenset[str], str]:
+    """``(tasks, why)``: the tasks *record* assigns research *account* to at *now*, else none and why.
 
     *why* is ``unassigned`` (no record, or the record names no such account) or ``expired``.
     """
     if record is None:
-        return '', 'unassigned'
+        return frozenset(), 'unassigned'
     allocation = parse(record)
-    task = allocation.accounts.get(account, '')
-    if not task:
-        return '', 'unassigned'
-    return (task, '') if now < allocation.expires else ('', 'expired')
+    tasks = allocation.accounts.get(account, frozenset())
+    if not tasks:
+        return frozenset(), allocation.fault or 'unassigned'
+    return (tasks, '') if allocation.in_force(now) else (frozenset(), 'expired')
 
 
-def parse_assigns(words: Sequence[str]) -> dict[str, str]:
-    """``account=task`` words into the record's ``accounts`` map; a word without both halves is refused."""
-    accounts = {}
+def parse_assigns(words: Sequence[str]) -> dict[str, frozenset[str]]:
+    """``account=task`` words into an ``accounts`` map, each account's tasks gathered; a half-word is refused."""
+    accounts: dict[str, frozenset[str]] = {}
     for word in words:
         account, _, task = word.partition('=')
         if not account or not task:
-            msg = f'{word!r}: write each assignment as <research account>=<task slug>'
+            msg = f'{word!r}: write each assignment as <research account>=<task>'
             raise ValueError(msg)
-        accounts[account] = task
+        accounts[account] = accounts.get(account, frozenset()) | {task}
     return accounts
 
 
@@ -191,7 +218,7 @@ def session_for(name: str | None, record: str | None, *, now: datetime) -> Sessi
     if record is None:
         return Session(name)
     allocation = parse(record)
-    if now >= allocation.expires:
+    if not allocation.in_force(now):
         return Session(name)
     if name in allocation.sessions:
         return allocation.sessions[name]
@@ -204,6 +231,10 @@ def recorded() -> bytes | None:
     for point in entry_points(group=READER):
         return point.load()()
     return None
+
+
+#: Faults :func:`resolve` has reported: each is said once per process.
+_REPORTED: set[str] = set()
 
 
 def resolve(machine: Machine, read: Callable[[], bytes | None] | None = None) -> Machine:
@@ -219,6 +250,9 @@ def resolve(machine: Machine, read: Callable[[], bytes | None] | None = None) ->
     except OSError, ValueError:
         held = None
     text = None if held is None else held.decode('utf-8')
+    if text is not None and (fault := parse(text).fault) and fault not in _REPORTED:
+        _REPORTED.add(fault)
+        sys.stderr.write(f'[allocation] {fault}\n')
     return replace(machine, session=session_for(session.name, text, now=datetime.now(UTC)))
 
 

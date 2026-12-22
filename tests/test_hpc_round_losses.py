@@ -103,7 +103,22 @@ def test_a_near_limit_signal_keeps_the_out_of_memory_bisection() -> None:
         _FOUR, {0: _NEAR}, cells, Measured.of({}), shards=[(0, 1)], walls=[5.0], limit_mb={0: _LIMIT_MB}
     )
     assert cells == {}
-    assert pending == [['f.py::ok', 'f.py::crash'], ['f.py::x', 'f.py::y']]
+    assert pending == [['f.py::ok'], ['f.py::crash', 'f.py::x'], ['f.py::y']], 'the id it cut alone, the rest halved'
     assert killed
     lost = round_losses(_FOUR, {0: _NEAR}, shards=[(0, 1)], walls=[5.0], states={}, limit_mb={0: _LIMIT_MB})
     assert [(one['id'], one['kind']) for one in lost] == [('f.py::ok', 'out_of_memory')]
+
+
+def test_the_id_a_kill_cut_runs_alone_next_and_only_the_others_are_halved() -> None:
+    """2026-12-22: one test died in every round of a 1412-id item, and halving took ten rounds to isolate it."""
+    ids = [f'g.py::t{n}' for n in range(9)]
+    stream = '{"id": "g.py::t0", "status": "ok", "s": 1}\n{"start": "g.py::t4"}\n'
+    cells: dict[str, dict[str, object]] = {}
+    pending, _, _ = fold([{'ids': ids}], {0: stream}, cells, Measured.of({}), shards=[(0, 1)], walls=[5.0])
+    assert pending == [
+        ['g.py::t4'],
+        ['g.py::t1', 'g.py::t2', 'g.py::t3', 'g.py::t5'],
+        ['g.py::t6', 'g.py::t7', 'g.py::t8'],
+    ]
+    unnamed, _, _ = fold([{'ids': ids[1:5]}], {0: ''}, {}, Measured.of({}), shards=[(0, 1)], walls=[5.0])
+    assert unnamed == [ids[1:3], ids[3:5]], 'PLANTED CONTROL: a kill that names no id halves the item'

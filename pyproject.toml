@@ -100,6 +100,11 @@ extras = ["units", "paths", "io", "structured", "viz", "viz-mpl"]
 # itself: the venv must import lab_commons.envkey to report its env key.
 [tool.lab_commons.hpc]
 
+# The security scan's declared differences (dev_lab.dev.forgesecurity). User ruling integrator D186 (2026-12-22): accepted while
+# no fixed pillow is released; remove this row once one is locked.
+[tool.dev_lab.security]
+accepted = { GHSA-rr9w-vmjp-9cg9 = "pillow <= 13.0.0, no fixed release: ImageMath integer divide/modulo by -1 can crash; this repo uses no ImageMath" }
+
 # The run record's root (dev_lab.dev.platformparts).
 [tool.dev_lab.parts]
 output = "output/logs"

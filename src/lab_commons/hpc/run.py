@@ -39,11 +39,13 @@ only what is still unfinished after that is ``INFRA``. An item that closed witho
 recorded it ``PENDING``: never reported.
 
 AN ``OUT_OF_MEMORY`` BISECTS, IT NEVER OUTGROWS EVERY GRANT. ISOLATE BEFORE GROWING: a killed item of several
-ids is halved and re-run at the SAME ask (:func:`lab_commons.hpc.gather.held_after`); the round after asks twice
+ids re-runs at the SAME ask, the id it cut alone and the rest halved (:func:`lab_commons.hpc.records.fold`,
+:func:`lab_commons.hpc.gather.held_after`); the round after asks twice
 the memory only for a LONE id killed alone (:func:`lab_commons.hpc.gather.grown_after`; an id that then finishes
-is back at its peak), HELD TO the most any grant gives (:func:`lab_commons.hpc.plan.grantable_gb`), and OOM
-rounds are not counted against :data:`RETRIES` while that ceiling exists: each one either grows the ask toward it or
-halves the killed items, so they end. A lone test still killed at the ceiling is ``failed`` by id
+is back at its peak), HELD TO the most any grant gives (:func:`lab_commons.hpc.plan.grantable_gb`), and an id
+descended from an OOM-killed item is retried past :data:`RETRIES`, ceiling or none
+(:func:`lab_commons.hpc.gather.retried`): each round either grows its ask or halves its item, so it ends. A lone
+test still killed at the ceiling is ``failed`` by id
 (:func:`lab_commons.hpc.records.fold`); so is a lone test killed for memory in :data:`OOM_ROUNDS` rounds
 below it (:func:`lab_commons.hpc.gather.oom_bounded`; motronics ca127cc9f5: 7 ids killed at ~435 MB in rounds
 3-11 and the run never closed). A round that NO GRANT CAN TAKE settles at once: its ids are
@@ -93,6 +95,7 @@ from lab_commons.hpc.shell import (
     ENTRY_MODULE,
     ENV,
     ITEM_MODULE,
+    TASK_CARGO_TARGET,
     RunSpec,
     facts,
     group_items,
@@ -116,6 +119,7 @@ __all__ = [
     'admission',
     'admission_lock',
     'cancel_run',
+    'drop_state',
     'item_seconds',
     'load_state',
     'plan_first_round',
@@ -191,6 +195,11 @@ def save_state(run: Runner, state: dict[str, Any]) -> None:
     """Write *state* to its run's ``state.json`` on the cluster *run* reaches."""
     where = _state_dir(state['sha'], state['platform'])
     run(f'mkdir -p {where} && cat > {where}/state.json', json.dumps(state))
+
+
+def drop_state(run: Runner, state: Mapping[str, Any]) -> None:
+    """Remove *state*'s ``state.json``: a run that submitted no round is none, and a caller retrying it submits anew."""
+    run(f'rm -f {_state_dir(state["sha"], state["platform"])}/state.json', None)
 
 
 @contextmanager
@@ -322,7 +331,7 @@ def submit_round(
     job = JobSpec(
         name=job_name(sha, state['platform']),
         workdir=run_tree(sha),
-        setup=(ENV,),
+        setup=(ENV, TASK_CARGO_TARGET) if entry else (ENV,),
         entry=f'{ENTRY_MODULE if entry else ITEM_MODULE}:run',
     )
     config = Config(job=job, cost=cost, policy=policy)
@@ -347,7 +356,6 @@ def submit_round(
         'job_ids': job_ids,
         'shards': len(whole.shards),
         'bands': bands,
-        'ceiling': grantable is not None,  # an OOM round is not counted against RETRIES while a ceiling exists
     }
 
 
@@ -512,9 +520,9 @@ def plan_first_round(
         raise NotSubmitted(_prep_refusal(state, said, where))
     told = facts(said['built'])
     if not told.get('env'):
-        msg = (
-            f'the venv built for {state["sha"][:12]} on {where} reported no env hash (lab_commons.envkey is not '
-            'importable there), so its part could never be carried; nothing was submitted'
+        msg = (  # the cause and its door lead: a forge status keeps only the first ~139 characters of this
+            'no env hash: lab_commons.envkey is not importable in the venv, so no part could be carried -- relock '
+            f'the repo onto a lab-commons that ships it; built for {state["sha"][:12]} on {where}, nothing submitted'
         )
         raise NotSubmitted(msg)
     collected = said['collected']
