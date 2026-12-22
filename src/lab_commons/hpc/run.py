@@ -39,7 +39,8 @@ only what is still unfinished after that is ``INFRA``. An item that closed witho
 recorded it ``PENDING``: never reported.
 
 AN ``OUT_OF_MEMORY`` BISECTS, IT NEVER OUTGROWS EVERY GRANT. ISOLATE BEFORE GROWING: a killed item of several
-ids is halved and re-run at the SAME ask (:func:`lab_commons.hpc.gather.held_after`); the round after asks twice
+ids re-runs at the SAME ask, the id it cut alone and the rest halved (:func:`lab_commons.hpc.records.fold`,
+:func:`lab_commons.hpc.gather.held_after`); the round after asks twice
 the memory only for a LONE id killed alone (:func:`lab_commons.hpc.gather.grown_after`; an id that then finishes
 is back at its peak), HELD TO the most any grant gives (:func:`lab_commons.hpc.plan.grantable_gb`), and an id
 descended from an OOM-killed item is retried past :data:`RETRIES`, ceiling or none
