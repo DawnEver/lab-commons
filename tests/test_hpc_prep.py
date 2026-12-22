@@ -225,6 +225,24 @@ def test_a_prep_waits_behind_the_live_prep_that_builds_the_same_key(tmp_path: Pa
     assert _planted(tmp_path, spec, live='902')[1] == '--parsable prep.sbatch', 'a built key needs no builder'
 
 
+def test_two_env_keys_of_one_account_are_never_built_at_once(tmp_path: Path) -> None:
+    """Uv compiles a git dependency inside the one cache's checkout, so ANY two env builds must not meet.
+
+    Measured 2026-12-22: ``extern location for pyo3 does not exist`` under ``cache/uv/git-v2/checkouts/.../target``.
+    PLANTED CONTROL: a prep whose env is stamped builds none, and waits for no other env's build.
+    """
+    first = _spec()
+    other = dataclasses.replace(
+        first, sha='b' * 40, builds=dataclasses.replace(first.builds, env_key='k2', native_key='n2')
+    )
+    assert _planted(tmp_path, first, live='') == ('902', '--parsable prep.sbatch')
+    assert _planted(tmp_path, other, live='902')[1] == '--parsable --dependency=afterany:902 prep.sbatch'
+    (tmp_path / 'envs' / 'k2').mkdir()
+    (tmp_path / 'envs' / 'k2' / '.lab-ci-installed').touch()
+    third = dataclasses.replace(other, builds=dataclasses.replace(other.builds, native_key='n3'))
+    assert _planted(tmp_path, third, live='902')[1] == '--parsable prep.sbatch'
+
+
 class _Login:
     """The account's login shell as the cron tick sees it: Slurm's queue and accounting, and the job files."""
 
