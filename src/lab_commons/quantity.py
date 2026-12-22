@@ -26,7 +26,9 @@ directions, so everything below it holds absolute, linear SI:
   "lab_commons.quantity"``): affine units (``degC``) through pint; GAUGE when *reference* is a float -- the
   absolute SI reference the gauge value is relative to; DECIBELS (``dB``, ``dBA``) when *reference* is the pair
   ``(level, scale)`` -- ``level * 10**(dB / scale)``, scale 20 for a field quantity and 10 for a power;
-- :func:`display` writes an SI value back in the unit a reader chose.
+- :func:`display` writes an SI value back in the unit a reader chose;
+- :func:`symbol` writes a unit as a reader reads it (``"W/m**2"`` -> ``W/m²``): the one rule of every figure, table and
+  client, so no program keeps a list of units and their symbols.
 
 WHERE PINT COMES FROM. The registry is pint's application registry (:func:`registry`), one per process, so every
 quantity in the family agrees; pint's own definitions are the vocabulary (``rpm`` included). Pint is imported inside
@@ -56,6 +58,7 @@ __all__ = [
     'parse_si',
     'refuse_renamed',
     'registry',
+    'symbol',
     'to_si',
 ]
 
@@ -108,6 +111,61 @@ def form(number: float, unit: str) -> str:
 
 #: The logarithmic units: converted against a ``(level, scale)`` reference here, never by pint.
 DECIBELS: Final = frozenset({'dB', 'dBA'})
+
+
+#: The unit names whose symbol is not their own spelling; every other name is its symbol.
+_SYMBOLS: Final[Mapping[str, str]] = {
+    'degC': '°C',
+    'degF': '°F',
+    'deg': '°',
+    'percent': '%',
+    'dimensionless': '',
+}
+#: ``u`` before one of these is the prefix micro, an ASCII spelling of ``µ`` (never the first letter of a name).
+_MICRO: Final = re.compile(r'^u(?=(?:m|s|g|A|V|W|H|F|C|N|J|L|S|T|Pa|Wb|ohm)$)')
+_OHM: Final = re.compile(r'ohm$')
+_UNIT_TOKEN: Final = re.compile(
+    r'\s*(?:(?P<power>(?:\*\*|\^)\s*(?P<exponent>-?\d+))|(?P<name>[^\W\d_]+|\d+|%)|(?P<sign>[*/()]))'
+)
+_SUPERSCRIPTS: Final = str.maketrans('-0123456789', '⁻⁰¹²³⁴⁵⁶⁷⁸⁹')
+
+
+def symbol(unit: str) -> str:
+    """*unit*, as pint reads it, written as a reader reads it: ``symbol('W/(m**2*K)') == 'W/(m²·K)'``.
+
+    A product is a middle dot, a power a superscript, a quotient as written; a name is its own symbol but for the few
+    of :data:`_SYMBOLS`, a trailing ``ohm`` (``mohm`` -> ``mΩ``) and the prefix ``u`` (``um`` -> ``µm``). A pure number
+    has no symbol: ``dimensionless`` is ``''``.
+
+    Raises:
+        QuantityRefused: *unit* is no expression of names, ``*``, ``/``, ``**`` and parentheses.
+
+    """
+    text = unit.strip()
+    written: list[str] = []
+    at, depth, named = 0, 0, False  # *named*: the last thing read is an operand, so an operator may follow
+    while at < len(text):
+        token = _UNIT_TOKEN.match(text, at)
+        sign = token['sign'] if token else None
+        if token is None or named == (token['name'] is not None or sign == '('):
+            raise QuantityRefused(_unread(unit, text[at:]))
+        depth += {'(': 1, ')': -1}.get(sign or '', 0)
+        if depth < 0:
+            raise QuantityRefused(_unread(unit, text[at:]))
+        if token['power']:
+            written.append(token['exponent'].translate(_SUPERSCRIPTS))
+        elif name := token['name']:
+            written.append(_SYMBOLS.get(name, _OHM.sub('Ω', _MICRO.sub('µ', name))))
+        else:
+            written.append('·' if sign == '*' else str(sign))
+        named, at = sign not in {'*', '/', '('}, token.end()
+    if text and (not named or depth):
+        raise QuantityRefused(_unread(unit, 'its end'))
+    return ''.join(written)
+
+
+def _unread(unit: str, where: str) -> str:
+    return f'unit {unit!r} cannot be read at {where!r}: write unit names joined by *, / and **, such as "W/m**2"'
 
 
 def registry():  # noqa: ANN201 -- pint's registry type is pint's, imported only here
