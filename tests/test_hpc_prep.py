@@ -32,9 +32,10 @@ from lab_commons.hpc.prep import (
     submit_env_prep,
     submit_line,
 )
-from lab_commons.hpc.run import submit_run
+from lab_commons.hpc.run import NoRoom, load_state, submit_run
 from lab_commons.hpc.shell import RunSpec, build_script, cache_lock, collect_command
 from lab_commons.hpc.sshgate import locked
+from lab_commons.hpc.tree import NotSubmitted
 
 #: What only a build or a collection runs; the login node must never be sent one.
 _BUILDING = (
@@ -477,3 +478,27 @@ def test_the_prep_declaration_reads_quantities_and_refuses_a_bad_one() -> None:
     for bad in ('{ mem = 16 }', '{ mem = "16 s" }', '{ cpus = 0 }', '{ memory = "16 GiB" }', '"16 GiB"'):
         with pytest.raises(InvalidDeclaration, match='prep'):
             read_builds(_declaring(bad))
+
+
+def test_a_failed_prep_leaves_no_run_to_adopt_so_a_retry_builds_afresh() -> None:
+    """A run whose prep failed is no run: its state goes when the failure is said.
+
+    Measured 2026-12-22 (one commit's cargo part, released for a failed env build): the retry found the old job id in
+    ``state.json``, adopted that dead prep and read its failure again -- no retry could ever build.
+    PLANTED CONTROL: want of room keeps the state, so the next gather plans round 0 on the finished prep.
+    """
+    failing = FakeRunCluster(build_fails=True)
+    submit_run(_spec(), MACHINE, lambda _g: failing, policy=POLICY, stamp='t0')
+    runners = {g.account: failing for g in MACHINE.grants}
+    assert load_state(SHA, BASE, MACHINE, runners)[0]['prep_job']
+    with pytest.raises(NotSubmitted, match='the build for'):
+        _gather(failing)
+    with pytest.raises(RuntimeError, match='was submitted on any grant'):
+        load_state(SHA, BASE, MACHINE, runners)
+
+    full = FakeRunCluster()
+    submit_run(_spec(), MACHINE, lambda _g: full, policy=POLICY, stamp='t0')
+    full.held = '@@@ queued\n' + 'free\n' * 100  # the QOS has no submit left
+    with pytest.raises(NoRoom):
+        _gather(full)
+    assert load_state(SHA, BASE, MACHINE, {g.account: full for g in MACHINE.grants})[0]['prep_job']

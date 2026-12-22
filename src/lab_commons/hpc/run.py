@@ -117,6 +117,7 @@ __all__ = [
     'admission',
     'admission_lock',
     'cancel_run',
+    'drop_state',
     'item_seconds',
     'load_state',
     'plan_first_round',
@@ -192,6 +193,11 @@ def save_state(run: Runner, state: dict[str, Any]) -> None:
     """Write *state* to its run's ``state.json`` on the cluster *run* reaches."""
     where = _state_dir(state['sha'], state['platform'])
     run(f'mkdir -p {where} && cat > {where}/state.json', json.dumps(state))
+
+
+def drop_state(run: Runner, state: Mapping[str, Any]) -> None:
+    """Remove *state*'s ``state.json``: a run that submitted no round is none, and a caller retrying it submits anew."""
+    run(f'rm -f {_state_dir(state["sha"], state["platform"])}/state.json', None)
 
 
 @contextmanager

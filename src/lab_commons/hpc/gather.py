@@ -37,6 +37,7 @@ from lab_commons.hpc.run import (
     RETRIES,
     NoRoom,
     admission,
+    drop_state,
     load_state,
     plan_first_round,
     prep_active,
@@ -47,6 +48,7 @@ from lab_commons.hpc.run import (
 from lab_commons.hpc.sacct import shard_clock
 from lab_commons.hpc.slurm import Snapshot
 from lab_commons.hpc.testcells import TestCell
+from lab_commons.hpc.tree import NotSubmitted
 from lab_commons.outcomes import Cell, Reason, Status
 
 __all__ = ['gather_run', 'grown_after', 'held_after', 'oom_bounded', 'rethrottled', 'retried']
@@ -264,11 +266,19 @@ def _after_prep(
     """Pending while the prep job is in Slurm; then round 0 submitted (pending) or the record (all carried).
 
     No room for round 0 raises :class:`~lab_commons.hpc.run.NoRoom` (capacity: released RETRYABLE, so a host with
-    room takes the part), as a refused submit always did.
+    room takes the part), as a refused submit always did, and keeps the finished prep. Any other refusal is the prep's
+    own failure: its state is dropped (:func:`~lab_commons.hpc.run.drop_state`), else a retry would adopt the dead job
+    and read the same failure for ever (measured 2026-12-22); its step outputs stay in the prep directory.
     """
     if prep_active(home, state):
         return None
-    plan_first_round(state, runners, machine, cost=cost, policy=policy, carry=carry)
+    try:
+        plan_first_round(state, runners, machine, cost=cost, policy=policy, carry=carry)
+    except NoRoom:
+        raise
+    except NotSubmitted:
+        drop_state(home, state)
+        raise
     save_state(home, state)
     return state.get('record')
 
