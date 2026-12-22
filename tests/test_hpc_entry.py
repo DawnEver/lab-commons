@@ -190,6 +190,8 @@ def test_gather_records_each_entry_item_as_a_cell_named_by_its_node(tmp_path: Pa
     script = fake.scripts[0]
     target = script.index('CARGO_TARGET_DIR="$PWD/output/cache/cargo/task-$SLURM_ARRAY_TASK_ID"')
     assert script.index('\ncd ') < target < script.index('lab_commons.hpc.worker'), 'each task builds in its own target'
+    debug = script.index('CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"')
+    assert target < debug < script.index('lab_commons.hpc.worker'), 'and without debug info'
 
 
 class _NodelessCluster(_EntryCluster):
