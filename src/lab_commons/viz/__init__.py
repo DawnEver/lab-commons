@@ -1051,7 +1051,8 @@ class Figure(Protocol):
         """Create a frame on this canvas and return it — the coordinate system the verbs draw on.
 
         ``rect`` is ``(left, bottom, width, height)`` in canvas fractions; ``None`` means THE CANVAS
-        DECIDES — with one exception: a frame that names no rect and shares an X axis is drawn OVER
+        DECIDES — several such frames are stacked in one column.
+        One exception: a frame that names no rect and shares an X axis is drawn OVER
         the frame it shares with, at that frame's rect, which is what a twin axis is. State a rect
         to lay a frame out anywhere else (a panel below, beside, or in a grid).
 

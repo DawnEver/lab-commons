@@ -155,6 +155,25 @@ def _place_3d(*, rect: Rect | None) -> _Placement:
     return _Placement(None if rect is None else _as_rect(rect), _THREE_D, None)
 
 
+#: The height one panel of a stack takes, title and labels included, as a fraction of a lone figure's height.
+_STACKED_PANEL: Final = 0.45
+#: The room a panel's ticks, x label and the next title take, in the same unit; the figure's two ends keep as much.
+_STACKED_ROOM: Final = 0.15
+
+
+def _stacked(count: int) -> tuple[tuple[Rect, ...], float]:
+    """Where the canvas puts the *count* frames that named no rect: one column, in creation order.
+
+    Returns:
+        A rect per frame, and how many times a lone figure's height the canvas is to be. The canvas GROWS
+        with its panels: many of them in the height of one is no more readable than one over another.
+
+    """
+    grown = max(1.0, count * _STACKED_PANEL)
+    room = _STACKED_ROOM / grown
+    return panel_rects(count, 1, left=0.125, right=0.9, bottom=room, top=1.0 - room / 2, vgap=room), grown
+
+
 def _as_rect(rect: Rect) -> Rect:
     """*rect* as four plain floats, refusing anything that is not four numbers."""
     if len(rect) != len(_RECT_FIELDS):

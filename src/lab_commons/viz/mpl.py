@@ -33,7 +33,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lab_commons.viz import Frame, FrameAxis, Style
-from lab_commons.viz._placement import Rect, _place, _place_3d
+from lab_commons.viz._placement import Rect, _place, _place_3d, _stacked
 from lab_commons.viz.mpl_frame import Animations, MplFrame
 from lab_commons.viz.mpl_frame_3d import MplFrame3D
 from lab_commons.viz.style import plot_style
@@ -273,6 +273,7 @@ class MplRenderer:
         self.figure.set_layout_engine('none')
         self._drawn: Iterator[int] = count()
         self._frames: list[MplFrame | MplFrame3D] = []
+        self._placed: list[MplFrame | MplFrame3D] = []
         self._animations: Animations = []
         self.fps = fps
         self.frame_axis: FrameAxis | None = None
@@ -302,7 +303,8 @@ class MplRenderer:
 
         A STATED RECT IS THE AXES' BOX, exactly, and a frame that named none gets the canvas's own
         panel — matplotlib's subplot geometry, with the room a normal plot leaves for its own labels
-        and title around it. Those are the two statements a producer can make, and they are drawn as
+        and title around it; several that named none are stacked in one column (:meth:`_stack`).
+        Those are the two statements a producer can make, and they are drawn as
         the two different things they are rather than as one rectangle with a default.
 
         A TWIN IS BUILT BY ``Axes.twinx()`` RATHER THAN BY A SECOND ``add_axes`` AT THE SAME RECT.
@@ -327,6 +329,8 @@ class MplRenderer:
             animations=self._animations,
         )
         self._frames.append(frame)
+        if placement.rect is None and placement.twin_of is None:
+            self._stack(frame)
         return frame
 
     def frame_3d(self, *, rect: Rect | None = None) -> MplFrame3D:
@@ -361,7 +365,25 @@ class MplRenderer:
             animations=self._animations,
         )
         self._frames.append(frame)
+        if placement.rect is None:
+            self._stack(frame)
         return frame
+
+    def _stack(self, frame: MplFrame | MplFrame3D) -> None:
+        """Place *frame* among those the canvas places: a lone one keeps matplotlib's panel, several form a column.
+
+        The figure takes the height the column needs. An axes moved by ``set_position`` leaves the layout, which a
+        tight save reads to find what to keep, so it is put back.
+        """
+        self._placed.append(frame)
+        if len(self._placed) == 1:
+            return
+        rects, grown = _stacked(len(self._placed))
+        width, height = self.style.figure_size
+        self.figure.set_size_inches(width, height * grown)
+        for placed, rect in zip(self._placed, rects, strict=True):
+            placed.axes.set_position(rect)
+            placed.axes.set_in_layout(True)
 
     @property
     def frames(self) -> tuple[MplFrame | MplFrame3D, ...]:
