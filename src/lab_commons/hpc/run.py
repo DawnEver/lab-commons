@@ -95,6 +95,7 @@ from lab_commons.hpc.shell import (
     ENTRY_MODULE,
     ENV,
     ITEM_MODULE,
+    TASK_CARGO_DEBUG,
     TASK_CARGO_TARGET,
     RunSpec,
     facts,
@@ -331,7 +332,7 @@ def submit_round(
     job = JobSpec(
         name=job_name(sha, state['platform']),
         workdir=run_tree(sha),
-        setup=(ENV, TASK_CARGO_TARGET) if entry else (ENV,),
+        setup=(ENV, TASK_CARGO_TARGET, TASK_CARGO_DEBUG) if entry else (ENV,),
         entry=f'{ENTRY_MODULE if entry else ITEM_MODULE}:run',
     )
     config = Config(job=job, cost=cost, policy=policy)
