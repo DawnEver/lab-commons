@@ -10,6 +10,7 @@ import pytest
 
 from lab_commons.compute import store as store_module
 from lab_commons.compute.store import (
+    LOOKUPS,
     RECORD,
     ArrivalMismatch,
     Nondeterministic,
@@ -260,8 +261,31 @@ def test_a_tombstone_makes_a_get_miss_with_its_reason_and_a_reput_records(tmp_pa
     assert store.get(UNIT) == again
     assert again.files['solved.ans'].read_bytes() == b'new'
     history = store.history(UNIT)
-    assert [t.reason for t, _ in history] == ['mesh was too coarse']
-    assert history[0][1].files['solved.ans'].read_bytes() == b'old'  # nothing deleted
+    assert [t.reason for t in history] == ['mesh was too coarse']
+    assert history[0].result_hash == first.record.result_hash
+
+
+def test_a_drop_frees_the_buried_bytes_and_keeps_only_its_tombstone(tmp_path: Path) -> None:
+    """B119: a dropped result is regenerable, so the store shrinks by its bytes; the tombstone stays."""
+    store = ResultStore(tmp_path / 'store')
+
+    def held() -> int:
+        return sum(one.stat().st_size for one in store.root.rglob('*') if one.is_file() and one.name != LOOKUPS)
+
+    store.put_files({'solved.ans': b'x' * 100_000}, record_for())
+    before = held()
+    store.invalidate(UNIT, 'regenerable', host='h1')
+    assert before - held() >= 100_000
+    assert not list(store.root.rglob('solved.ans'))
+    assert isinstance(store.get(UNIT), Tombstone)
+
+
+def test_a_read_only_payload_is_freed_by_a_drop(tmp_path: Path) -> None:
+    store = ResultStore(tmp_path / 'store')
+    put = store.put_files({'solved.ans': b'old'}, record_for())
+    put.files['solved.ans'].chmod(0o400)
+    store.invalidate(UNIT, 'regenerable', host='h1')
+    assert not list(store.root.rglob('solved.ans'))
 
 
 def test_a_tombstone_on_one_host_is_seen_on_another(tmp_path: Path) -> None:

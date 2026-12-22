@@ -96,7 +96,7 @@ def test_a_write_that_cannot_keep_the_floor_is_refused_by_name(volume: Volume) -
 
 
 def test_an_evicted_result_is_a_miss_never_a_tombstone_and_graves_are_kept(volume: Volume) -> None:
-    store = ResultStore(volume.sized(10 * PAYLOAD), free_floor=Floor(int(PAYLOAD * 6.5)))
+    store = ResultStore(volume.sized(10 * PAYLOAD), free_floor=Floor(PAYLOAD * 8))
     put(store, 0)
     grave = store.invalidate(unit(0), 'wrong deck', host='h1')
     put(store, 0)

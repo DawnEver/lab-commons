@@ -10,8 +10,13 @@ is new, was invalidated (with the tombstone's reason) or was evicted.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
+import pytest
+from test_compute_store import Shared
+
+from lab_commons.compute import store as store_module
 from lab_commons.compute.model import Demand
 from lab_commons.compute.store import LOOKUPS, Record, Result, ResultStore
 from lab_commons.compute.unit import Engine, Unit
@@ -102,3 +107,60 @@ def test_lookups_reads_the_log_back_in_order(tmp_path: Path) -> None:
     store.lookup(unit, {})
     assert list(store.lookups()) == _lines(store)
     assert [line['cache.result'] for line in store.lookups()] == ['miss', 'hit']
+
+
+def test_a_run_of_misses_reads_each_seen_unit_once_and_never_fsyncs_its_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # B88: a 72-pose run spent 38.5 s reopening every seen unit's facts on each miss and fsynced each new one.
+    store = ResultStore(tmp_path / 'store')
+    reads: list[Path] = []
+    fsyncs: list[int] = []
+    real_read, real_fsync = Path.read_text, os.fsync
+    monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: reads.append(self) or real_read(self, *a, **k))
+    monkeypatch.setattr(os, 'fsync', lambda fd: fsyncs.append(fd) or real_fsync(fd))
+    misses = 20
+    for rpm in range(misses):
+        assert store.lookup(_unit(rpm=float(rpm)), {}) is None
+    assert not [p for p in reads if '.facts' in p.parts]
+    assert not fsyncs
+    assert _lines(store)[-1]['cache.miss.changed'] == ['params.rpm']
+
+
+def test_facts_written_by_another_process_are_read_when_the_lineage_moves(tmp_path: Path) -> None:
+    store = ResultStore(tmp_path / 'store')
+    store.lookup(_unit(rpm=1.0), {})
+    # Plain file IO, as another process writes it: this process's view of the lineage never hears of the unit.
+    (lineage,) = (store.root / '.facts').iterdir()
+    other = _unit('2', rpm=1.0).identity({})
+    (lineage / f'{other.key}.json').write_text(other.canonical, encoding='utf-8')
+    assert store.lookup(_unit('2', rpm=5.0), {}) is None
+    assert _lines(store)[-1]['cache.miss.changed'] == ['params.rpm']
+
+
+def test_a_miss_reads_the_shared_tiers_graves_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = Shared(tmp_path / 'forge')
+    asked: list[str] = []
+    real = shared.graves
+    monkeypatch.setattr(shared, 'graves', lambda unit_hash: asked.append(unit_hash) or real(unit_hash))
+    assert ResultStore(tmp_path / 'store', shared=shared).lookup(_unit(), {}) is None
+    assert asked == [_unit().unit_hash({})]
+
+
+def test_a_concurrent_lookup_whose_facts_file_is_held_open_keeps_the_installed_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses replacing a file a reader holds open; two lookups of one unit write the same facts (B108)."""
+    store = ResultStore(tmp_path / 'store')
+    unit = _unit()
+    store.lookup(unit, {})
+    real = store_module.atomic_write
+
+    def held_open(target: Path, data: bytes) -> Path:
+        if target.is_file():
+            raise PermissionError(13, 'held open', str(target))
+        return real(target, data)
+
+    monkeypatch.setattr(store_module, 'atomic_write', held_open)
+    monkeypatch.setattr(store_module, '_SEEN', {})
+    assert store.lookup(unit, {}) is None
