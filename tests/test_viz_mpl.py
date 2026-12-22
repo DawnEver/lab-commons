@@ -520,3 +520,18 @@ def test_a_stated_rect_keeps_its_place_beside_a_frame_the_canvas_places() -> Non
     assert stated.axes.get_position().bounds == pytest.approx((0.6, 0.6, 0.3, 0.3))
     assert tuple(renderer.figure.get_size_inches()) == renderer.style.figure_size
     renderer.close()
+
+
+def test_a_constant_carrying_round_off_is_drawn_as_a_constant(tmp_path: Path) -> None:
+    """The axis reads the value, not the round-off; a small real change and a stated limit keep theirs."""
+    renderer = viz_mpl.MplRenderer()
+    flat, moving, stated = (renderer.frame() for _ in range(3))
+    flat.draw_line(Series([0.0, 1.0, 2.0], [6.0, 6.0 + 1e-12, 6.0]))
+    moving.draw_line(Series([0.0, 1.0, 2.0], [6.0, 6.0 + 1e-6, 6.0]))
+    stated.draw_line(Series([0.0, 1.0, 2.0], [6.0, 6.0 + 1e-12, 6.0]))
+    stated.set_limits(y=(0.0, 12.0))
+    renderer.save(tmp_path / 'flat.png')
+    assert flat.axes.get_ylim() == pytest.approx((5.7, 6.3))
+    low, high = moving.axes.get_ylim()
+    assert high - low < 1e-5
+    assert stated.axes.get_ylim() == (0.0, 12.0)

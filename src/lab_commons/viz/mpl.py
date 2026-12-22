@@ -20,6 +20,7 @@ would be a policy nobody could check.
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Iterator
 from itertools import count
@@ -184,6 +185,26 @@ def enable_interactive_backend() -> bool:
 def is_interactive_backend() -> bool:
     """True when the LIVE matplotlib backend is a GUI (showable) backend right now."""
     return mpl.get_backend().lower() not in _NONINTERACTIVE_BACKENDS
+
+
+#: A range narrower than this share of its own values holds round-off alone: what it plots is constant.
+_FLAT = 1e-9
+
+
+def _widen_flat_axes(figure: Figure) -> None:
+    """Show a constant that carries round-off as the constant it is: 5 % either side, not round-off wide.
+
+    matplotlib widens a range only when it is exactly empty, so a 6 V trace moving by 1e-12 V was drawn on an axis
+    reading "0" at an offset of ``1e-11+6``. A limit a producer stated is left alone.
+    """
+    for axes in figure.axes:
+        for low, high, scaled, limit in (
+            (*axes.dataLim.intervalx, axes.get_autoscalex_on(), axes.set_xlim),
+            (*axes.dataLim.intervaly, axes.get_autoscaley_on(), axes.set_ylim),
+        ):
+            size = max(abs(low), abs(high))
+            if scaled and math.isfinite(size) and 0.0 < high - low <= _FLAT * size:
+                limit(low - 0.05 * size, high + 0.05 * size)
 
 
 def show_or_save(
@@ -399,6 +420,7 @@ class MplRenderer:
         """
         if Path(path).suffix.lower() in _MOVIES:
             return self._animate(Path(path))
+        _widen_flat_axes(self.figure)
         return show_or_save(self.figure, path, dpi=self.style.dpi)
 
     def _animate(self, path: Path) -> Path:
@@ -431,6 +453,7 @@ class MplRenderer:
 
     def show(self, *, interactive: bool = True) -> None:
         """Display the figure, degrading to nothing when this box cannot open a window."""
+        _widen_flat_axes(self.figure)
         show_or_save(self.figure, None, interactive=interactive)
 
     def close(self) -> None:
