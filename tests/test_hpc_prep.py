@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,6 +30,7 @@ from lab_commons.hpc.prep import (
     prep_script,
     read_prep,
     submit_env_prep,
+    submit_line,
 )
 from lab_commons.hpc.run import submit_run
 from lab_commons.hpc.shell import RunSpec, build_script, cache_lock, collect_command
@@ -63,7 +67,8 @@ def test_submit_sends_the_login_node_only_writes_and_one_sbatch() -> None:
     state = submit_run(_spec(), MACHINE, lambda _g: fake, policy=POLICY, stamp='t0')
     sent = _login_text(fake)
     assert not [c for c in sent if any(word in c for word in (*_BUILDING, *_FETCHING))], 'no build, fetch or collect'
-    assert [c for c in sent if 'sbatch ' in c] == [f'cd {prep_dir(SHA, BASE)} && sbatch --parsable prep.sbatch']
+    (submit,) = [c for c in sent if 'sbatch ' in c]
+    assert f'cd {prep_dir(SHA, BASE)} ' in submit
     assert state['prep_job']['job_id'] == '4242'
     assert state['rounds'] == [], 'no test array before the collection exists'
     assert not fake.manifests
@@ -175,6 +180,48 @@ def test_the_prep_asks_the_allocated_plans_partition_and_account() -> None:
     for directive in ('--partition=shortq', '--account=acct', '--qos=q', '--mem=4096M', '--time=60'):
         assert f'#SBATCH {directive}\n' in script
     assert 'module load git\n' in script
+
+
+def _planted(root: Path, spec: RunSpec, live: str) -> tuple[str, str]:
+    """Run the real submit line of *spec* in a shell whose queue holds *live*; the id it said and sbatch's arguments."""
+    stubs = root / 'stubs'
+    stubs.mkdir(exist_ok=True)
+    asked = root / 'sbatch.argv'
+    tools = {
+        'squeue': f'for a in "$@"; do case " {live} " in *" $a "*) echo "$a" ;; esac; done',
+        'sbatch': 'echo "$@" > "$LAB_ROOT/sbatch.argv"; echo "$NEXT;cluster"',
+    }
+    for name, body in tools.items():
+        (stubs / name).write_text(f'#!/bin/sh\n{body}\n', encoding='utf-8', newline='\n')
+        (stubs / name).chmod(0o755)
+    (root / 'runs' / spec.sha / spec.part / 'prep').mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(
+        [shutil.which('bash') or 'bash', '-c', f'export LAB_ROOT="$PWD" PATH="$PWD/stubs:$PATH"; {submit_line(spec)}'],
+        cwd=root, capture_output=True, text=True, encoding='utf-8', check=True, env={**os.environ, 'NEXT': '902'},
+    )  # fmt: skip
+    return done.stdout.strip(), asked.read_text(encoding='utf-8').strip()
+
+
+def test_a_prep_waits_behind_the_live_prep_that_builds_the_same_key(tmp_path: Path) -> None:
+    """One key is never built on two nodes at once: a ``flock`` on the shared root does not stop another node.
+
+    Measured 2026-12-22 (one commit's base and cargo preps, two nodes, one cargo target): each compiled everything and
+    the first lost an rlib the second was replacing. ``afterany``: a first that failed leaves the second to build.
+    PLANTED CONTROLS: a recorded prep no longer queued, and a key already stamped, hold nobody.
+    """
+    for where in ('envs', 'native'):
+        (tmp_path / where).mkdir()
+    spec = _spec()
+    assert _planted(tmp_path, spec, live='') == ('902', '--parsable prep.sbatch'), 'the first prep of a key waits not'
+    assert (tmp_path / 'native' / 'n1.prep').read_text(encoding='utf-8').strip() == '902'
+    (tmp_path / 'envs' / 'k1.prep').write_text('901\n', encoding='utf-8')
+    assert _planted(tmp_path, spec, live='901')[1] == '--parsable --dependency=afterany:901 prep.sbatch'
+    assert _planted(tmp_path, spec, live='902')[1] == '--parsable --dependency=afterany:902 prep.sbatch', 'named once'
+    assert _planted(tmp_path, spec, live='7')[1] == '--parsable prep.sbatch', 'an ended prep holds nobody'
+    for built in ('envs/k1', 'native/n1'):
+        (tmp_path / built).mkdir()
+        (tmp_path / built / '.lab-ci-installed').touch()
+    assert _planted(tmp_path, spec, live='902')[1] == '--parsable prep.sbatch', 'a built key needs no builder'
 
 
 class _Login:
