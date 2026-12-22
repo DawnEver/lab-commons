@@ -1871,6 +1871,16 @@ def test_where_names_a_shard_no_array_task_answers_for_and_never_counts_it_done(
     assert 'no job' not in whole.describe()
 
 
+def test_a_running_shard_accounting_has_no_row_of_yet_is_running_and_not_missing_too() -> None:
+    """2026-12-22: 'running 5/5 done -3/5' of a round just started. PLANTED CONTROL: a shard in neither is missing."""
+    fake = _NoRowFor({0, 1})
+    _submit(fake)
+    shards = json.loads(fake.state)['current']['shards']
+    fake.queue = '2026-10-10T09:05:00\nRUNNING|None|shortq|2026-10-10T09:00:00|0\n'
+    progress = where(SHA, BASE, MACHINE, lambda _g: fake, policy=POLICY)
+    assert (progress.running, progress.missing, progress.done) == (1, (1,), shards - 2)
+
+
 def test_a_pend_past_the_threshold_beside_an_unnamed_idle_partition_names_the_requeue() -> None:
     fake = FakeRunCluster()
     _submit(fake)
