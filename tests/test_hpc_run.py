@@ -68,7 +68,6 @@ from lab_commons.hpc.shell import (
     ROOT,
     TIME,
     UV_CACHE_LOCK_FD,
-    UV_PRUNE,
     RunSpec,
     build_script,
     cache_dir,
@@ -1252,20 +1251,19 @@ def test_a_build_marks_its_tree_in_flight_before_the_env_step() -> None:
     assert script.index(f'cd "$LAB_ROOT"/runs/{SHA}/tree') < script.index(mark) < script.index('uv venv')
 
 
-def test_a_uv_cache_prune_never_fails_or_races_an_env_build() -> None:
-    """Concurrent env builds share ONE uv cache; its prune excludes every install and never fails the env.
+def test_no_build_prunes_the_shared_uv_cache() -> None:
+    """No build removes anything from the ONE uv cache: other nodes' builds are live in it.
 
-    Measured 2026-12-01 on ezxmw9 (``envs/41fdb805...log``, v1 #585 released ``no part log``): one build's extraction
-    lost ``cache/uv/.tmp7fharz/...`` to another's prune (``failed to open file ... No such file or directory``), and
-    the retry installed all 94 packages, then died on its own prune: ``Failed to prune cache at: .../cache/uv``.
+    Measured 2026-12-01: one build's extraction lost ``cache/uv/.tmp...`` to another's prune. Measured 2026-12-19 and
+    again 2026-12-21, after every build held ``$UV_CACHE_DIR.lock`` shared: a native build's ``metadata_directory``
+    vanished between uv's metadata and build-wheel steps. A lock file is not proven to exclude another node, so no
+    build prunes at all; the account's retention does, while no job of the account is queued or running.
     """
-    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=Builds(install='uv sync', env_key='k1')))
-    build = script[script.index('bash -eo pipefail -c') :]
-    assert f'flock -s {UV_CACHE_LOCK_FD}' in build, 'every install holds the cache lock SHARED: no prune runs under it'
-    assert build.index(f'flock -s {UV_CACHE_LOCK_FD}') < build.index('uv sync') < build.index(UV_PRUNE)
-    prune = next(line for line in build.splitlines() if UV_PRUNE in line)
-    assert f'flock -xn {UV_CACHE_LOCK_FD}' in prune, 'the prune runs only when no build holds the cache'
-    assert "} || true'" in prune, 'a prune is housekeeping: its failure never fails an installed env'
+    builds = Builds(install='uv sync', env_key='k1', native_key='n1', native_build='uv pip install ./rust')
+    script = build_script(RunSpec(sha=SHA, repo_url='u', builds=builds))
+    assert 'uv sync' in script, 'planted control: the script holds the env build'
+    assert 'uv cache' not in script
+    assert f'flock -s {UV_CACHE_LOCK_FD}' in script, 'a prune on this node still waits for the build'
 
 
 def test_a_native_build_holds_the_uv_cache_like_an_env_build() -> None:

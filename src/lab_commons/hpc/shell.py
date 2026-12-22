@@ -47,7 +47,6 @@ __all__ = [
     'PREP_LOG',
     'TIME',
     'UV_CACHE_LOCK_FD',
-    'UV_PRUNE',
     'RunSpec',
     'build_script',
     'cache_dir',
@@ -100,10 +99,6 @@ PREP_LOG: Final = '.lab-ci/prep.log'
 
 #: The prefix of a ``<step>=<seconds>s`` timing line -- printed AND appended to :data:`PREP_LOG`.
 TIME: Final = '@@@ time'
-
-#: Ends every env build: the cache keeps only what was built from source, never a resident copy of the
-#: downloads (a file is an HPC resource; the uv cache measured 43-48 k files per account, 2026-10-17).
-UV_PRUNE: Final = 'uv cache prune --ci -q'
 
 #: The fd of the uv cache's ONE lock (``$UV_CACHE_DIR.lock``): every install holds it shared, the prune exclusive
 #: and non-blocking -- measured 2026-12-01 (ezxmw9), a concurrent prune removed another build's extraction temp
@@ -444,7 +439,6 @@ def build_script(spec: RunSpec) -> str:
                         f'uv venv -q --allow-existing{python} "$E"',
                         _ACTIVATE,
                         builds.install,
-                        f'{{ flock -xn {UV_CACHE_LOCK_FD} && {UV_PRUNE}; }} || true',
                     ]
                 ),
             ),
