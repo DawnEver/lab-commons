@@ -16,7 +16,8 @@ recorded attempt with a DIFFERENT cell, or skipping an attempt number, is refuse
 
 Appends from several processes are safe (:func:`~lab_commons.outcomes.jsonl.append_line` locks each
 one), but the views are built from the file at open and from this object's own appends; a second
-writer's appends are not seen until the record is reopened.
+writer's appends are not seen until the record is reopened. A log whose every event names an identity
+of its own needs none of these views: :func:`append_first` writes to it without reading it.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ __all__ = [
     'FinalityError',
     'Record',
     'UnknownSchema',
+    'append_first',
     'migrate',
 ]
 
@@ -164,6 +166,22 @@ def _key(identity: Identity | str) -> str:
     return identity.key if isinstance(identity, Identity) else identity
 
 
+def _write(path: Path, event: Event) -> None:
+    """*event* as one durable line of the record at *path*."""
+    line = json.dumps(event.to_plain(), sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n'
+    append_line(path, line.encode())
+
+
+def append_first(path: Path, event: Event) -> None:
+    """Write *event*, the first of its kind for its identity, to the record at *path* without reading it.
+
+    For a log that only grows -- one line per call of a service -- where reading every earlier line to admit the next
+    costs more than the event. The CALLER vouches that the identity has no such event yet: nothing is checked, and an
+    outcome is written as attempt 1. One of an identity that may recur goes through :meth:`Record.append`.
+    """
+    _write(path, event if event.cell is None else replace(event, attempt=1))
+
+
 class Record:
     """The record at *path*: append events, read views, replay in order. See the module docstring."""
 
@@ -223,8 +241,7 @@ class Record:
         event = self._numbered(event)
         if not self._admit(event):
             return False
-        line = (json.dumps(event.to_plain(), sort_keys=True, separators=(',', ':'), allow_nan=False) + '\n').encode()
-        append_line(self.path, line)
+        _write(self.path, event)
         self._events.append(event)
         self._apply(event)
         return True

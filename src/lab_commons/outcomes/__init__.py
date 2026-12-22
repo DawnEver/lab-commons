@@ -28,6 +28,7 @@ from lab_commons.outcomes.record import (
     FinalityError,
     Record,
     UnknownSchema,
+    append_first,
 )
 from lab_commons.outcomes.status import Evidence, Family, Status
 
@@ -51,6 +52,7 @@ __all__ = [
     'Status',
     'TornRecord',
     'UnknownSchema',
+    'append_first',
     'canonical',
     'read_jsonl',
 ]
