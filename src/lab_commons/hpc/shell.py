@@ -128,6 +128,11 @@ _GIT: Final = shutil.which('git') or 'git'
 
 #: Enter the tree's environment (venv, source roots, native build) -- written by :func:`build_script`.
 ENV: Final = '. .lab-ci/env.sh'
+#: NO TWO TASKS OF AN ENTRY PART BUILD IN ONE CARGO TARGET. They share one tree, on several nodes at once, and cargo
+#: guards a target with ``flock``, which on the cluster's shared filesystem stops no other node (measured on Ada
+#: 2026-12-22): they overwrote each other's outputs, and every cargo part failed in another crate. A tool cache of the
+#: tree, so what clears a finished tree's caches clears it; set by the account's script, so a tree of any kit has it.
+TASK_CARGO_TARGET: Final = 'export CARGO_TARGET_DIR="$PWD/output/cache/cargo/task-$SLURM_ARRAY_TASK_ID"'
 
 #: The per-file collector's name on the cluster (:mod:`lab_commons.hpc.collect`).
 COLLECT_MODULE: Final = 'lab_ci_collect'

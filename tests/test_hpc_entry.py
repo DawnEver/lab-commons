@@ -187,6 +187,9 @@ def test_gather_records_each_entry_item_as_a_cell_named_by_its_node(tmp_path: Pa
     assert words == {'cargo fmt a/Cargo.toml': 'ok', 'cargo test a/Cargo.toml': 'rejected',
                      'cargo clippy a/Cargo.toml': 'error'}  # fmt: skip
     assert record['handed'] == {}, 'an entry part hands nothing on'
+    script = fake.scripts[0]
+    target = script.index('CARGO_TARGET_DIR="$PWD/output/cache/cargo/task-$SLURM_ARRAY_TASK_ID"')
+    assert script.index('\ncd ') < target < script.index('lab_commons.hpc.worker'), 'each task builds in its own target'
 
 
 class _NodelessCluster(_EntryCluster):

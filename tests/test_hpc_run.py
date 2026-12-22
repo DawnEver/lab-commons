@@ -815,6 +815,7 @@ def test_the_run_records_cells_and_never_passes_what_it_did_not_run() -> None:
     assert record['overheads'] == {'tests/a.py': 5.0, 'tests/b.py': 5.0}
     assert record['peaks_mb'] == {'tests/a.py': 2048.0, 'tests/b.py': 2048.0}
     assert '#SBATCH --comment=lc:session=ws-a' in fake.scripts[0]
+    assert 'CARGO_TARGET_DIR' not in fake.scripts[0], 'a pytest part builds where its tree says'
     assert 'cd "$LAB_ROOT"/runs/' + SHA + '/tree' in fake.scripts[0]
     assert 'lab_ci_pytest_item' in json.dumps(fake.manifests[0])
 
