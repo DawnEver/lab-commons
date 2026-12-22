@@ -196,11 +196,14 @@ def fold(
     An item closed by a signal (``done`` < 0: the cgroup's OOM killer, a timeout) did not finish its ids;
     they are retried, halved, like an item that never closed -- never stamped ``PENDING``.
 
+    THE ID A KILL CUT RUNS ALONE NEXT. Its unreported START names it, so it is split off at once and only the
+    ids after it are halved. Measured 2026-12-22: one test of a 1412-id item died in every round of its run and
+    halving needed about ten rounds to reach it, so its memory was never learned and the next commit began again.
+
     AN OUT_OF_MEMORY ITEM IS BISECTED, AND A LONE HOG IS ITS OWN CELL. *oom_mb* maps each item killed
     OUT_OF_MEMORY to the peak its limit allowed (the limit over the safety), in MB -- what its ids learn
     their floor from (:meth:`Measured.learn`) -- and *alone* maps those killed at the most memory any grant
-    gives (:func:`lab_commons.hpc.plan.grantable_gb`) to that limit in MB. Halving it again isolates the
-    test that blows the memory; once one unfinished id is
+    gives (:func:`lab_commons.hpc.plan.grantable_gb`) to that limit in MB. Once one unfinished id is
     left, no grant can give it more, so it is ``OUT_OF_MEMORY`` by id with its peak and the limit as its
     reason -- never ``REJECTED``: the machine, not the test, said no -- and every other id of the item got
     a real result on the way down.
@@ -280,8 +283,10 @@ def fold(
                 f' (peak {"unread" if peak is None else f"{float(peak):.0f} MB"})',
             )
             continue
-        half = (len(rest) + 1) // 2
-        pending += [part for part in (rest[:half], rest[half:]) if part]
+        alone_next = [n for n in rest if n == folded['started']]
+        others = [n for n in rest if n not in alone_next]
+        half = (len(others) + 1) // 2
+        pending += [part for part in (alone_next, others[:half], others[half:]) if part]
     busy = sum(float(f['done']['wall']) for f in folds if f['done'] is not None)
     return pending, killed, busy
 
