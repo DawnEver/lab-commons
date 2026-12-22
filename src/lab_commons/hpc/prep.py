@@ -67,6 +67,7 @@ __all__ = [
     'read_prep',
     'refuse_unsatisfiable',
     'submit_env_prep',
+    'submit_line',
     'submit_prep',
 ]
 
@@ -163,6 +164,30 @@ def prep_script(spec: RunSpec, plan: Plan, *, name: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def submit_line(spec: RunSpec) -> str:
+    """The login shell line that ``sbatch``-es *spec*'s prep BEHIND the live prep building the same env or native key.
+
+    ONE KEY IS BUILT BY ONE JOB AT A TIME: the build's own ``flock`` lives on the shared root and is not proven to
+    stop another node (measured 2026-12-22: two preps of one commit compiled one cargo target at once, and the first
+    lost an output the second was replacing). Each unbuilt key records its last prep's job id beside it
+    (``<root>/envs/<key>.prep``, ``<root>/native/<key>.prep``); a new prep depends ``afterany`` on the ones still
+    queued, then finds the key built, or builds it when that one failed. Submits are serial on the login host
+    (:func:`lab_commons.hpc.run.admission`), so a record is never read half-way.
+    """
+    builds = spec.builds
+    keys = [f'{ENVS}/{shlex.quote(builds.env_key)}'] if builds.env_key else []
+    keys += [f'{NATIVE}/{shlex.quote(builds.native_key)}'] if builds.native_key else []
+    unbuilt = f'for K in {" ".join(keys)}; do [ -f "$K/{INSTALLED}" ] && continue;'
+    return (
+        f'( cd {prep_dir(spec.sha, spec.part)} || exit 1; A=; '
+        f'{unbuilt} J=$(cat "$K.prep" 2>/dev/null); [ -n "$J" ] || continue; '
+        '[ -n "$(squeue -h -o %i -j "$J" 2>/dev/null)" ] || continue; '
+        'case "$A:" in *":$J:"*) ;; *) A="$A:$J" ;; esac; done; '
+        'J=$(sbatch --parsable ${A:+--dependency=afterany$A} prep.sbatch) || exit 1; J=${J%%;*}; '
+        f'{unbuilt} mkdir -p "${{K%/*}}"; echo "$J" > "$K.prep"; done; echo "$J" )'
+    )
+
+
 def submit_prep(spec: RunSpec, run: Runner, plan: Plan, *, name: str) -> str:
     """Ship the prep's inputs to the login node as TEXT, ``sbatch`` :func:`prep_script`; the prep's job id.
 
@@ -180,7 +205,7 @@ def submit_prep(spec: RunSpec, run: Runner, plan: Plan, *, name: str) -> str:
     if spec.pack_from is not None:  # indexed by the prep's fetch only when origin lacks the commit
         run(f'base64 -d > {PACKS}/{spec.sha}.pack', pack(spec.pack_from, spec.sha))
     run(f'cat > {where}/prep.sbatch', prep_script(spec, plan, name=name))
-    out = run(f'cd {where} && sbatch --parsable prep.sbatch', None)
+    out = run(submit_line(spec), None)
     job_id = out.strip().split(';')[0]
     if not job_id.isdigit():
         msg = f'sbatch did not return a job id for the prep: {out!r}'

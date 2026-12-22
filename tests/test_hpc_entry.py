@@ -131,7 +131,8 @@ def test_the_prep_collects_through_the_entry_items_never_pytest() -> None:
     assert 'pytest' not in fake.prep.split('"$P/collected.sh"')[1], 'no pytest collection for an entry part'
     sent = _login_text(fake)
     assert not [c for c in sent if any(word in c for word in _BUILDING)], 'the login node runs nothing heavy'
-    assert [c for c in sent if 'sbatch ' in c] == [f'cd {prep_dir(SHA, PART)} && sbatch --parsable prep.sbatch']
+    (submit,) = [c for c in sent if 'sbatch ' in c]
+    assert f'cd {prep_dir(SHA, PART)} ' in submit
     assert any(c.endswith(f'/{ENTRY_MODULE}.py') for c in sent), 'the entry runner is shipped as text'
 
 

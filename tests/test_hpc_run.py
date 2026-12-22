@@ -2131,7 +2131,8 @@ def test_two_out_of_memory_rounds_then_a_completed_one_is_gathered_from_the_late
     assert all(_words(record['cells'])[f'tests/b.py::t{n}'] == 'ok' for n in (3, 4, 5)), 'r2 results gathered'
     asked = [c.split(' -j ')[1].split()[0] for c, _ in fake.calls if c.startswith('sacct ')]
     assert list(dict.fromkeys(asked)) == ['4243', '4244', '4245'], 'each gather asks sacct about the current round only'
-    rounds = [c for c, _ in fake.calls if 'squeue' in c and ' -j 4242 ' not in c]  # 4242: the prep job
+    # 4242: the prep job, whose own submit asks squeue about the last prep of its keys
+    rounds = [c for c, _ in fake.calls if 'squeue' in c and ' -j 4242 ' not in c and 'prep.sbatch' not in c]
     assert not any(' -j ' in c for c in rounds), 'squeue decides no round in a gather'
 
 
