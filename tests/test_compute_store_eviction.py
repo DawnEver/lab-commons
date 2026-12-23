@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -224,3 +225,113 @@ def test_the_door_never_evicts_a_spared_entry_and_names_it_when_refusing(
     assert gone == ['b']
     assert refused.value.protected == (tmp_path / 'a',)
     assert 'publish' in str(refused.value)
+
+
+def _listings(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Count every walk of the store (one entry per :meth:`ResultStore.records` call)."""
+    walks: list[None] = []
+    listed = ResultStore.records
+
+    def counted(self: ResultStore) -> Iterator[Result]:
+        walks.append(None)
+        yield from listed(self)
+
+    monkeypatch.setattr(ResultStore, 'records', counted)
+    return walks
+
+
+def test_a_put_above_the_floor_walks_no_result(volume: Volume, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The floor is measured first: while it holds, no put walks the store (a walk per put is quadratic in a run)."""
+    store = ResultStore(volume.sized(100 * PAYLOAD), free_floor=Floor(10 * PAYLOAD))
+    walks = _listings(monkeypatch)
+    for n in range(4):
+        put(store, n)
+    assert walks == []
+    assert live(store) == {0, 1, 2, 3}
+
+
+def test_a_put_below_the_floor_walks_once_and_evicts_the_least_recently_hit(
+    volume: Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultStore(volume.sized(int(PAYLOAD * 5.5)), free_floor=Floor(int(PAYLOAD * 2.5)))
+    walks = _listings(monkeypatch)
+    put(store, 0)
+    put(store, 1)
+    assert walks == []  # the floor still holds after two
+    put(store, 2)
+    assert len(walks) == 1
+    assert live(store) == {1, 2}
+
+
+def test_an_only_copy_reference_is_spared_through_the_lazy_walk(
+    tmp_path: Path, volume: Volume, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PLANTED: 0 is the least recently hit and first in line, but its only copy is here, so 1 goes instead."""
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 5.5)),
+        Shared(tmp_path / 'shared'),
+        free_floor=Floor(int(PAYLOAD * 2.5)),
+        references={unit(0)},
+    )
+    walks = _listings(monkeypatch)
+    put(store, 0, local_only=True)
+    put(store, 1)
+    put(store, 2)
+    assert len(walks) == 1
+    assert live(store) == {0, 2}
+
+
+def test_a_refused_put_walks_once_and_is_not_kept(volume: Volume, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = ResultStore(volume.sized(100 * PAYLOAD), free_floor=Floor(3 * PAYLOAD))
+    put(store, 0)
+    walks = _listings(monkeypatch)
+    volume.sized(int(PAYLOAD * 3.5))  # the disk fills from elsewhere
+    with pytest.raises(floor.BelowFloor):
+        put(store, 1)
+    assert len(walks) == 1
+    assert live(store) == set()
+
+
+def test_the_door_reads_no_listing_while_the_floor_holds_and_reads_it_once_when_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[None] = []
+
+    def listing() -> Iterator[tuple[int, Path, int]]:
+        reads.append(None)
+        yield 1, tmp_path / 'a', 10
+
+    monkeypatch.setattr(floor, 'free_bytes', lambda _v: 100)
+    assert floor.keep(tmp_path, listing(), Floor(50), evict=lambda _p: None) == []
+    assert reads == []
+    free = {'bytes': 45}
+    monkeypatch.setattr(floor, 'free_bytes', lambda _v: free['bytes'])
+
+    def evict(_path: Path) -> None:
+        free['bytes'] += 10
+
+    assert floor.keep(tmp_path, listing(), Floor(50), evict=evict) == [tmp_path / 'a']
+    assert reads == [None]
+
+
+def test_the_door_spares_the_oldest_entry_its_lazy_walk_names_the_only_copy_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PLANTED: 'a' is first in line (oldest stamp) but the walk marks it spared only as its last step."""
+    entries = {tmp_path / name: size for name, size in (('a', 40), ('b', 30), ('c', 20))}
+    monkeypatch.setattr(floor, 'free_bytes', lambda _v: 100 - sum(entries.values()))
+    gone: list[str] = []
+    only: set[Path] = set()
+
+    def evict(path: Path) -> None:
+        gone.append(path.name)
+        del entries[path]
+
+    def walk() -> Iterator[tuple[int, Path, int]]:
+        yield 2, tmp_path / 'b', 30
+        yield 3, tmp_path / 'c', 20
+        only.add(tmp_path / 'a')
+        yield 1, tmp_path / 'a', 40
+
+    floor.keep(tmp_path, walk(), Floor(40), evict=evict, keep=tmp_path / 'c', spare=only)
+    assert gone == ['b']  # 10 free -> a is spared though oldest -> b goes -> 40 free: the floor holds
