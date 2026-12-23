@@ -8,6 +8,8 @@ to the base unit of its dimension. Every refusal names the key and the dimension
 from __future__ import annotations
 
 import math
+import subprocess
+import sys
 
 import pytest
 
@@ -183,6 +185,36 @@ def test_display_writes_a_si_value_in_the_chosen_unit() -> None:
     assert display(5e-4, 'm', 'mm', 3) == '0.5 mm'
     assert display(293.15, 'K', 'degC', 4) == '20 degC'
     assert display(1.0, 'Pa', 'dB', 4, reference=(20e-6, 20)) == '93.98 dB'
+
+
+#: Eight threads whose first use of the registry falls together, in a process that has built none yet.
+_TOGETHER = """
+import threading
+import pint
+from lab_commons.quantity import parse
+gate, said = threading.Barrier(8), []
+def read():
+    gate.wait()
+    try:
+        said.append(parse('cap', '20 GiB', 'size'))
+    except Exception as bad:
+        said.append(repr(bad))
+threads = [threading.Thread(target=read) for _ in range(8)]
+[one.start() for one in threads]
+[one.join() for one in threads]
+print(set(said))
+"""
+
+
+def test_threads_that_read_their_first_quantity_together_all_read_it() -> None:
+    """Pint marks its registry built before it reads the units: a second thread was told GiB is no unit."""
+    done = subprocess.run([sys.executable, '-c', _TOGETHER], capture_output=True, text=True, timeout=120, check=True)
+    assert done.stdout.strip() == str({20.0 * GIB})
+
+
+def test_a_refusal_names_what_pint_said() -> None:
+    with pytest.raises(QuantityRefused, match='UndefinedUnitError'):
+        parse('cap', '20 gibbles', 'size')
 
 
 def test_the_registry_is_the_one_application_registry() -> None:
