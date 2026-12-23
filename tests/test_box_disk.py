@@ -221,3 +221,38 @@ def test_hold_admits_when_the_volume_is_roomy(monkeypatch: pytest.MonkeyPatch) -
     _free(monkeypatch, 500)
     with ledger.hold({'cpu': 1, 'mem_gb': 0.1}, 60, 'disk-test', queue_s=0, key='k') as claim:
         assert claim.id
+
+
+@pytest.mark.parametrize(
+    ('argv', 'freeing'),
+    [
+        (['cargo', 'clean'], True),
+        (['C:/rust/bin/cargo.exe', '+nightly', 'clean', '--target-dir', 'x'], True),
+        (['uv', 'cache', 'prune'], True),
+        (['python', '-m', 'dev_lab.dev.venvprune', '--apply'], True),
+        (['python3.14', '-m', 'dev_lab.dev.tmpsweep', '--apply'], True),
+        (['cargo', 'build', '--release'], False),
+        (['cargo', 'test', '-p', 'clean'], False),
+        (['uv', 'sync'], False),
+        (['python', 'dev_lab.dev.venvprune'], False),
+        ([], False),
+    ],
+)
+def test_a_command_is_classified_by_whether_it_only_frees_space(argv: list[str], *, freeing: bool) -> None:
+    assert disk.frees(argv) is freeing
+
+
+def test_at_the_floor_a_cleanup_is_admitted_and_a_build_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2026-12-16 deadlock: 49 GiB free of a 50 GiB floor refused the boxed ``cargo clean`` the refusal named."""
+    monkeypatch.setattr(ledger, 'free_floor', lambda: _FLOOR)
+    _free(monkeypatch, 49)
+    with ledger.hold({'cpu': 1, 'mem_gb': 0.1}, 60, 'cargo clean', queue_s=0, key='k', frees=True) as claim:
+        assert claim.id
+    assert 'admitted under the free-space floor, it only frees space' in capsys.readouterr().err
+    with (
+        pytest.raises(Refused, match='below the free-space floor'),
+        ledger.hold({'cpu': 1, 'mem_gb': 0.1}, 60, 'cargo build', queue_s=0, key='k'),
+    ):
+        pass

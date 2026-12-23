@@ -559,16 +559,18 @@ class ResultStore:
             with log.open(encoding='utf-8') as lines:
                 yield from (json.loads(line) for line in lines if line.strip())
 
-    def _live(self) -> tuple[list[tuple[int, Path, int]], set[Path]]:
-        """Every live result as (last hit, directory, bytes), from :meth:`records`; and its references only here."""
-        live: list[tuple[int, Path, int]] = []
-        only: set[Path] = set()
+    def _live(self, only: set[Path]) -> Iterator[tuple[int, Path, int]]:
+        """Every live result as (last hit, directory, bytes), walked from :meth:`records` as it is read.
+
+        Each reference whose only copy is here joins *only* as it is listed, so *only* is complete only once this
+        generator is exhausted; :func:`~lab_commons.compute.floor.keep` reads it whole before consulting *only*, and
+        reads it at all only when the floor does not hold.
+        """
         for one in self.records():
             size = sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file())
-            live.append(((one.path / RECORD).stat().st_mtime_ns, one.path, size))
             if one.record.unit_hash in self.references and not self._held_elsewhere(one.record, size):
                 only.add(one.path)
-        return live, only
+            yield (one.path / RECORD).stat().st_mtime_ns, one.path, size
 
     def _held_elsewhere(self, record: Record, size: int) -> bool:
         """Whether the shared tier holds *record*'s result: shareable and within its ``max_bytes`` (so posted)."""
@@ -588,9 +590,9 @@ class ResultStore:
         self._hit(result)
         if self.free_floor is None:
             return result
+        only: set[Path] = set()
         try:
-            live, only = self._live()
-            floor.keep(self.root, live, self.free_floor, evict=self._evict, keep=result.path, spare=only)
+            floor.keep(self.root, self._live(only), self.free_floor, evict=self._evict, keep=result.path, spare=only)
         except floor.BelowFloor:
             self._evict(result.path)
             raise

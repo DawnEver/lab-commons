@@ -282,3 +282,32 @@ def test_the_writer_refuses_an_account_value_that_is_not_a_set_of_tasks() -> Non
         render(Allocation(None, {}, accounts={'rsa1': 'toolchain@abc123'}))  # type: ignore[dict-item]
     # PLANTED CONTROL: a set of tasks is written as a list.
     assert '"toolchain"' in render(Allocation(None, {}, accounts={'rsa1': frozenset({'toolchain'})}))
+
+
+def test_claims_narrow_the_named_accounts_and_lapse_alone() -> None:
+    """The narrowing ends by itself; the assignment in the same record holds on (user ruling 2026-12-23)."""
+    now = datetime(2026, 12, 23, 9, tzinfo=UTC)
+    until = now + timedelta(hours=9)
+    claims = allocation.parse_claims(['integrate/main', 'v2=pr/a/integration', 'v2=pr/b/integration'])
+    held = allocation.Allocation(None, {}, frozenset(), {'r1': frozenset({'a'})}, claims, until)
+    record = allocation.render(held)
+    assert allocation.parse(record) == held
+    assert allocation.claiming(record, 'v1', now=now) == (frozenset({'integrate/main'}), until)
+    assert allocation.claiming(record, 'v2', now=now) == (frozenset({'pr/a/integration', 'pr/b/integration'}), until)
+    assert allocation.claiming(record, 'v1', now=until) is None, 'at its end every branch is claimed again'
+    assert allocation.assignment(record, 'r1', now=until) == (frozenset({'a'}), '')
+    assert allocation.claiming(None, 'v1', now=now) is None
+    assert allocation.claiming(allocation.render(allocation.Allocation(None, {})), 'v1', now=now) is None
+
+
+def test_a_narrowing_without_an_end_or_a_branch_is_refused() -> None:
+    with pytest.raises(ValueError, match='lapses by itself'):
+        allocation.render(allocation.Allocation(None, {}, claims={'*': frozenset({'main'})}))
+    zoneless = '{"claims": {"until": "2026-12-23T09:00", "refs": {"*": ["a"]}}}'
+    for bad in ('{"claims": {"refs": {"*": ["main"]}}}', zoneless,
+                '{"claims": {"until": "2026-12-23T09:00Z", "refs": {"*": []}}}'):  # fmt: skip
+        with pytest.raises(ValueError, match='claims'):
+            allocation.parse(bad)
+    for bad in ('v1=', '=main', ''):
+        with pytest.raises(ValueError, match='write each claim'):
+            allocation.parse_claims([bad])

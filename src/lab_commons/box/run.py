@@ -36,6 +36,7 @@ from typing import Protocol
 from lab_commons.box import _linux, _win
 from lab_commons.box.demand import MEM_GB, Capacity, ProcessEnd, Refused, checked, cores, seats
 from lab_commons.box.devices import binding
+from lab_commons.box.disk import frees
 from lab_commons.box.ledger import CPU_ENV, INSIDE_ENV, Read, adopted, hold
 from lab_commons.box.supply import Reading
 from lab_commons.compute.model import Demand
@@ -117,7 +118,17 @@ def run(
     held = (
         adopted(claim)
         if claim
-        else hold(demand, wall_s, what, queue_s, capacity=capacity, read=read, key=key, fingerprint=fingerprint)
+        else hold(
+            demand,
+            wall_s,
+            what,
+            queue_s,
+            capacity=capacity,
+            read=read,
+            key=key,
+            fingerprint=fingerprint,
+            frees=frees(argv),
+        )
     )
     with held as admitted:
         told = {**inside, **binding(admitted.devices)}

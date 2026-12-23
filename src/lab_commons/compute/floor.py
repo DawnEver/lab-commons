@@ -1,12 +1,14 @@
 """THE FREE-SPACE FLOOR -- the one bound on every regenerable cache: its volume keeps ``floor`` bytes free (D54).
 
-A cache is bounded by what its DISK can spare, not by a fixed size: the same 200 GB is nothing on a 4 TB volume
-and everything on a 256 GB one. So after each write a cache calls :func:`keep`, which measures the free space of
-the volume holding it (:func:`free_bytes`, ``shutil.disk_usage``) and, while it is under the floor, evicts the
-least recently hit entry -- oldest stamp first, never the entry just written -- re-measuring after each. An entry the
+A cache is bounded by what its DISK can spare, not by a fixed size: the same 200 GB is nothing on a 4 TB volume and
+everything on a 256 GB one. So after each write a cache calls :func:`keep`, which measures the free space of the
+volume holding it (:func:`free_bytes`, ``shutil.disk_usage``) and, while it is under the floor, evicts the least
+recently hit entry -- oldest stamp first, never the entry just written -- re-measuring after each. The floor is
+measured BEFORE the entries are read: a write that leaves the floor holding reads none, so a cache may hand a lazy
+listing and pay for walking itself only when an entry must go (a walk per write is quadratic over a run). An entry the
 caller SPARES (one whose only copy is here, so evicting it would lose it) is never a candidate. If every candidate is
-gone and the floor still does not hold, the write is refused by name (:class:`BelowFloor`), naming the spared
-entries and their door: free space, or publish them so a copy exists elsewhere.
+gone and the floor still does not hold, the write is refused by name (:class:`BelowFloor`), naming the spared entries
+and their door: free space, or publish them so a copy exists elsewhere.
 
 Where the machine declares a QUOTA (:class:`lab_commons.headroom.Quota`), the free space is the smaller of the
 volume's and the quota's, and a quota that limits files must also keep the floor's files (1% of that limit when the
@@ -95,15 +97,18 @@ def keep(
     """Evict *live* entries, least recently hit first, until *volume* keeps *floor*; return the evicted.
 
     *live* holds ``(stamp, path, bytes)``; *keep* (the entry just written) is never evicted, nor is any entry in
-    *spare* (its only copy is here).
+    *spare* (its only copy is here). *live* is read only when the floor does not hold, and then read whole before
+    *spare* is consulted, so one lazy walk may yield the entries and fill *spare* as it goes.
 
     Raises:
         BelowFloor: the floor still does not hold with every candidate evicted; it names the spared entries.
         QuotaUnreadable: the floor's declared quota could not be read.
 
     """
-    gone: list[Path] = []
     free, files = measure(volume, floor)
+    if _holds(floor, free, files):
+        return []
+    gone: list[Path] = []
     entries = sorted(live, key=lambda entry: entry[0])
     for _, path, _ in entries:
         if _holds(floor, free, files):
