@@ -7,6 +7,7 @@ reads. These tests feed the probe's ``@@@ shared`` section the way ``squeue -r -
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, datetime, timedelta
 
@@ -292,12 +293,52 @@ def test_claims_narrow_the_named_accounts_and_lapse_alone() -> None:
     held = allocation.Allocation(None, {}, frozenset(), {'r1': frozenset({'a'})}, claims, until)
     record = allocation.render(held)
     assert allocation.parse(record) == held
-    assert allocation.claiming(record, 'v1', now=now) == (frozenset({'integrate/main'}), until)
-    assert allocation.claiming(record, 'v2', now=now) == (frozenset({'pr/a/integration', 'pr/b/integration'}), until)
-    assert allocation.claiming(record, 'v1', now=until) is None, 'at its end every branch is claimed again'
+    assert allocation.claiming(record, 'v1', 'repo-a', now=now) == ('*', frozenset({'integrate/main'}), until)
+    both = frozenset({'pr/a/integration', 'pr/b/integration'})
+    assert allocation.claiming(record, 'v2', 'repo-a', now=now) == ('v2', both, until)
+    assert allocation.claiming(record, 'v1', 'repo-a', now=until) is None, 'at its end every branch is claimed again'
     assert allocation.assignment(record, 'r1', now=until) == (frozenset({'a'}), '')
-    assert allocation.claiming(None, 'v1', now=now) is None
-    assert allocation.claiming(allocation.render(allocation.Allocation(None, {})), 'v1', now=now) is None
+    assert allocation.claiming(None, 'v1', 'repo-a', now=now) is None
+    assert allocation.claiming(allocation.render(allocation.Allocation(None, {})), 'v1', 'repo-a', now=now) is None
+
+
+def test_the_most_specific_claims_key_wins_alone() -> None:
+    """``ACCOUNT/REPO``, then ``ACCOUNT``, then ``*/REPO``, then ``*``: dropping the winner uncovers the next."""
+    now = datetime(2026, 12, 23, 9, tzinfo=UTC)
+    until = now + timedelta(hours=9)
+    words = ['acct1/repo-a=pr/x/integration', 'acct1=pr/y/integration', '/repo-a=pr/z/integration', 'integrate/main']
+    order = ['acct1/repo-a', 'acct1', '*/repo-a', '*']
+    assert list(allocation.parse_claims(words)) == order
+    for at, key in enumerate(order):
+        refs = allocation.parse_claims(words[at:])
+        record = allocation.render(allocation.Allocation(None, {}, claims=refs, claims_until=until))
+        assert allocation.claiming(record, 'acct1', 'repo-a', now=now) == (key, refs[key], until)
+    record = allocation.render(
+        allocation.Allocation(None, {}, claims=allocation.parse_claims(words[:1] + words[2:3]), claims_until=until)
+    )
+    assert allocation.claiming(record, 'acct1', 'repo-b', now=now) is None, 'PLANTED CONTROL: another repo is free'
+    assert allocation.parse_claims(['*/repo-a=main']) == allocation.parse_claims(['/repo-a=main'])
+
+
+def test_none_is_stored_as_the_word_and_claims_no_branch() -> None:
+    """An empty list stops an installed kit's reader; the word reads there as a branch that never matches."""
+    now = datetime(2026, 12, 23, 9, tzinfo=UTC)
+    until = now + timedelta(hours=9)
+    claims = allocation.parse_claims(['acct1/repo-a=none', 'integrate/main'])
+    record = allocation.render(allocation.Allocation(None, {}, claims=claims, claims_until=until))
+    assert json.loads(record)['claims']['refs'] == {'acct1/repo-a': ['none'], '*': ['integrate/main']}
+    assert allocation.claiming(record, 'acct1', 'repo-a', now=now) == ('acct1/repo-a', frozenset(), until)
+    assert allocation.claiming(record, 'acct1', 'repo-b', now=now) == ('*', frozenset({'integrate/main'}), until)
+
+
+def test_none_beside_a_branch_of_the_same_key_is_refused_by_name() -> None:
+    for words in (['acct1=none', 'acct1=main'], ['main', 'none']):
+        with pytest.raises(ValueError, match=r"'(acct1|\*)'.*none.*main"):
+            allocation.parse_claims(words)
+    with pytest.raises(ValueError, match=r"'acct1'.*none.*main"):
+        allocation.parse('{"claims": {"until": "2026-12-23T09:00Z", "refs": {"acct1": ["none", "main"]}}}')
+    # PLANTED CONTROL: none for one key and a branch for another stand side by side.
+    assert allocation.parse_claims(['acct1=none', 'main']) == {'acct1': {'none'}, '*': {'main'}}
 
 
 def test_a_narrowing_without_an_end_or_a_branch_is_refused() -> None:
@@ -308,6 +349,6 @@ def test_a_narrowing_without_an_end_or_a_branch_is_refused() -> None:
                 '{"claims": {"until": "2026-12-23T09:00Z", "refs": {"*": []}}}'):  # fmt: skip
         with pytest.raises(ValueError, match='claims'):
             allocation.parse(bad)
-    for bad in ('v1=', '=main', ''):
+    for bad in ('v1=', '=main', '', 'v1/=main', '/=main', '/repo-a=', 'C:/Git/repo-a=main'):
         with pytest.raises(ValueError, match='write each claim'):
             allocation.parse_claims([bad])
