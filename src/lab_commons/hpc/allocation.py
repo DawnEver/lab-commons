@@ -32,6 +32,11 @@ pinned requests it runs (``allocate --assign <account>=<task>``). It is MANY-TO-
 account may serve several tasks, and several accounts may list one task. It holds while the record is in force
 (:func:`assignment`), and an account it does not name is unassigned.
 
+THE SAME RECORD NARROWS WHAT A VERIFY ACCOUNT CLAIMS FOR A WHILE (user ruling 2026-12-23). Its ``claims`` table,
+``{"until": <UTC iso>, "refs": {"<verify account>" | "*": ["<branch>", ...]}}``, holds an account to the tests of those
+branches (:func:`claiming`); runs under way finish. IT CARRIES ITS OWN EXPIRY, always: it lapses alone, and the record's
+shares and assignments beside it stay. It never lived in the account file: who uses what is an allocation.
+
 Every submitter -- any agent, any tool, a human's ``python -m lab_commons.hpc plan|submit|retry|run submit``
 and the forge alike -- reads the same record under its own ``$LC_HPC_SESSION``
 (:func:`resolve`, user ruling 2026-10-23: it is a runtime fact about the account).
@@ -58,6 +63,7 @@ from lab_commons.hpc.slurm import Held, Snapshot
 
 __all__ = [
     'BORROWS',
+    'EVERY_ACCOUNT',
     'READER',
     'RECORD',
     'RESEARCH_BORROWS_VERIFY',
@@ -67,10 +73,12 @@ __all__ = [
     'active',
     'assignment',
     'borrowing',
+    'claiming',
     'derived',
     'fair',
     'parse',
     'parse_assigns',
+    'parse_claims',
     'parse_shares',
     'pool',
     'recorded',
@@ -97,6 +105,9 @@ VERIFY_BORROWS_RESEARCH: Final = 'verify->research'
 #: Every direction the record's ``borrow`` list may name; anything else is refused by name.
 BORROWS: Final = frozenset({RESEARCH_BORROWS_VERIFY, VERIFY_BORROWS_RESEARCH})
 
+#: The ``claims`` key that narrows every verify account the table does not name itself.
+EVERY_ACCOUNT: Final = '*'
+
 
 @dataclass(frozen=True)
 class Allocation:
@@ -109,12 +120,29 @@ class Allocation:
     sessions: Mapping[str, Session]
     borrow: frozenset[str] = frozenset()
     accounts: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    #: Verify account (or :data:`EVERY_ACCOUNT`) -> the only branches whose tests it claims until *claims_until*.
+    claims: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
+    claims_until: datetime | None = None
     #: Why the record's ``accounts`` were not read (empty: they were); see :func:`parse`.
     fault: str = ''
 
     def in_force(self, now: datetime) -> bool:
         """Whether the record decides at *now*: it names no expiry, or *now* is before it."""
         return self.expires is None or now < self.expires
+
+
+def _claims(raw: object) -> tuple[dict[str, frozenset[str]], datetime | None]:
+    """The record's ``claims`` table and its expiry; a table without a zoned ``until`` is refused by name."""
+    if raw is None:
+        return {}, None
+    refs = raw.get('refs') if isinstance(raw, dict) else None
+    until = raw.get('until') if isinstance(raw, dict) else None
+    ends = datetime.fromisoformat(until) if isinstance(until, str) else None
+    whole = isinstance(refs, dict) and all(isinstance(v, list) and v for v in refs.values())
+    if not isinstance(refs, dict) or not whole or ends is None or ends.tzinfo is None:
+        msg = f'{RECORD}: claims {raw!r} is not {{"until": <UTC iso>, "refs": {{account: [branch, ...]}}}}'
+        raise ValueError(msg)
+    return {str(account): frozenset(map(str, names)) for account, names in refs.items()}, ends
 
 
 def parse(text: str) -> Allocation:
@@ -129,6 +157,7 @@ def parse(text: str) -> Allocation:
         msg = f'{RECORD}: borrow {sorted(borrow - BORROWS)} names no direction; one of {sorted(BORROWS)}'
         raise ValueError(msg)
     sessions = {name: Session(name, **caps) for name, caps in raw.get('sessions', {}).items()}
+    claims, claims_until = _claims(raw.get('claims'))
     accounts = raw.get('accounts', {})
     if not isinstance(accounts, dict) or not all(
         isinstance(v, list) and v and all(isinstance(t, str) and t for t in v) for v in accounts.values()
@@ -140,8 +169,9 @@ def parse(text: str) -> Allocation:
             'account borrows until it is rewritten with `dev_lab.dev.hpcaccount allocate --until <utc> '
             '--assign <account>=<task>` (or `allocate --clear`)'
         )
-        return Allocation(expires, sessions, borrow, {}, fault)
-    return Allocation(expires, sessions, borrow, {str(k): frozenset(map(str, v)) for k, v in accounts.items()})
+        return Allocation(expires, sessions, borrow, {}, claims, claims_until, fault)
+    tasks = {str(k): frozenset(map(str, v)) for k, v in accounts.items()}
+    return Allocation(expires, sessions, borrow, tasks, claims, claims_until)
 
 
 def render(allocation: Allocation) -> str:
@@ -160,6 +190,12 @@ def render(allocation: Allocation) -> str:
             raise TypeError(msg)
     accounts = {account: sorted(tasks) for account, tasks in sorted(allocation.accounts.items()) if tasks}
     record |= {'accounts': accounts} if accounts else {}
+    if allocation.claims:
+        if allocation.claims_until is None:
+            msg = f'{RECORD}: claims name no end; a narrowing always lapses by itself'
+            raise ValueError(msg)
+        refs = {account: sorted(names) for account, names in sorted(allocation.claims.items())}
+        record |= {'claims': {'until': allocation.claims_until.astimezone(UTC).isoformat(), 'refs': refs}}
     return json.dumps(record, indent=2)
 
 
@@ -169,6 +205,19 @@ def borrowing(record: str | None, *, now: datetime) -> frozenset[str]:
         return frozenset()
     allocation = parse(record)
     return allocation.borrow if allocation.in_force(now) else frozenset()
+
+
+def claiming(record: str | None, account: str, *, now: datetime) -> tuple[frozenset[str], datetime] | None:
+    """``(branches, until)`` when *record* holds verify *account* to those branches at *now*; ``None``: it claims any.
+
+    An account the table names is held to its own branches, every other one to :data:`EVERY_ACCOUNT`'s.
+    """
+    if record is None:
+        return None
+    held = parse(record)
+    refs = held.claims.get(account) or held.claims.get(EVERY_ACCOUNT)
+    until = held.claims_until
+    return (refs, until) if refs and until is not None and now < until else None
 
 
 def assignment(record: str | None, account: str, *, now: datetime) -> tuple[frozenset[str], str]:
@@ -195,6 +244,19 @@ def parse_assigns(words: Sequence[str]) -> dict[str, frozenset[str]]:
             raise ValueError(msg)
         accounts[account] = accounts.get(account, frozenset()) | {task}
     return accounts
+
+
+def parse_claims(words: Sequence[str]) -> dict[str, frozenset[str]]:
+    """``<branch>`` or ``<verify account>=<branch>`` words into a ``claims`` map; a half-word is refused."""
+    claims: dict[str, frozenset[str]] = {}
+    for word in words:
+        head, named, tail = word.partition('=')
+        account, ref = (head, tail) if named else (EVERY_ACCOUNT, head)
+        if not account or not ref:
+            msg = f'{word!r}: write each claim as <branch> or <verify account>=<branch>'
+            raise ValueError(msg)
+        claims[account] = claims.get(account, frozenset()) | {ref}
+    return claims
 
 
 def parse_shares(words: Sequence[str]) -> dict[str, Session]:

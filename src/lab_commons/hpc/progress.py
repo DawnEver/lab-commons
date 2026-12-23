@@ -24,9 +24,10 @@ from lab_commons.hpc.sacct import shard_clock
 
 __all__ = ['Progress', 'held_by_a_limit', 'parse_queue', 'where']
 
-#: One round trip: the cluster's clock, then each task of the job -- state, Slurm's reason, the partitions
-#: it may start in, and when it was submitted. Both times are the cluster's clock, so no timezone is mixed.
-_QUEUE: Final = 'date +%Y-%m-%dT%H:%M:%S; squeue -h -r -j {job} -o "%T|%r|%P|%V"'
+#: One round trip: the cluster's clock, then each task of the job -- state, Slurm's reason, the partitions it may
+#: start in, when it was submitted, and its array index (the shard). Both times are the cluster's clock, so no
+#: timezone is mixed.
+_QUEUE: Final = 'date +%Y-%m-%dT%H:%M:%S; squeue -h -r -j {job} -o "%T|%r|%P|%V|%K"'
 #: squeue's refusal of a job id it has aged out: the job left the queue long ago, so the run is finished.
 _FORGOTTEN: Final = 'Invalid job id specified'
 #: Slurm's pend reasons for an ACCOUNT or QOS resource limit (``AssocGrpMemLimit``, ``QOSMaxCpuPerUserLimit``,
@@ -49,7 +50,7 @@ class Progress:
     pending_minutes: float = 0.0
     finished: bool = False
     stall: str = ''
-    #: Shards of the round no array task of its jobs answers for (no ``sacct`` row, or ``UNKNOWN``): never done.
+    #: Shards of the round no array task of its jobs answers for (not queued, and no ``sacct`` row or ``UNKNOWN``).
     missing: tuple[int, ...] = ()
 
     @property
@@ -95,6 +96,15 @@ def parse_queue(text: str) -> tuple[int, int, tuple[str, ...], tuple[str, ...], 
             with contextlib.suppress(ValueError):
                 oldest = min(oldest, datetime.fromisoformat(submitted))
     return pending, running, tuple(reasons), tuple(partitions), (now - oldest).total_seconds() / 60
+
+
+def _in_queue(text: str) -> set[int]:
+    """The shards :data:`_QUEUE`'s output holds a task of: accounting may not have their row yet, the queue has.
+
+    Counted missing as well as running, a round just started read ``running 5/5 done -3/5`` (2026-12-22).
+    """
+    indexes = (line.strip().split('|')[4:5] for line in text.splitlines())
+    return {int(one[0]) for one in indexes if one and one[0].isdigit()}
 
 
 def _stall(
@@ -195,7 +205,8 @@ def where(sha: str, part: str, machine: Machine, connect: Callable[[Grant], Runn
         return Progress(sha=sha, job_id=job_id, shards=current['shards'], finished=True)
     pending, running, reasons, partitions, minutes = parse_queue(queue)
     states = {n: c.state for n, c in shard_clock(runners[tuple(current['account'])], current['job_ids']).items()}
-    missing = tuple(n for n in range(current['shards']) if states.get(n, 'UNKNOWN') == 'UNKNOWN')
+    queued = _in_queue(queue)
+    missing = tuple(n for n in range(current['shards']) if n not in queued and states.get(n, 'UNKNOWN') == 'UNKNOWN')
     progress = Progress(
         sha=sha,
         job_id=job_id,
