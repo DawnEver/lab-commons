@@ -102,6 +102,10 @@ _RESOURCES: set[str] = set()
 #: and a skip or xfail without its reason is an unexplained hole (measured 2026-10-10: 1127 empty skip reasons).
 _WHY_CHARS = 300
 
+#: The longest message kept of a failure, beside its crash line: what was compared or refused. A crash line alone names
+#: a place, and 45 of 227 reds shared ONE assertion line, so no cause could be read from the record (2026-12-23).
+_SAID_CHARS = 800
+
 #: THE marker of a failure SUBJECT line (``failure-subject: <subject>``): a ratchet test names each concrete
 #: subject of its red on one, and a failed phase's record keeps every such line, untruncated, after its crash
 #: line -- so a merge can tell a NEW subject inside a test already red on the base. Declared here, the layer
@@ -144,15 +148,15 @@ def declared_resources(pyproject: Path) -> frozenset[str]:
 
 
 def _cell(
-    status: str, kind: str = '', text: str = '', expected: str = '', why: str = '', *, subjects: Collection[str] = ()
+    status: str, kind: str = '', text: str = '', expected: str = '', why: str = '', *, lines: Collection[str] = ()
 ) -> dict[str, Any]:
     """A plain test cell (:class:`lab_commons.hpc.testcells.TestCell`'s plain form), spelled by token.
 
-    The reason text is cut to :data:`_WHY_CHARS`; each of *subjects* follows it on its own line, never cut.
+    The reason text is cut to :data:`_WHY_CHARS`; each of *lines* follows it on its own line, never cut.
     """
     plain: dict[str, Any] = {'status': status}
     if kind:
-        plain['reason'] = {'kind': kind, 'text': '\n'.join([text[:_WHY_CHARS], *subjects])}
+        plain['reason'] = {'kind': kind, 'text': '\n'.join([text[:_WHY_CHARS], *lines])}
     if expected:
         plain['expectation'] = {'status': expected, 'why': (why or 'xfail')[:_WHY_CHARS]}
     return plain
@@ -202,14 +206,14 @@ def _skipped(report: _Report, resources: Collection[str]) -> dict[str, Any]:
 def _failed(report: _Report) -> dict[str, Any]:
     """A failed phase: a timeout, a strict xpass, a failed call, or a setup/teardown error (:func:`judged`)."""
     text = str(report.longrepr or '')
-    named = subject_lines_of(text)
+    lines = [*_said(text), *subject_lines_of(text)]
     if _TIMEOUT in text:
-        return _cell('timeout', 'timeout', _why(report.longrepr), subjects=named)
+        return _cell('timeout', 'timeout', _why(report.longrepr), lines=lines)
     if text.startswith(_STRICT_XPASS):
         return _cell('ok', expected='rejected', why=text.removeprefix(_STRICT_XPASS).strip())
     if report.when == 'call':
-        return _cell('rejected', 'assertion', _why(report.longrepr), subjects=named)
-    return _cell('error', report.when, _why(report.longrepr), subjects=named)
+        return _cell('rejected', 'assertion', _why(report.longrepr), lines=lines)
+    return _cell('error', report.when, _why(report.longrepr), lines=lines)
 
 
 def subject_lines_of(text: str) -> list[str]:
@@ -221,6 +225,14 @@ def subject_lines_of(text: str) -> list[str]:
         if bare.startswith(marker) and (subject := bare.removeprefix(marker).strip()):
             found[f'{SUBJECT_PREFIX}{subject}'] = None
     return list(found)
+
+
+def _said(text: str) -> list[str]:
+    """The error's words above the reason (:func:`_why`) as ONE line, without pytest's ``E`` gutter and the subjects."""
+    marker = SUBJECT_PREFIX.strip()
+    words = [line[1:].strip() for line in text.rstrip().splitlines()[:-1] if line.startswith('E ')]
+    said = ' | '.join(word for word in words if word and not word.startswith(marker))
+    return [said[:_SAID_CHARS]] if said else []
 
 
 def badness(plain: Mapping[str, Any]) -> int:

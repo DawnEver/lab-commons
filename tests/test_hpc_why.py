@@ -114,11 +114,24 @@ def test_a_failure_carries_every_subject_line_untruncated_after_its_crash_line()
     line = pytest_item.entry_of(_report('call', 'failed', longrepr))
     assert line is not None
     text = line['reason']['text']
-    assert text.splitlines() == ['t.py:9: AssertionError', f'{pytest_item.SUBJECT_PREFIX}a.py:3',
+    assert text.splitlines() == ['t.py:9: AssertionError', 'AssertionError: 2 new',
+                                 f'{pytest_item.SUBJECT_PREFIX}a.py:3',
                                  f'{pytest_item.SUBJECT_PREFIX}{long}']  # fmt: skip
 
 
-def test_a_failure_naming_no_subject_carries_only_its_crash_line() -> None:
-    line = pytest_item.entry_of(_report('call', 'failed', 'E   assert 1 == 2\n\nt.py:9: AssertionError'))
+def test_a_failure_carries_its_message_after_its_crash_line() -> None:
+    """Forty reds of one assertion line are told apart by what each compared, so the record keeps those words."""
+    longrepr = "E   AssertionError: assert ['rejected'] == []\nE     Left has one more item\n\nt.py:9: AssertionError"
+    line = pytest_item.entry_of(_report('call', 'failed', longrepr))
     assert line is not None
-    assert line['reason'] == {'kind': 'assertion', 'text': 't.py:9: AssertionError'}
+    said = "AssertionError: assert ['rejected'] == [] | Left has one more item"
+    assert line['reason'] == {'kind': 'assertion', 'text': f't.py:9: AssertionError\n{said}'}
+
+
+def test_a_failure_without_a_message_carries_only_its_crash_line_and_a_long_one_is_cut() -> None:
+    bare = pytest_item.entry_of(_report('call', 'failed', '>   boom()\n\nt.py:9: AssertionError'))
+    assert bare is not None
+    assert bare['reason'] == {'kind': 'assertion', 'text': 't.py:9: AssertionError'}
+    long = pytest_item.entry_of(_report('call', 'failed', f'E   {"x" * 5000}\n\nt.py:9: AssertionError'))
+    assert long is not None
+    assert len(long['reason']['text'].splitlines()[1]) == 800
