@@ -31,7 +31,7 @@ from lab_commons.compute.presence import (
     renew,
 )
 from lab_commons.compute.probe import OS_NAMES
-from lab_commons.compute.toolchecks import CHECKS, Check, matlab_find, matlab_version, simba_find
+from lab_commons.compute.toolchecks import CHECKS, Check, matlab_find, matlab_version, plain_within, simba_find
 
 NOW = datetime(2026, 10, 16, 12, tzinfo=UTC)
 EXE = Path('/opt/tool/bin/tool')
@@ -504,3 +504,50 @@ def test_heavy_compute_is_the_vendor_solvers_and_nothing_else() -> None:
         'simba',
     }
     assert {name for name, check in CHECKS.items() if not check.heavy} == {'freecad', 'gmsh', 'ngspice', 'node'}
+
+
+def _ngspice_off_path() -> Check:
+    """The ngspice Windows layout, NOT on PATH nor in a standard install dir: only its declared home holds it."""
+    return Check(
+        lambda: None,
+        lambda _p: ('banner', '46'),
+        lambda path: (True, f'read {path.name}'),
+        heavy=False,
+        within=plain_within('ngspice', platform='win32'),
+    )
+
+
+def _spice64(tmp_path: Path) -> Path:
+    home = tmp_path / 'ngspice' / 'ngspice-46'
+    (home / 'Spice64' / 'bin').mkdir(parents=True)
+    (home / 'Spice64' / 'bin' / 'ngspice_con.exe').write_bytes(b'ngspice-46')
+    return home
+
+
+def test_a_tool_under_its_declared_home_is_present_though_off_path(tmp_path: Path) -> None:
+    """The recurring defect (user report 2026-12-17): the probe read only PATH and ignored the declared home."""
+    home = _spice64(tmp_path)
+    one = probe('ngspice', _ngspice_off_path(), None, now=NOW, home=home)
+    assert one.present, one.evidence
+    assert one.evidence[0].source == 'find: declared home'
+    assert one.evidence[0].value == str(home / 'Spice64' / 'bin' / 'ngspice_con.exe')
+
+
+def test_a_declared_home_holding_nothing_is_absent_naming_it_and_its_door(tmp_path: Path) -> None:
+    on_path = replace(_ngspice_off_path(), find=lambda: ('PATH', EXE))
+    one = probe('ngspice', on_path, None, now=NOW, home=tmp_path / 'wrong')
+    assert not one.present, 'a wrong declaration is never masked by a binary on PATH'
+    assert str(tmp_path / 'wrong') in one.evidence[-1].value
+    assert 'hosts-config' in one.evidence[-1].value
+
+
+def test_a_reading_taken_without_the_declared_home_is_retaken_with_it(tmp_path: Path) -> None:
+    state, home = tmp_path / 'tool-presence.json', _spice64(tmp_path)
+    checks = {'ngspice': _ngspice_off_path()}
+    assert not refresh({}, checks=checks, state=state, now=NOW, homes=lambda _t: None)['ngspice'].present
+    assert refresh({}, checks=checks, state=state, now=NOW, homes=lambda _t: home)['ngspice'].present
+    stored = json.loads(state.read_text(encoding='utf-8'))
+    stored['ngspice'] = {**stored['ngspice'], 'home': None, 'present': True}
+    state.write_text(json.dumps(stored), encoding='utf-8')
+    later = NOW + TTL + timedelta(seconds=1)
+    assert renew('ngspice', checks=checks, state=state, now=later, homes=lambda _t: home).present
