@@ -33,7 +33,8 @@ applies the tier's graves this host has not seen -- an invalidation on one host 
 
 THE LOCAL TIER IS A CACHE BOUNDED BY ITS VOLUME'S FREE-SPACE FLOOR (``free_floor``; ``None``: unbounded;
 D54). Every hit -- a local get, an arrival from the shared tier, a put -- stamps the result's recency; after each
-install :func:`lab_commons.compute.floor.keep` evicts the least recently hit results, never the one just installed
+install :func:`lab_commons.compute.floor.keep` evicts the least recently hit results -- those a vendor program computed
+(``Record.program``) after every other, since they need its license to compute again -- never the one just installed
 and never a REFERENCE whose only copy is here -- a unit hash the caller pins (``references``: the rows of its
 ``references.lock`` / ``baselines.lock``) that the shared tier does not hold (local-only, no shared tier, or over its
 ``max_bytes`` so never posted) -- until the volume keeps the floor free. Any other result, local-only included, is
@@ -559,8 +560,11 @@ class ResultStore:
             with log.open(encoding='utf-8') as lines:
                 yield from (json.loads(line) for line in lines if line.strip())
 
-    def _live(self, only: set[Path]) -> Iterator[tuple[int, Path, int]]:
-        """Every live result as (last hit, directory, bytes), walked from :meth:`records` as it is read.
+    def _live(self, only: set[Path]) -> Iterator[tuple[tuple[bool, int], Path, int]]:
+        """Every live result as (rank, directory, bytes), walked from :meth:`records` as it is read.
+
+        The rank is (needs its vendor program to come back, last hit): a program's result the shared tier holds comes
+        back without it, so it ranks by its last hit alone.
 
         Each reference whose only copy is here joins *only* as it is listed, so *only* is complete only once this
         generator is exhausted; :func:`~lab_commons.compute.floor.keep` reads it whole before consulting *only*, and
@@ -568,9 +572,11 @@ class ResultStore:
         """
         for one in self.records():
             size = sum(each.stat().st_size for each in one.path.rglob('*') if each.is_file())
-            if one.record.unit_hash in self.references and not self._held_elsewhere(one.record, size):
+            alone = not self._held_elsewhere(one.record, size)
+            if alone and one.record.unit_hash in self.references:
                 only.add(one.path)
-            yield (one.path / RECORD).stat().st_mtime_ns, one.path, size
+            rank = (alone and one.record.program is not None, (one.path / RECORD).stat().st_mtime_ns)
+            yield rank, one.path, size
 
     def _held_elsewhere(self, record: Record, size: int) -> bool:
         """Whether the shared tier holds *record*'s result: shareable and within its ``max_bytes`` (so posted)."""
@@ -580,7 +586,7 @@ class ResultStore:
         return limit is None or size <= limit
 
     def _kept(self, result: Result) -> Result:
-        """Stamp *result* hit, then evict the least recently hit others until the volume keeps the floor.
+        """Stamp *result* hit, then evict the others in :meth:`_live`'s order until the volume keeps the floor.
 
         Raises:
             BelowFloor: the floor does not hold with every other result evicted but those whose only copy is here

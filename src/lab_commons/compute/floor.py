@@ -2,19 +2,19 @@
 
 A cache is bounded by what its DISK can spare, not by a fixed size: the same 200 GB is nothing on a 4 TB volume and
 everything on a 256 GB one. So after each write a cache calls :func:`keep`, which measures the free space of the
-volume holding it (:func:`free_bytes`, ``shutil.disk_usage``) and, while it is under the floor, evicts the least
-recently hit entry -- oldest stamp first, never the entry just written -- re-measuring after each. The floor is
-measured BEFORE the entries are read: a write that leaves the floor holding reads none, so a cache may hand a lazy
-listing and pay for walking itself only when an entry must go (a walk per write is quadratic over a run). An entry the
-caller SPARES (one whose only copy is here, so evicting it would lose it) is never a candidate. If every candidate is
-gone and the floor still does not hold, the write is refused by name (:class:`BelowFloor`), naming the spared entries
-and their door: free space, or publish them so a copy exists elsewhere.
+volume holding it (:func:`free_bytes`, ``shutil.disk_usage``) and, while it is under the floor, evicts the entry of
+lowest rank -- the cache's own order, by last hit at its simplest; never the entry just written -- re-measuring after
+each. The floor is measured BEFORE the entries are read: a write that leaves the floor holding reads none, so a cache
+may hand a lazy listing and pay for walking itself only when an entry must go (a walk per write is quadratic over a
+run). An entry the caller SPARES (one whose only copy is here, so evicting it would lose it) is never a candidate. If
+every candidate is gone and the floor still does not hold, the write is refused by name (:class:`BelowFloor`), naming
+the spared entries and their door: free space, or publish them so a copy exists elsewhere.
 
 Where the machine declares a QUOTA (:class:`lab_commons.headroom.Quota`), the free space is the smaller of the
 volume's and the quota's, and a quota that limits files must also keep the floor's files (1% of that limit when the
 machine declares no ``free_floor_files``). An unreadable declared quota is refused, never replaced by the volume.
 
-The door owns no cache layout: the caller hands its live entries as ``(stamp, path, bytes)`` and its own
+The door owns no cache layout: the caller hands its live entries as ``(rank, path, bytes)`` and its own
 ``evict``, so the result store and a deck cache share one rule. The floor is the caller's -- the machine's
 ``[storage]`` floor (:func:`lab_commons.storage.free_floor`) -- never a value in this module.
 """
@@ -25,8 +25,12 @@ import math
 import shutil
 from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from lab_commons.headroom import Floor, read
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsRichComparison
 
 __all__ = ['BelowFloor', 'free_bytes', 'keep', 'measure']
 
@@ -85,18 +89,18 @@ def _holds(floor: Floor, free: int, files: tuple[int, int] | None) -> bool:
     return free >= floor.bytes and (files is None or files[1] >= files[0])
 
 
-def keep(
+def keep[Rank: SupportsRichComparison](
     volume: Path,
-    live: Iterable[tuple[int, Path, int]],
+    live: Iterable[tuple[Rank, Path, int]],
     floor: Floor,
     *,
     evict: Callable[[Path], object],
     keep: Path | None = None,
     spare: Collection[Path] = (),
 ) -> list[Path]:
-    """Evict *live* entries, least recently hit first, until *volume* keeps *floor*; return the evicted.
+    """Evict *live* entries, lowest rank first, until *volume* keeps *floor*; return the evicted.
 
-    *live* holds ``(stamp, path, bytes)``; *keep* (the entry just written) is never evicted, nor is any entry in
+    *live* holds ``(rank, path, bytes)``; *keep* (the entry just written) is never evicted, nor is any entry in
     *spare* (its only copy is here). *live* is read only when the floor does not hold, and then read whole before
     *spare* is consulted, so one lazy walk may yield the entries and fill *spare* as it goes.
 

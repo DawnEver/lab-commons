@@ -19,12 +19,13 @@ def unit(n: int) -> str:
     return f'{n:02x}' + 'e' * 62
 
 
-def record_for(n: int, *, local_only: bool = False) -> Record:
-    return Record(unit(n), 'ours.solve', 'v', 'env', 'h1', 't0', 't1', '', local_only)
+def record_for(n: int, *, local_only: bool = False, program: str | None = None) -> Record:
+    return Record(unit(n), 'ours.solve', 'v', 'env', 'h1', 't0', 't1', '', local_only, program)
 
 
-def put(store: ResultStore, n: int, *, local_only: bool = False) -> Result:
-    return store.put_files({'out.bin': bytes([n]) * PAYLOAD}, record_for(n, local_only=local_only))
+def put(store: ResultStore, n: int, *, local_only: bool = False, program: str | None = None) -> Result:
+    record = record_for(n, local_only=local_only, program=program)
+    return store.put_files({'out.bin': bytes([n]) * PAYLOAD}, record)
 
 
 def live(store: ResultStore) -> set[int]:
@@ -290,6 +291,38 @@ def test_a_refused_put_walks_once_and_is_not_kept(volume: Volume, monkeypatch: p
         put(store, 1)
     assert len(walks) == 1
     assert live(store) == set()
+
+
+def test_a_program_s_result_goes_after_every_other_though_hit_longest_ago(volume: Volume) -> None:
+    """PLANTED: 0 needs its program (a license) to compute again; 1 and 2 are newer, yet they go first."""
+    store = ResultStore(volume.sized(int(PAYLOAD * 6.5)), free_floor=Floor(int(PAYLOAD * 3.5)))
+    put(store, 0, program='femm')
+    put(store, 1)
+    put(store, 2)
+    assert live(store) == {0, 2}
+    put(store, 3)
+    assert live(store) == {0, 3}
+
+
+def test_among_programs_results_the_least_recently_hit_goes_first_and_the_floor_still_holds(volume: Volume) -> None:
+    """No exemption: with only programs' results left, the floor evicts them too, oldest hit first."""
+    store = ResultStore(volume.sized(int(PAYLOAD * 6.5)), free_floor=Floor(int(PAYLOAD * 3.5)))
+    put(store, 0, program='femm')
+    put(store, 1, program='jmag')
+    store.get(unit(0))
+    put(store, 2, program='femm')
+    assert live(store) == {0, 2}
+
+
+def test_a_program_s_result_the_shared_tier_holds_goes_by_its_last_hit_alone(volume: Volume, tmp_path: Path) -> None:
+    """It comes back from the shared tier without its program, so it is not held for one."""
+    store = ResultStore(
+        volume.sized(int(PAYLOAD * 6.5)), shared=Shared(tmp_path / 'shared'), free_floor=Floor(int(PAYLOAD * 3.5))
+    )
+    put(store, 0, program='femm')
+    put(store, 1)
+    put(store, 2)
+    assert live(store) == {1, 2}
 
 
 def test_the_door_reads_no_listing_while_the_floor_holds_and_reads_it_once_when_not(
