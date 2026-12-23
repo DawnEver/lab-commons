@@ -33,8 +33,10 @@ account may serve several tasks, and several accounts may list one task. It hold
 (:func:`assignment`), and an account it does not name is unassigned.
 
 THE SAME RECORD NARROWS WHAT A VERIFY ACCOUNT CLAIMS FOR A WHILE (user ruling 2026-12-23). Its ``claims`` table,
-``{"until": <UTC iso>, "refs": {"<verify account>" | "*": ["<branch>", ...]}}``, holds an account to the tests of those
-branches (:func:`claiming`); runs under way finish. IT CARRIES ITS OWN EXPIRY, always: it lapses alone, and the record's
+``{"until": <UTC iso>, "refs": {<key>: ["<branch>", ...]}}``, holds an account to the tests of those branches
+(:func:`claiming`); runs under way finish. A key is ``ACCOUNT/REPO``, ``ACCOUNT``, ``*/REPO`` (every account, that
+repository) or ``*``; the first of these the table holds decides alone. ``["none"]`` claims no branch at all: the word,
+never an empty list, which every reader refuses. IT CARRIES ITS OWN EXPIRY, always: it lapses alone, and the record's
 shares and assignments beside it stay. It never lived in the account file: who uses what is an allocation.
 
 Every submitter -- any agent, any tool, a human's ``python -m lab_commons.hpc plan|submit|retry|run submit``
@@ -55,7 +57,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from importlib.metadata import entry_points
-from typing import Final
+from typing import Final, NamedTuple
 
 from lab_commons.hpc.config import Cost
 from lab_commons.hpc.grants import Machine, Session
@@ -64,12 +66,14 @@ from lab_commons.hpc.slurm import Held, Snapshot
 __all__ = [
     'BORROWS',
     'EVERY_ACCOUNT',
+    'NO_BRANCH',
     'READER',
     'RECORD',
     'RESEARCH_BORROWS_VERIFY',
     'UNTAGGED',
     'VERIFY_BORROWS_RESEARCH',
     'Allocation',
+    'Claims',
     'active',
     'assignment',
     'borrowing',
@@ -105,8 +109,18 @@ VERIFY_BORROWS_RESEARCH: Final = 'verify->research'
 #: Every direction the record's ``borrow`` list may name; anything else is refused by name.
 BORROWS: Final = frozenset({RESEARCH_BORROWS_VERIFY, VERIFY_BORROWS_RESEARCH})
 
-#: The ``claims`` key that narrows every verify account the table does not name itself.
+#: The account of a ``claims`` key that stands for every verify account the table does not name itself.
 EVERY_ACCOUNT: Final = '*'
+#: The word a ``claims`` key lists alone to claim no branch.
+NO_BRANCH: Final = 'none'
+
+
+class Claims(NamedTuple):
+    """What holds an account back: the record's *key*, the only *branches* it claims (empty: none), and its end."""
+
+    key: str
+    branches: frozenset[str]
+    until: datetime
 
 
 @dataclass(frozen=True)
@@ -120,7 +134,8 @@ class Allocation:
     sessions: Mapping[str, Session]
     borrow: frozenset[str] = frozenset()
     accounts: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
-    #: Verify account (or :data:`EVERY_ACCOUNT`) -> the only branches whose tests it claims until *claims_until*.
+    #: ``ACCOUNT[/REPO]`` (:data:`EVERY_ACCOUNT` for any) -> the only branches whose tests it claims until
+    #: *claims_until*, or :data:`NO_BRANCH` alone.
     claims: Mapping[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
     claims_until: datetime | None = None
     #: Why the record's ``accounts`` were not read (empty: they were); see :func:`parse`.
@@ -129,6 +144,15 @@ class Allocation:
     def in_force(self, now: datetime) -> bool:
         """Whether the record decides at *now*: it names no expiry, or *now* is before it."""
         return self.expires is None or now < self.expires
+
+
+def _none_alone(claims: Mapping[str, frozenset[str]]) -> None:
+    """Refuse, naming its key, a list holding :data:`NO_BRANCH` beside a branch."""
+    for key, refs in claims.items():
+        if NO_BRANCH in refs and len(refs) > 1:
+            beside = ', '.join(sorted(refs - {NO_BRANCH}))
+            msg = f'claims {key!r}: {NO_BRANCH} claims no branch, so it stands alone, not beside {beside}; keep one'
+            raise ValueError(msg)
 
 
 def _claims(raw: object) -> tuple[dict[str, frozenset[str]], datetime | None]:
@@ -140,9 +164,11 @@ def _claims(raw: object) -> tuple[dict[str, frozenset[str]], datetime | None]:
     ends = datetime.fromisoformat(until) if isinstance(until, str) else None
     whole = isinstance(refs, dict) and all(isinstance(v, list) and v for v in refs.values())
     if not isinstance(refs, dict) or not whole or ends is None or ends.tzinfo is None:
-        msg = f'{RECORD}: claims {raw!r} is not {{"until": <UTC iso>, "refs": {{account: [branch, ...]}}}}'
+        msg = f'{RECORD}: claims {raw!r} is not {{"until": <UTC iso>, "refs": {{account[/repo]: [branch, ...]}}}}'
         raise ValueError(msg)
-    return {str(account): frozenset(map(str, names)) for account, names in refs.items()}, ends
+    claims = {str(key): frozenset(map(str, names)) for key, names in refs.items()}
+    _none_alone(claims)
+    return claims, ends
 
 
 def parse(text: str) -> Allocation:
@@ -194,7 +220,7 @@ def render(allocation: Allocation) -> str:
         if allocation.claims_until is None:
             msg = f'{RECORD}: claims name no end; a narrowing always lapses by itself'
             raise ValueError(msg)
-        refs = {account: sorted(names) for account, names in sorted(allocation.claims.items())}
+        refs = {key: sorted(names) for key, names in sorted(allocation.claims.items())}
         record |= {'claims': {'until': allocation.claims_until.astimezone(UTC).isoformat(), 'refs': refs}}
     return json.dumps(record, indent=2)
 
@@ -207,17 +233,20 @@ def borrowing(record: str | None, *, now: datetime) -> frozenset[str]:
     return allocation.borrow if allocation.in_force(now) else frozenset()
 
 
-def claiming(record: str | None, account: str, *, now: datetime) -> tuple[frozenset[str], datetime] | None:
-    """``(branches, until)`` when *record* holds verify *account* to those branches at *now*; ``None``: it claims any.
+def claiming(record: str | None, account: str, repo: str, *, now: datetime) -> Claims | None:
+    """What *record* holds verify *account* to in repository *repo* (its bare name) at *now*; ``None``: it claims any.
 
-    An account the table names is held to its own branches, every other one to :data:`EVERY_ACCOUNT`'s.
+    The most specific key decides alone: ``ACCOUNT/REPO``, ``ACCOUNT``, ``*/REPO``, ``*``.
     """
     if record is None:
         return None
     held = parse(record)
-    refs = held.claims.get(account) or held.claims.get(EVERY_ACCOUNT)
     until = held.claims_until
-    return (refs, until) if refs and until is not None and now < until else None
+    if until is None or now >= until:
+        return None
+    keys = (f'{account}/{repo}', account, f'{EVERY_ACCOUNT}/{repo}', EVERY_ACCOUNT)
+    key = next((one for one in keys if one in held.claims), None)
+    return None if key is None else Claims(key, held.claims[key] - {NO_BRANCH}, until)
 
 
 def assignment(record: str | None, account: str, *, now: datetime) -> tuple[frozenset[str], str]:
@@ -247,15 +276,25 @@ def parse_assigns(words: Sequence[str]) -> dict[str, frozenset[str]]:
 
 
 def parse_claims(words: Sequence[str]) -> dict[str, frozenset[str]]:
-    """``<branch>`` or ``<verify account>=<branch>`` words into a ``claims`` map; a half-word is refused."""
+    """``[ACCOUNT][/REPO]=BRANCH|none`` or bare ``BRANCH|none`` words into a ``claims`` map; a half-word is refused.
+
+    Only the part before ``=`` is a selector: a branch name holds slashes of its own.
+    """
     claims: dict[str, frozenset[str]] = {}
     for word in words:
         head, named, tail = word.partition('=')
-        account, ref = (head, tail) if named else (EVERY_ACCOUNT, head)
-        if not account or not ref:
-            msg = f'{word!r}: write each claim as <branch> or <verify account>=<branch>'
+        selector, ref = (head, tail) if named else (EVERY_ACCOUNT, head)
+        account, slash, repo = selector.partition('/')
+        if not selector or not ref or bool(slash) != bool(repo) or '/' in repo:
+            msg = (
+                f'{word!r}: write each claim as <branch>, <verify account>=<branch>, <verify account>/<repo>=<branch> '
+                f'or /<repo>=<branch>, <repo> a bare name and <branch> or the word {NO_BRANCH}; Git Bash rewrites a '
+                "leading / into a path: write '*/<repo>=<branch>' there"
+            )
             raise ValueError(msg)
-        claims[account] = claims.get(account, frozenset()) | {ref}
+        key = f'{account or EVERY_ACCOUNT}{slash}{repo}'
+        claims[key] = claims.get(key, frozenset()) | {ref}
+    _none_alone(claims)
     return claims
 
 
