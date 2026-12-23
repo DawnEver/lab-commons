@@ -178,16 +178,19 @@ class MplFrame:
         self._drawn = drawn
         self._animations = animations
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's title."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_title(text)
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's x axis label."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_xlabel(text)
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's y axis label."""
+        del label_id  # a translation id is a client's; this renderer draws *text*
         self.axes.set_ylabel(text)
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:
@@ -357,6 +360,10 @@ class MplFrame:
                     },
                     label=segment.label,
                 )
+                # an annotation does not grow the data limits: an arrow-only frame (a phasor diagram) would keep its
+                # default 0-1 view while its arrows run far outside, and a tight bounding box then spans them all
+                self.axes.update_datalim(((segment.x0, segment.y0), (segment.x1, segment.y1)))
+                self.axes.autoscale_view()
             else:
                 self.axes.plot(
                     (segment.x0, segment.x1),

@@ -911,13 +911,17 @@ class Frame(Protocol):
     rect: Rect | None
     projection: str
 
-    def set_title(self, text: str) -> None:
-        """Set the figure's title."""
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+        """Set the figure's title.
 
-    def set_xlabel(self, text: str) -> None:
+        *label_id*, here and on every axis label, is a translation id naming *text* for a client that renders text
+        in its reader's language (as on :class:`Series`); a renderer that draws *text* itself ignores it.
+        """
+
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the x axis's label."""
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Set the y axis's label."""
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:
@@ -1047,7 +1051,8 @@ class Figure(Protocol):
         """Create a frame on this canvas and return it — the coordinate system the verbs draw on.
 
         ``rect`` is ``(left, bottom, width, height)`` in canvas fractions; ``None`` means THE CANVAS
-        DECIDES — with one exception: a frame that names no rect and shares an X axis is drawn OVER
+        DECIDES — several such frames are stacked in one column.
+        One exception: a frame that names no rect and shares an X axis is drawn OVER
         the frame it shares with, at that frame's rect, which is what a twin axis is. State a rect
         to lay a frame out anywhere else (a panel below, beside, or in a grid).
 
@@ -1137,13 +1142,13 @@ class NullFrame:
         self.rect = rect
         self.projection = projection
 
-    def set_title(self, text: str) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_xlabel(self, text: str) -> None:
+    def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
-    def set_ylabel(self, text: str) -> None:
+    def set_ylabel(self, text: str, *, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
     def set_limits(self, *, x: tuple[float, float] | None = None, y: tuple[float, float] | None = None) -> None:

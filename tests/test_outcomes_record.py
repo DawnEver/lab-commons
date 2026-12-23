@@ -21,6 +21,7 @@ from lab_commons.outcomes import (
     Record,
     Status,
     UnknownSchema,
+    append_first,
 )
 
 A = Identity.of({'design': 'a'})
@@ -230,3 +231,15 @@ def test_planted_control_migrate_refuses_an_unknown_schema_and_writes_nothing(tm
     with pytest.raises(UnknownSchema, match='neither'):
         record_module.migrate(path)
     assert path.read_text() == original
+
+
+def test_a_first_event_is_written_without_reading_the_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / 'r.jsonl'
+    Record(path).outcome(A, OK)
+    with monkeypatch.context() as unread:
+        unread.setattr(record_module, 'read_jsonl', lambda _path: pytest.fail('the record was read'))
+        append_first(path, Event(SUBMITTED, B.key))
+        append_first(path, Event(OUTCOME, B.key, REJ))
+    whole = Record(path)
+    assert whole.latest() == {A.key: OK, B.key: REJ}
+    assert [event.attempt for event in whole.replay()] == [1, None, 1]

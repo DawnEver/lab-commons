@@ -20,6 +20,7 @@ four panels" is a claim about the figure and not about the code that asked for i
 
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -489,3 +490,48 @@ def test_a_label_id_is_ignored_and_the_legend_draws_the_label() -> None:
     frame.legend()
     assert [text.get_text() for text in frame.axes.get_legend().get_texts()] == ['phase U']
     renderer.close()
+
+
+def test_frames_that_name_no_rect_are_stacked_and_the_figure_grows_with_them() -> None:
+    """The canvas decides where such a frame goes, and two on one place are one unreadable picture."""
+    renderer = viz_mpl.MplRenderer(Style(figure_size=(8.0, 6.0)))
+    lone = renderer.frame()
+    alone = lone.axes.get_position().bounds
+    twin = renderer.frame(sharex=lone)
+    assert lone.axes.get_position().bounds == alone, 'a twin is drawn over its base: it stacks nothing'
+    others = [renderer.frame(), renderer.frame_3d(), renderer.frame()]
+
+    boxes = [frame.axes.get_position() for frame in (lone, *others)]
+    for upper, lower in itertools.pairwise(boxes):
+        assert upper.y0 > lower.y1, 'two frames placed by the canvas overlap'
+    assert twin.axes.get_position().bounds == lone.axes.get_position().bounds
+    assert all(frame.axes.get_in_layout() for frame in renderer.frames), 'a tight save would cut its labels off'
+    width, height = renderer.figure.get_size_inches()
+    assert width == 8.0
+    assert height > 6.0, 'four panels were squeezed into the height of one'
+    renderer.close()
+
+
+def test_a_stated_rect_keeps_its_place_beside_a_frame_the_canvas_places() -> None:
+    """One frame placed by the canvas stacks nothing, whatever else is on the figure."""
+    renderer = viz_mpl.MplRenderer()
+    stated = renderer.frame(rect=(0.6, 0.6, 0.3, 0.3))
+    renderer.frame()
+    assert stated.axes.get_position().bounds == pytest.approx((0.6, 0.6, 0.3, 0.3))
+    assert tuple(renderer.figure.get_size_inches()) == renderer.style.figure_size
+    renderer.close()
+
+
+def test_a_constant_carrying_round_off_is_drawn_as_a_constant(tmp_path: Path) -> None:
+    """The axis reads the value, not the round-off; a small real change and a stated limit keep theirs."""
+    renderer = viz_mpl.MplRenderer()
+    flat, moving, stated = (renderer.frame() for _ in range(3))
+    flat.draw_line(Series([0.0, 1.0, 2.0], [6.0, 6.0 + 1e-12, 6.0]))
+    moving.draw_line(Series([0.0, 1.0, 2.0], [6.0, 6.0 + 1e-6, 6.0]))
+    stated.draw_line(Series([0.0, 1.0, 2.0], [6.0, 6.0 + 1e-12, 6.0]))
+    stated.set_limits(y=(0.0, 12.0))
+    renderer.save(tmp_path / 'flat.png')
+    assert flat.axes.get_ylim() == pytest.approx((5.7, 6.3))
+    low, high = moving.axes.get_ylim()
+    assert high - low < 1e-5
+    assert stated.axes.get_ylim() == (0.0, 12.0)
