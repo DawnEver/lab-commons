@@ -228,9 +228,9 @@ def subject_lines_of(text: str) -> list[str]:
 
 
 def _said(text: str) -> list[str]:
-    """The error's own words as ONE line, pytest's ``E`` gutter stripped, without the subject lines; none if none."""
+    """The error's words above the reason (:func:`_why`) as ONE line, without pytest's ``E`` gutter and the subjects."""
     marker = SUBJECT_PREFIX.strip()
-    words = [line[1:].strip() for line in text.splitlines() if line.startswith('E ')]
+    words = [line[1:].strip() for line in text.rstrip().splitlines()[:-1] if line.startswith('E ')]
     said = ' | '.join(word for word in words if word and not word.startswith(marker))
     return [said[:_SAID_CHARS]] if said else []
 
