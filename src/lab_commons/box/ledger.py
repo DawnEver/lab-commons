@@ -462,12 +462,14 @@ def hold(
     fingerprint: str | None = None,
     outside: bool = False,
     writes: Mapping[str, Path] | None = None,
+    frees: bool = False,
 ) -> Iterator[Claim]:
     """Hold *demand* on this box for the ``with`` body, ending by *wall_s*; wait for room at most *queue_s* seconds.
 
     The run keeps the free-space floor on every volume it WRITES: the working directory's, and each path of
     *writes* (what it is -> where: a package cache it fills); the ledger's volume keeps the state's own need
-    (:mod:`lab_commons.box.disk`).
+    (:mod:`lab_commons.box.disk`). A run that *frees* only space (:func:`lab_commons.box.disk.frees`) is never
+    refused by the floor: the cleanup a floor refusal names is admitted under it.
 
     *capacity* is the box's size (default: :meth:`Capacity.read`), *read* the OS reader the room is measured
     with (default: :meth:`Reading.now`). *key* (the caller's opaque identity of WHAT runs) and *fingerprint*
@@ -498,7 +500,9 @@ def hold(
         msg = f'{what}: larger than this box, refused at once -- {"; ".join([never.why, *blind])}{_scope()}'
         raise Refused(msg)
     low, near = disk_verdict({TREE: Path.cwd(), **(writes or {})}, free_floor(), state=box_path())
-    if low is not None:
+    if low is not None and frees:
+        emit(f'box: {what} admitted under the free-space floor, it only frees space -- {low}{_scope()}', err=True)
+    elif low is not None:
         msg = f'{what}: refused at once, a volume it writes is below the free-space floor -- {low}{_scope()}'
         raise Refused(msg)
     if near is not None:

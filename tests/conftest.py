@@ -17,9 +17,19 @@ import pytest
 
 from lab_commons.box import BOX_ENV, CPU_ENV, INSIDE_ENV
 from lab_commons.box.devices import Devices
-from lab_commons.config import CONFIG_ENV
+from lab_commons.config import CONFIG_ENV, config_path
 from lab_commons.headroom import Floor
 from lab_commons.hostenv import HOME_ENV
+
+#: The machine file this session would read before any test isolates it, for a test that reads the LIVE family.
+_LIVE_MACHINE_FILE: Final = config_path()
+
+
+@pytest.fixture
+def live_machine_file(monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the machine file back at the one this session started with (the test keeps its own box and home)."""
+    monkeypatch.setenv(CONFIG_ENV, str(_LIVE_MACHINE_FILE))
+    return _LIVE_MACHINE_FILE
 
 
 @pytest.fixture(autouse=True)

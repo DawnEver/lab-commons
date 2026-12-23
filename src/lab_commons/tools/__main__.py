@@ -179,7 +179,7 @@ def _check(args: argparse.Namespace) -> int:
     unrecorded = vendor.unrecorded(table[tool] for tool in tools if tool in table)
     now, absent = datetime.now(UTC), 0
     for tool in tools:
-        one = probe(tool, CHECKS[tool], declared.get(tool), now=now)
+        one = probe(tool, CHECKS[tool], declared.get(tool), now=now, home=vendor.tool_home(tool))
         absent += not one.present
         emit(f'{tool}: {"present" if one.present else "ABSENT"}')
         for reading in one.evidence:

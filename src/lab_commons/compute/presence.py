@@ -43,7 +43,7 @@ import json
 import re
 import threading
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -224,15 +224,48 @@ def declared_versions(root: Path) -> dict[str, Requirement]:
 # --- the verdict ---------------------------------------------------------------------------------------
 
 
-def probe(tool: str, check: Check, declared: Requirement | None, *, now: datetime) -> Presence:
-    """Steps 1-3 for one tool, stopping at the first that fails; every reading becomes evidence."""
-    at = now.isoformat()
+#: How a tool's declared install home is read: ``tool -> home`` or ``None`` (:func:`declared_home`).
+Homes = Callable[[str], Path | None]
+
+
+def declared_home(tool: str) -> Path | None:
+    """The install home this machine declares for *tool* (hosts-config ``[dev.vendors.<vendor>] home``), else ``None``.
+
+    The ONE source of where a user-installed tool lives (:func:`lab_commons.tools.vendor.tool_home`); imported at
+    call time because :mod:`lab_commons.tools` itself reads this module.
+    """
+    from lab_commons.tools.vendor import tool_home  # noqa: PLC0415 -- tools imports compute: resolved at call time
+
+    return tool_home(tool)
+
+
+def _find(tool: str, check: Check, home: Path | None, at: str) -> tuple[str, Path] | Evidence:
+    """Step 1: under the declared *home* when the check reads one (no fallback masking a wrong home), else find."""
+    if home is not None and check.within is not None:
+        found = check.within(home)
+        if found is None:
+            door = f'correct [dev.vendors] home for {tool} in hosts-config, then re-render the machine file'
+            return Evidence('find: declared home', f'nothing under the declared home {home}: {door}', at)
+        return found
     try:
         found = check.find()
     except Unmanaged as refused:
-        return Presence(tool, present=False, evidence=(Evidence('find', str(refused), at),))
-    if found is None:
-        return Presence(tool, present=False, evidence=(Evidence('find', check.absent, at),))
+        return Evidence('find', str(refused), at)
+    return found if found is not None else Evidence('find', check.absent, at)
+
+
+def probe(
+    tool: str, check: Check, declared: Requirement | None, *, now: datetime, home: Path | None = None
+) -> Presence:
+    """Steps 1-3 for one tool, stopping at the first that fails; every reading becomes evidence.
+
+    *home*: the install home this machine declares for *tool* (:func:`declared_home`); a check that reads one
+    (``within``) looks there and only there.
+    """
+    at = now.isoformat()
+    found = _find(tool, check, home, at)
+    if isinstance(found, Evidence):
+        return Presence(tool, present=False, evidence=(found,))
     source, path = found
     seen = [Evidence(f'find: {source}', str(path), at)]
     try:
@@ -266,15 +299,20 @@ def _required(requirement: Requirement | None) -> str:
     return requirement.text() if requirement is not None else 'any'
 
 
-def _current(entry: Mapping[str, Any], required: str, now: datetime, ttl: timedelta) -> bool:
-    """A reading still holds: inside its TTL, taken against today's requirement, and no unit failed since.
+def _home(check: Check, home: Path | None) -> str | None:
+    """The declared home a reading of *check* is taken under, as stored; ``None`` when the check reads none."""
+    return str(home) if home is not None and check.within is not None else None
+
+
+def _current(entry: Mapping[str, Any], required: str, home: str | None, now: datetime, ttl: timedelta) -> bool:
+    """A reading still holds: inside its TTL, taken against today's requirement and declared home, no unit failed since.
 
     An entry with no ``required`` was written when a declaration was an exact pin; upgraded on read it is
     due, so the next refresh re-probes it against its floor (OLD-SHAPE-READER).
     """
     probed = datetime.fromisoformat(entry['probed'])
     failed = entry.get('failed')
-    fresh = now - probed < ttl and entry.get('required') == required
+    fresh = now - probed < ttl and entry.get('required') == required and entry.get('home') == home
     return fresh and (failed is None or datetime.fromisoformat(failed) < probed)
 
 
@@ -316,23 +354,30 @@ def refresh(
     state: Path | None = None,
     now: datetime | None = None,
     ttl: timedelta = TTL,
+    homes: Homes = declared_home,
 ) -> dict[str, Presence]:
     """Re-probe every tool whose reading is due against *versions*; then :func:`cached`.
 
-    Due: missing, stale, demoted, or taken against another requirement than *versions* states now.
+    Due: missing, stale, demoted, or taken against another requirement or declared home (*homes*) than now.
     """
     now = now or datetime.now(UTC)
     path = _state(state)
     stored = _load(path)
     required = {tool: _required(versions.get(tool)) for tool in checks}
-    due = [tool for tool in checks if tool not in stored or not _current(stored[tool], required[tool], now, ttl)]
+    where = {tool: homes(tool) if checks[tool].within is not None else None for tool in checks}
+    held = {tool: _home(checks[tool], where[tool]) for tool in checks}
+    due = [
+        tool
+        for tool in checks
+        if tool not in stored or not _current(stored[tool], required[tool], held[tool], now, ttl)
+    ]
     for tool in due:
         try:
-            row = probe(tool, checks[tool], versions.get(tool), now=now).row()
+            row = probe(tool, checks[tool], versions.get(tool), now=now, home=where[tool]).row()
         except ProbeCrashed:
             stored.pop(tool, None)  # the probe measured nothing: no reading, re-probed on the next refresh
             continue
-        stored[tool] = {**row, 'probed': now.isoformat(), 'required': required[tool]}
+        stored[tool] = {**row, 'probed': now.isoformat(), 'required': required[tool], 'home': held[tool]}
     if due:
         _save(path, stored)
     return cached(checks=checks, state=path, now=now, ttl=ttl)
@@ -364,24 +409,30 @@ def renew(
     state: Path | None = None,
     now: datetime | None = None,
     ttl: timedelta = TTL,
+    homes: Homes = declared_home,
 ) -> Presence:
-    """*tool*'s reading, re-probed in place when it is merely stale (:func:`stale`) against its stored floor.
+    """*tool*'s reading, re-probed in place when merely stale (:func:`stale`) or taken under another declared home.
 
-    A failed, demoted or never-taken reading is returned as it is: retaking those is :func:`refresh`'s.
+    Re-probed against its stored floor and today's declared home (*homes*); a failed, demoted or never-taken
+    reading under today's home is returned as it is: retaking those is :func:`refresh`'s.
     """
     path = _state(state)
     with _RENEWING:
         at = now or datetime.now(UTC)
         one = cached(checks={tool: checks[tool]}, state=path, now=at, ttl=ttl)[tool]
         stored = _load(path)
-        if not stale(one) or not stored[tool].get('present'):
+        if tool not in stored:
+            return one
+        home = homes(tool) if checks[tool].within is not None else None
+        moved = stored[tool].get('home') != _home(checks[tool], home)
+        if not moved and (not stale(one) or not stored[tool].get('present')):
             return one
         required = stored[tool].get('required', 'any')
         try:
-            row = probe(tool, checks[tool], _requirement(required), now=at).row()
+            row = probe(tool, checks[tool], _requirement(required), now=at, home=home).row()
         except ProbeCrashed:
             return one  # the probe measured nothing: the stale reading stands, re-probed next time
-        stored[tool] = {**row, 'probed': at.isoformat(), 'required': required}
+        stored[tool] = {**row, 'probed': at.isoformat(), 'required': required, 'home': _home(checks[tool], home)}
         _save(path, stored)
         return cached(checks={tool: checks[tool]}, state=path, now=at, ttl=ttl)[tool]
 

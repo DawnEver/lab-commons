@@ -25,6 +25,7 @@ from lab_commons import hostenv, storage
 __all__ = [
     'BUDGET_S',
     'BUILD_CACHES',
+    'CLEAN_DOOR',
     'SHOWN',
     'Holder',
     'candidates',
@@ -53,9 +54,19 @@ _KIND_DOOR: Final = (
     'stale worktree; run output)'
 )
 
-_BUILD_DOOR: Final = (
-    'its owner frees it: `cargo clean` in that worktree (the next build regenerates it), or reclaim the worktree once '
-    'its branch lands (`python -m dev_lab.dev.reclaimrun --root <main checkout>`)'
+#: The command that frees a build cache, admitted by the floor (:data:`lab_commons.box.disk.FREES`); ``{cache}``: its
+#: path. The refusal quotes it behind the family's boxed cargo door, as text: lab-commons never launches dev-lab.
+CLEAN_DOOR: Final = 'cargo clean --target-dir {cache}'
+_OWN_BUILD_DOOR: Final = (
+    'your own worktree: `python -m dev_lab.dev.cargobox -- ' + CLEAN_DOOR + '` (the floor admits it, the next build '
+    'regenerates it)'
+)
+_OTHER_BUILD_DOOR: Final = (
+    'another worktree: `python -m dev_lab.dev.cargobox -- '
+    + CLEAN_DOOR
+    + '` run in {owner}, only when no process of that worktree is live -- a live '
+    "worktree's target is never cleaned by someone else, ask its owner; or reclaim the worktree once its branch lands "
+    '(`python -m dev_lab.dev.reclaimrun --root <main checkout>`)'
 )
 
 #: The build caches under each worktree, relative to it: cargo's target-dir (B60, measured 2026-12-10: sibling
@@ -127,7 +138,9 @@ def worktree_caches(tree: Path) -> list[Holder]:
     """Every existing :data:`BUILD_CACHES` directory of every worktree of *tree*'s repository, naming its owner.
 
     The worktrees are git's (the main checkout, and each ``<common dir>/worktrees/<id>`` whose ``gitdir`` names
-    one): the holder says the worktree's path and the branch it holds, so the refusal names whose cache it is.
+    one): the holder says the worktree's path and the branch it holds, so the refusal names whose cache it is, and
+    a door the floor admits (:data:`CLEAN_DOOR`): the caller's own worktree cleans as is, another only when no
+    process of it is live.
     """
     common = _common_dir(tree)
     if common is None:
@@ -139,8 +152,14 @@ def worktree_caches(tree: Path) -> list[Holder]:
             owners.append((Path((one / 'gitdir').read_text(encoding='utf-8').strip()).parent, _branch(one / 'HEAD')))
         except OSError:
             continue
+    holding = [owner for owner, _ in owners if owner == tree or owner in tree.parents]
+    mine = max(holding, key=lambda owner: len(owner.parts), default=None)  # the innermost: a worktree in main's
     return [
-        Holder(f'the build cache {cache} of worktree {owner.as_posix()} (branch {branch})', owner / cache, _BUILD_DOOR)
+        Holder(
+            f'the build cache {cache} of worktree {owner.as_posix()} (branch {branch})',
+            owner / cache,
+            (_OWN_BUILD_DOOR if owner == mine else _OTHER_BUILD_DOOR).format(cache=owner / cache, owner=owner),
+        )
         for owner, branch in owners
         for cache in BUILD_CACHES
         if (owner / cache).is_dir()
