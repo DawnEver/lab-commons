@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
@@ -110,14 +111,22 @@ def form(number: float, unit: str) -> str:
 DECIBELS: Final = frozenset({'dB', 'dBA'})
 
 
+#: Held while pint builds its registry: pint marks it built BEFORE it reads the units, so a second thread asking in
+#: between is told that ``GiB`` is no unit (a session hook reading its machine file, 2026-12-19 and 12-23).
+_BUILDING: Final = threading.Lock()
+
+
 def registry():  # noqa: ANN201 -- pint's registry type is pint's, imported only here
-    """The family's one unit registry: pint's application registry (module docstring)."""
+    """The family's one unit registry: pint's application registry (module docstring), built whole before any use."""
     try:
         import pint  # noqa: PLC0415 -- paid by a parse, never by an import (module docstring)
     except ModuleNotFoundError as missing:
         msg = 'reading a declared quantity needs pint: install lab-commons[units]'
         raise QuantityRefused(msg) from missing
-    return pint.get_application_registry()
+    found = pint.get_application_registry()
+    with _BUILDING:
+        _ = found.meter  # the first attribute read is what makes pint build it
+    return found
 
 
 def _shown(value: object) -> str:
@@ -152,7 +161,10 @@ def parse(key: str, value: object, dimension: str, *, positive: bool = False) ->
     try:
         quantity = ureg.Quantity(value)
     except Exception as bad:  # pint raises from several unrelated hierarchies; each is the same refusal
-        msg = f'{shown} is not a {dimension} pint can read: write one such as "{want.example}"'
+        msg = (
+            f'{shown} is not a {dimension} pint can read ({type(bad).__name__}: {bad}): '
+            f'write one such as "{want.example}"'
+        )
         raise QuantityRefused(msg) from bad
     if not isinstance(quantity, ureg.Quantity) or quantity.unitless:
         msg = f'{shown} is a bare number: write the {dimension} with its unit, such as "{_example(value, want)}"'
