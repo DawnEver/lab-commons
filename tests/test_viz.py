@@ -370,3 +370,14 @@ def test_the_panel_helper_refuses_a_grid_that_is_not_a_picture() -> None:
         panel_rects(2, 0)
     with pytest.raises(ValueError, match='no area is not a picture'):
         panel_rects(3, 3, left=0.0, bottom=0.0, right=1.0, top=0.3, hgap=0.1, vgap=0.2)
+
+
+def test_a_figure_states_its_page_and_a_size_that_is_no_length_is_refused() -> None:
+    renderer = NullRenderer()
+    assert renderer.page is None
+    renderer.set_page(width=12.0, height=4.0)
+    assert renderer.page == (12.0, 4.0)
+    for width, height in ((0.0, 4.0), (12.0, -1.0), (float('nan'), 4.0), (12.0, float('inf'))):
+        with pytest.raises(ValueError, match='positive finite inches'):
+            renderer.set_page(width=width, height=height)
+    assert renderer.page == (12.0, 4.0)

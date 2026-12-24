@@ -290,3 +290,10 @@ def test_a_label_carries_the_id_of_its_name_and_its_value_with_unit_into_the_sce
     first, second = verb['arguments']['labels']
     assert (first['label_id'], first['value'], first['unit']) == ('terms.tooth_width', 12.0, 'mm')
     assert (second['label_id'], second['value'], second['unit']) == (None, None, None)
+
+
+def test_a_scene_carries_the_page_a_figure_states_and_null_when_it_states_none() -> None:
+    canvas = SceneRenderer()
+    assert scene(canvas)['page'] is None
+    canvas.set_page(width=12.0, height=4.0)
+    assert scene(canvas)['page'] == [12.0, 4.0]

@@ -34,7 +34,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from lab_commons.viz import Frame, FrameAxis, Style
-from lab_commons.viz._placement import Rect, _place, _place_3d, _stacked
+from lab_commons.viz._placement import Rect, _page, _place, _place_3d, _stacked
 from lab_commons.viz.mpl_frame import Animations, MplFrame
 from lab_commons.viz.mpl_frame_3d import MplFrame3D
 from lab_commons.viz.style import plot_style
@@ -298,6 +298,7 @@ class MplRenderer:
         self._animations: Animations = []
         self.fps = fps
         self.frame_axis: FrameAxis | None = None
+        self.page: tuple[float, float] | None = None
 
     def set_frame_axis(self, axis: FrameAxis) -> None:
         """Declare the axis the frames run over -- see :meth:`lab_commons.viz.Figure.set_frame_axis`.
@@ -306,6 +307,11 @@ class MplRenderer:
         value shown as ``name = value`` at the canvas's top left; any other format draws frame 0.
         """
         self.frame_axis = axis
+
+    def set_page(self, *, width: float, height: float) -> None:
+        """Give the figure the size it states (inches) -- see :meth:`lab_commons.viz.Figure.set_page`."""
+        self.page = _page(width, height)
+        self.figure.set_size_inches(*self.page)
 
     def frame(
         self,
@@ -393,15 +399,16 @@ class MplRenderer:
     def _stack(self, frame: MplFrame | MplFrame3D) -> None:
         """Place *frame* among those the canvas places: a lone one keeps matplotlib's panel, several form a column.
 
-        The figure takes the height the column needs. An axes moved by ``set_position`` leaves the layout, which a
-        tight save reads to find what to keep, so it is put back.
+        A figure that states no page takes the height the column needs. An axes moved by ``set_position`` leaves the
+        layout, which a tight save reads to find what to keep, so it is put back.
         """
         self._placed.append(frame)
         if len(self._placed) == 1:
             return
         rects, grown = _stacked(len(self._placed))
-        width, height = self.style.figure_size
-        self.figure.set_size_inches(width, height * grown)
+        if self.page is None:
+            width, height = self.style.figure_size
+            self.figure.set_size_inches(width, height * grown)
         for placed, rect in zip(self._placed, rects, strict=True):
             placed.axes.set_position(rect)
             placed.axes.set_in_layout(True)

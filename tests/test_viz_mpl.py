@@ -522,6 +522,16 @@ def test_a_stated_rect_keeps_its_place_beside_a_frame_the_canvas_places() -> Non
     renderer.close()
 
 
+def test_a_stated_page_is_the_figures_size_whatever_the_canvas_stacks_on_it() -> None:
+    renderer = viz_mpl.MplRenderer(Style(figure_size=(8.0, 6.0)))
+    renderer.frame()
+    renderer.set_page(width=12.0, height=4.0)
+    assert renderer.figure.get_size_inches().tolist() == [12.0, 4.0]
+    renderer.frame()
+    assert renderer.figure.get_size_inches().tolist() == [12.0, 4.0]
+    renderer.close()
+
+
 def test_a_constant_carrying_round_off_is_drawn_as_a_constant(tmp_path: Path) -> None:
     """The axis reads the value, not the round-off; a small real change and a stated limit keep theirs."""
     renderer = viz_mpl.MplRenderer()
