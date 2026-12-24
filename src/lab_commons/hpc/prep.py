@@ -31,6 +31,7 @@ from __future__ import annotations
 import getpass
 import re
 import shlex
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -89,6 +90,10 @@ _FILE: Final = '@@@ prep-file'
 
 class PrepUnsatisfiable(ValueError):
     """A declared prep ask no grant's ceiling can ever hold: a declaration to correct, never a wait."""
+
+
+#: How far past its declared memory an environment job killed for memory is resubmitted: 16 GiB asks 32, then 64.
+OOM_PREP_GROWTH: Final = 4.0
 
 
 def prep_cost(ask: PrepAsk) -> Cost:
@@ -345,6 +350,9 @@ def submit_env_prep(
     - such a failure recorded under ANOTHER kit (*kit* names what builds the env -- the caller's kit commit, written
       beside the job id at submit; none recorded counts as another) is stale, the kit that failed is not the one
       asking: ``job <id> failed under kit <old>, not <kit>: submitted job <new>``, once (the new job records *kit*);
+    - such a failure that Slurm calls OUT_OF_MEMORY is resubmitted with twice the memory it was killed at, up to
+      :data:`OOM_PREP_GROWTH` times the declared ask: ``job <id> killed for memory at 16 GiB: submitted job <new>``
+      (Ada 2026-12-24: eight compilers peaked together, and two accounts served nothing until a person looked);
     - *retry* (the caller's explicit door) resubmits over a failure: ``job <id> failed; retry asked: submitted ...``;
     - else ``submitted job <id>``. Removing the log, or a new key, also re-arms it.
 
@@ -367,17 +375,20 @@ def submit_env_prep(
     if not kit.strip():
         msg = f'submit_env_prep needs the kit that builds {key}, got kit={kit!r}'
         raise ValueError(msg)
-    why = ''
+    why, ask = '', prep_ask(run(f'cat {shlex.quote(checkout.as_posix())}/pyproject.toml 2>/dev/null || true', None))
     last = run(f'cat {shlex.quote(where)}/job 2>/dev/null || true', None).strip()
     if last.isdigit() and (failed := _failed(run, last, where)) is not None:
         under = run(f'cat {shlex.quote(where)}/kit 2>/dev/null || true', None).strip()
-        if retry:
+        killed_gb = _asked_gb(run, where) if failed.startswith('OUT_OF_MEMORY') else 0.0
+        if 0.0 < killed_gb * 2 <= ask.mem_gb * OOM_PREP_GROWTH:
+            ask = replace(ask, mem_gb=max(ask.mem_gb, killed_gb * 2))
+            why = f'job {last} killed for memory at {killed_gb:g} GiB: '
+        elif retry:
             why = f'job {last} failed; retry asked: '
         elif under != kit:
             why = f'job {last} failed under kit {under or "(unrecorded)"}, not {kit}: '
         else:
             return f'job {last} failed: {where}/prep.log: {failed}'
-    ask = prep_ask(run(f'cat {shlex.quote(checkout.as_posix())}/pyproject.toml 2>/dev/null || true', None))
     me = user or getpass.getuser()
     grants = [g for g in (machine or load_grants()).grants if g.user == me]
     if not grants:
@@ -406,6 +417,14 @@ def submit_env_prep(
     run(f'cat > {shlex.quote(where)}/job', f'{job_id}\n')
     run(f'cat > {shlex.quote(where)}/kit', f'{kit}\n')
     return f'{why}submitted job {job_id}'
+
+
+def _asked_gb(run: Runner, where: str) -> float:
+    """The memory in GiB the last job of *where* asked, off its own ``prep.sbatch``; 0 when it names none."""
+    asked = re.search(
+        r'^#SBATCH --mem=(\d+)M$', run(f'cat {shlex.quote(where)}/prep.sbatch 2>/dev/null || true', None), re.MULTILINE
+    )
+    return int(asked[1]) / 1024 if asked else 0.0
 
 
 def _failed(run: Runner, job_id: str, where: str) -> str | None:
