@@ -1600,9 +1600,31 @@ def test_whole_files_are_packed_into_items_up_to_the_budget() -> None:
     files = [['a.py::x', 'a.py::y'], ['b.py::z'], ['c.py::t'], ['d.py::u']]
     items = measured.pack(files, Cost(seconds=120), budget=45.0)
     assert items == [['a.py::x', 'a.py::y', 'b.py::z'], ['c.py::t'], ['d.py::u']], (
-        'a file is never split; one over budget sits alone; the next does not join it'
+        'a file within the budget is never split; a lone test over it sits alone; the next does not join it'
     )
     assert measured.pack([['e.py::t'], ['f.py::t']], Cost(seconds=120), budget=45.0) == [['e.py::t'], ['f.py::t']]
+
+
+def test_a_measured_file_over_the_budget_is_split_into_runs_of_its_tests_that_nothing_joins() -> None:
+    """Ada 2026-12-24: one file of 4417 tests and 6.1 h was one process while the rest of its part had ended."""
+    long = [f'long.py::t{i}' for i in range(6)]
+    measured = Measured(
+        durations={**dict.fromkeys(long, 10.0), 'long.py::t3': 90.0, 'a.py::t': 1.0},
+        overheads={'long.py': 5.0, 'a.py': 1.0},
+    )
+    cost = Cost(seconds=120)
+    items = measured.pack([['a.py::t'], long], cost, budget=30.0)
+    assert items == [['a.py::t'], long[:2], [long[2]], [long[3]], long[4:]], 'a test over the budget is alone'
+    assert measured.pack([long], cost, budget=30.0, alone={'long.py'}) == items[1:], 'a heavy file is split too'
+    assert measured.pack([[*long, 'long.py::new']], cost, budget=1e9) == [[*long, 'long.py::new']]
+
+
+def test_a_split_never_pays_more_start_up_than_tests_and_an_unmeasured_file_stays_whole() -> None:
+    ids = [f'slow_start.py::t{i}' for i in range(8)]
+    measured = Measured(durations=dict.fromkeys(ids, 10.0), overheads={'slow_start.py': 40.0})
+    assert measured.pack([ids], Cost(seconds=120), budget=30.0) == [ids[:4], ids[4:]]
+    new = [f'new.py::t{i}' for i in range(8)]
+    assert measured.pack([new], Cost(seconds=120), budget=30.0) == [new], 'its price is a guess, no length to split'
 
 
 def test_packing_groups_files_of_one_memory_class_so_a_heavy_file_never_sizes_a_light_one() -> None:

@@ -14,9 +14,10 @@ THE FLOW. Probe every grant and pick the cluster (:func:`lab_commons.hpc.plan.al
 the collector and (for an unpushed commit) a pack as text, and ``sbatch`` the PREP JOB (:mod:`lab_commons.hpc.prep`):
 on a compute node it fetches the commit, adds the tree, builds its env and native build and collects node ids --
 NOTHING IS BUILT OR COLLECTED ON THE LOGIN NODE (user ruling 2026-11-27). The first gather after the prep left
-Slurm (:func:`plan_first_round`) groups the ids by file and PACKS whole files into items of up to
-:func:`item_seconds` measured seconds, so start-up is paid per item, not per file; re-allocates the real item count
-among the grants on that cluster and submits the array; :func:`submit_run` itself returns in seconds. Then each
+Slurm (:func:`plan_first_round`) groups the ids by file and PACKS files into items of up to
+:func:`item_seconds` measured seconds (a longer file is split), so start-up is paid per item, not per file;
+re-allocates the real item count among the grants on that cluster and submits the array;
+:func:`submit_run` itself returns in seconds. Then each
 :func:`lab_commons.hpc.gather.gather_run` is ONE short call: still active is pending; a finished round is folded,
 its unfinished ids re-submitted as the next round, or the record
 returned. NOTHING RESIDENT RUNS ON THE CALLER'S BOX, and the caller's repository is only READ.
