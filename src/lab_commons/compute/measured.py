@@ -305,11 +305,12 @@ class Measured:
         *,
         alone: Collection[str] = frozenset(),
     ) -> list[list[str]]:
-        """Whole files, joined into items of up to *budget* estimated seconds -- one process each.
+        """Files, joined into items of up to *budget* estimated seconds -- one process each.
 
-        A file is never split (its ids, and any xdist ``@group`` among them, stay in one process); a file
-        over *budget* is an item alone. Measured 2026-10-10: 4316 one-file items paid 9.5 h of start-up for
-        6.0 h of tests.
+        Files within *budget* are joined and never split. Measured 2026-10-10: 4316 one-file items paid 9.5 h of
+        start-up for 6.0 h of tests. A MEASURED file over it is several items of its own, consecutive runs of its
+        ids (:meth:`_runs`), as a retry already splits one. Measured 2026-12-24 (Ada): one file of 4417 ids and 6.1 h
+        ran as one process on one core for hours while every other item of its part had ended.
 
         With *band* (a file's memory class, :func:`memory_band`), files are grouped by it -- collection order
         kept within a band -- and only files of ONE band share an item, so one heavy file never sizes the light
@@ -324,9 +325,10 @@ class Measured:
         items: list[list[str]] = []
         last = None
         for ids in ordered:
-            if any(file_of(n) in alone for n in ids):
-                items.append(list(ids))
-                last = object()  # nothing joins a heavy file's item
+            runs = self._runs(ids, cost, budget, by)
+            if len(runs) > 1 or any(file_of(n) in alone for n in ids):
+                items += runs
+                last = object()  # nothing joins a heavy file's item, nor a split one's
                 continue
             key = band(ids) if band is not None else None
             joined = [*items[-1], *ids] if items else []
@@ -337,6 +339,29 @@ class Measured:
                 items.append(list(ids))
             last = key
         return items
+
+    def _runs(self, ids: Sequence[str], cost: Cost, budget: float, by: dict[str, list[float]]) -> list[list[str]]:
+        """The *ids* of one file as consecutive runs of up to *budget* seconds each, the file's overhead included.
+
+        Every run pays that overhead again, so a run's tests may always take as long as it: start-up is never more
+        than half of a split file. A file nothing was measured of stays whole -- its price is a guess, not a length.
+        """
+        spent, unmeasured = self._seconds(ids, cost, by)
+        if unmeasured or spent <= budget:
+            return [list(ids)]
+        overhead = sum(self.overheads.get(name, 0.0) for name in {file_of(n) for n in ids})
+        room = max(budget - overhead, overhead)
+        mean = _mean([seconds for name in {file_of(n) for n in ids} for seconds in by.get(name, [])])
+        runs: list[list[str]] = [[]]
+        filled = 0.0
+        for node in ids:
+            price = max(self.durations.get(node, mean), self.floors.get(node, 0.0))
+            if runs[-1] and filled + price > room:
+                runs.append([])
+                filled = 0.0
+            runs[-1].append(node)
+            filled += price
+        return runs
 
     def heavy(
         self, files: Iterable[Sequence[str]], cost: Cost, policy: Policy, *, ceiling_gb: float | None
