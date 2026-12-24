@@ -122,3 +122,34 @@ def test_the_id_a_kill_cut_runs_alone_next_and_only_the_others_are_halved() -> N
     ]
     unnamed, _, _ = fold([{'ids': ids[1:5]}], {0: ''}, {}, Measured.of({}), shards=[(0, 1)], walls=[5.0])
     assert unnamed == [ids[1:3], ids[3:5]], 'PLANTED CONTROL: a kill that names no id halves the item'
+
+
+CARGO = (
+    '{"id": "cargo doc", "status": "rejected", "reason": {"kind": "exit", "text": "no faer (lib)"}, "s": 208}\n'
+    '{"done": 0, "wall": 208.0, "peak_mb": null}\n'
+)
+
+
+def test_a_red_whose_child_the_oom_killer_took_runs_again_with_more_memory() -> None:
+    """Ada 2026-12-24: a rustc was killed for memory, cargo closed in order with 101, and a trunk was posted red."""
+    cells: dict[str, dict[str, object]] = {}
+    measured = Measured.of({})
+    items = [{'ids': ['cargo doc']}]
+    pending, killed, _ = fold(items, {0: CARGO}, cells, measured, shards=[(0, 1)], walls=[210.0], oom_mb={0: 2304.0})
+    assert (pending, killed, cells) == ([['cargo doc']], True, {})
+    assert measured.id_peaks_mb['cargo doc'] > 2304.0, 'the retry asks for more than the limit it died at'
+    (lost,) = round_losses(items, {0: CARGO}, shards=[(0, 1)], walls=[210.0], states={0: 'OUT_OF_MEMORY'})
+    assert (lost['id'], lost['kind']) == ('cargo doc', 'out_of_memory')
+
+
+def test_a_red_stands_where_no_child_was_killed() -> None:
+    """PLANTED CONTROL: no memory kill, or one that took another item of the shard itself, leaves the red decided."""
+    alone: dict[str, dict[str, object]] = {}
+    items = [{'ids': ['cargo doc']}]
+    assert fold(items, {0: CARGO}, alone, Measured.of({}), shards=[(0, 1)], walls=[210.0])[0] == []
+    assert alone['cargo doc']['status'] == 'rejected'
+    beside: dict[str, dict[str, object]] = {}
+    both = [{'ids': ['c.py::bad']}, {'ids': ['a.py::ok', 'a.py::hog', 'a.py::after']}]
+    limits = {0: 4096.0, 1: 4096.0}
+    fold(both, {0: FAILED, 1: OOM}, beside, Measured.of({}), shards=[(0, 2)], walls=[40.0], oom_mb=limits)
+    assert beside['c.py::bad']['status'] == 'rejected'
