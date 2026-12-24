@@ -216,6 +216,17 @@ def test_a_state_in_a_retired_shape_is_refused_and_migrates_once(retired: dict[s
     current_state(migrated_state(state))
 
 
+def test_a_grown_item_of_an_entry_part_is_no_file_key_and_reads() -> None:
+    """A cargo item's id holds no ``::`` and is no retired file key.
+
+    Its memory growth after an OOM kill was read as one, so the state of a live run was refused and the seat holding
+    it served nothing (2026-12-24).
+    """
+    state = {**_CURRENT, 'grown': {'cargo test rust/Cargo.toml': 2.0, 'tests/a.py::test_b': 2.0}}
+    assert current_state(dict(state)) == state
+    assert migrated_state(state)['grown'] == state['grown']
+
+
 def test_a_state_without_record_or_current_is_not_yet_settled_or_in_flight_and_reads() -> None:
     """``record`` and ``current`` legitimately come and go; their absence means "not yet", never old."""
     assert 'record' not in _CURRENT
