@@ -166,6 +166,40 @@ def _low_peak_kill(folded: dict[str, Any], limit_mb: float | None) -> tuple[int,
     return (-int(done['done']), peak) if peak < _OOM_PEAK_SHARE * limit_mb else None
 
 
+def _child_killed(folded: dict[str, Any]) -> dict[str, Any]:
+    """*folded* of an item that closed although Slurm killed its shard for memory: its reds are owed a run.
+
+    Read as an item the OOM killer's signal closed while its first red ran; one without a red is unchanged.
+    """
+    reds = [node for node, line in folded['cells'].items() if badness(_plain(line)) == 0]
+    if not reds:
+        return folded
+    return {
+        'cells': {node: line for node, line in folded['cells'].items() if node not in reds},
+        'seconds': {node: wall for node, wall in folded['seconds'].items() if node not in reds},
+        'done': {**folded['done'], 'done': -9},
+        'started': reds[0],
+    }
+
+
+def _folded(
+    items: list[dict[str, Any]], streams: dict[int, str], shards: Sequence[Sequence[int]], oomed: Collection[int]
+) -> list[dict[str, Any]]:
+    """Each item's folded stream; a red of an *oomed* shard whose every item closed is :func:`_child_killed`.
+
+    A KILLED CHILD IS NO RED. Slurm killed such a shard for memory, yet no item of it died, so the kill took a CHILD
+    of one, and the item reported the child's death as its own failure. Ada 2026-12-24: the OOM killer took one rustc,
+    cargo exited 101, and three cargo items of a trunk were posted red that nothing had judged.
+    """
+    folds = [read_stream(streams.get(index, ''), item['ids']) for index, item in enumerate(items)]
+    for start, stop in shards:
+        if any(index in oomed for index in range(start, stop)) and all(
+            one['done'] is not None and int(one['done'].get('done', 0)) >= 0 for one in folds[start:stop]
+        ):
+            folds[start:stop] = [_child_killed(one) for one in folds[start:stop]]
+    return folds
+
+
 def _killed_why(signal: int, peak: float, limit_mb: float) -> str:
     return f'signal {signal} at peak {peak:.0f} MB, under {_OOM_PEAK_SHARE:.0%} of its {limit_mb:.0f} MB limit'
 
@@ -230,12 +264,13 @@ def fold(
     signal closed outside a TIMEOUT shard, that Slurm did not call OUT_OF_MEMORY, at a peak under
     ``_OOM_PEAK_SHARE`` of that limit is a decided ``REJECTED`` cell of kind ``killed`` (signal and peak) for
     the id it cut; the ids after it re-run as one item, never bisected, and the item is not counted KILLED.
+    A red of an item whose CHILD the OOM killer took is no red, and re-runs with more memory (:func:`_folded`).
     """
     pending: list[list[str]] = []
     limits = oom_mb or {}
     hogs = alone or {}
     killed = False
-    folds = [read_stream(streams.get(index, ''), item['ids']) for index, item in enumerate(items)]
+    folds = _folded(items, streams, shards, limits)
     spent = _killed_after(folds, shards, walls)
     shard_of = {i: n for n, (a, b) in enumerate(shards) for i in range(a, b)}
     cut = set(timed_out)
@@ -325,9 +360,9 @@ def round_losses(
     EXITED mid-test names that test ``exit``. *states* maps a shard to its Slurm state; a clean round loses nothing.
     """
     losses: list[dict[str, Any]] = []
-    folds = [read_stream(streams.get(index, ''), item['ids']) for index, item in enumerate(items)]
-    spent = _killed_after(folds, shards, walls)
     shard_of = {i: n for n, (a, b) in enumerate(shards) for i in range(a, b)}
+    folds = _folded(items, streams, shards, {i for i, n in shard_of.items() if states.get(n) == 'OUT_OF_MEMORY'})
+    spent = _killed_after(folds, shards, walls)
     for index, (item, folded) in enumerate(zip(items, folds, strict=True)):
         done = folded['done'] or {}
         peak = done.get('peak_mb')
