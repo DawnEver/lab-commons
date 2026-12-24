@@ -398,18 +398,29 @@ class ResultStore:
         digest = hashlib.sha256(canonical([facts['engine'], facts['entry']])).hexdigest()
         return self.root / _FACTS / digest[:32]
 
-    def _seen(self, lineage: Path) -> dict[str, dict[str, object]]:
-        """Every unit's facts seen in *lineage*, by unit hash: read once per process, reread when its mtime moves."""
+    def _seen(self, lineage: Path) -> tuple[dict[str, dict[str, object]], bool]:
+        """Every unit's facts seen in *lineage*, by unit hash, and whether every file could be read.
+
+        A whole reading is kept for the process and reread when the directory's mtime moves. A file another thread
+        is installing refuses a reader on Windows: it is left out, and the next lookup reads the lineage again.
+        """
         try:
             stamp = lineage.stat().st_mtime_ns
         except FileNotFoundError:
-            return {}
+            return {}, True
         cached = _SEEN.get(lineage)
         if cached is not None and cached[0] == stamp:
-            return cached[1]
-        seen = {p.stem: json.loads(p.read_text(encoding='utf-8')) for p in sorted(lineage.glob('*.json'))}
-        _SEEN[lineage] = (stamp, seen)
-        return seen
+            return cached[1], True
+        seen: dict[str, dict[str, object]] = {}
+        whole = True
+        for held in sorted(lineage.glob('*.json')):
+            try:
+                seen[held.stem] = json.loads(held.read_text(encoding='utf-8'))
+            except PermissionError:
+                whole = False
+        if whole:
+            _SEEN[lineage] = (stamp, seen)
+        return seen, whole
 
     def _remember(self, unit_hash: str, facts: Mapping[str, object]) -> None:
         """Keep *unit_hash*'s facts for a later miss to compare against.
@@ -417,7 +428,7 @@ class ResultStore:
         A regenerable diagnostic, never a result: written whole but not fsynced (a power loss costs one miss reason).
         """
         lineage = self._lineage(facts)
-        seen = self._seen(lineage)
+        seen, whole = self._seen(lineage)
         if unit_hash in seen:
             return
         held = lineage / f'{unit_hash}.json'
@@ -430,13 +441,14 @@ class ResultStore:
                 raise
         # A unit another process wrote between the read above and this stamp stays unseen until the directory next
         # moves: that can only name a farther unit in a miss reason, never change a result.
-        _SEEN[lineage] = (lineage.stat().st_mtime_ns, {**seen, unit_hash: dict(facts)})
+        if whole:
+            _SEEN[lineage] = (lineage.stat().st_mtime_ns, {**seen, unit_hash: dict(facts)})
 
     def _why(self, unit_hash: str, facts: Mapping[str, object], found: Tombstone | None) -> dict[str, object]:
         """A miss's reason: invalidated, absent (seen before), changed (against the nearest seen unit), or new."""
         if isinstance(found, Tombstone):
             return {'cache.miss.reason': 'invalidated', 'cache.miss.detail': found.reason}
-        seen = self._seen(self._lineage(facts))
+        seen, _ = self._seen(self._lineage(facts))
         if unit_hash in seen:
             return {'cache.miss.reason': 'absent'}
         if not seen:

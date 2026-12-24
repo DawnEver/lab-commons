@@ -164,3 +164,28 @@ def test_a_concurrent_lookup_whose_facts_file_is_held_open_keeps_the_installed_f
     monkeypatch.setattr(store_module, 'atomic_write', held_open)
     monkeypatch.setattr(store_module, '_SEEN', {})
     assert store.lookup(unit, {}) is None
+
+
+def test_a_facts_file_that_cannot_be_read_now_is_read_by_the_next_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses reading a file another thread is installing; the miss reason waits, the lookup does not fail."""
+    store = ResultStore(tmp_path / 'store')
+    near = _unit(rpm=1.0)
+    store.lookup(near, {})
+    refused = {f'{near.identity({}).key}.json'}
+    real = Path.read_text
+
+    def installing(self: Path, encoding: str | None = None) -> str:
+        if self.name in refused:
+            raise PermissionError(13, 'being installed', str(self))
+        return real(self, encoding=encoding)
+
+    monkeypatch.setattr(Path, 'read_text', installing)
+    monkeypatch.setattr(store_module, '_SEEN', {})
+    assert store.lookup(_unit('2', rpm=1.0), {}) is None
+    assert _lines(store)[-1]['cache.miss.reason'] == 'new'
+    refused.clear()
+    # The partial reading must not stand as the lineage's.
+    assert store.lookup(near, {}) is None
+    assert _lines(store)[-1]['cache.miss.reason'] == 'absent'
