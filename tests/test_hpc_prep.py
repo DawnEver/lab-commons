@@ -434,12 +434,12 @@ def test_a_job_killed_for_memory_is_resubmitted_with_twice_its_memory_up_to_a_bo
     login = _Login()
     _env_prep(login)
     login.last, login.state, login.log = '777\n', 'OUT_OF_MEMORY\n', 'oom_kill\n'
-    for at, asked in ((16, 32), (32, 64)):
+    for at, asked in ((24, 48), (48, 96)):
         assert _env_prep(login) == f'job 777 killed for memory at {at} GiB: submitted job 777'
         assert f'#SBATCH --mem={asked * 1024}M\n' in login.script
     assert _env_prep(login).startswith('job 777 failed: '), 'no third doubling'
     login.state = 'FAILED\n'
-    login.script = login.script.replace('65536M', '16384M')
+    login.script = login.script.replace('98304M', '24576M')
     assert _env_prep(login).startswith('job 777 failed: ')
 
 
@@ -473,14 +473,14 @@ def test_an_undeclared_env_prep_asks_the_family_default_not_a_test_tasks_cost() 
     """PLANTED: the per-test cost (1 GiB, 1 CPU) is what the old prep asked; these assertions refuse it."""
     login = _Login()
     _env_prep(login)
-    assert '#SBATCH --mem=16384M\n' in login.script
+    assert '#SBATCH --mem=24576M\n' in login.script
     assert '#SBATCH --cpus-per-task=8\n' in login.script
 
 
 def test_the_env_prep_sbatch_carries_the_declared_mem_cpus_and_wall() -> None:
-    login = _Login(pyproject=_declaring('{ mem = "24 GiB", cpus = 4, wall = "2 h" }'))
+    login = _Login(pyproject=_declaring('{ mem = "20 GiB", cpus = 4, wall = "2 h" }'))
     assert _env_prep(login) == 'submitted job 777'
-    assert '#SBATCH --mem=24576M\n' in login.script
+    assert '#SBATCH --mem=20480M\n' in login.script
     assert '#SBATCH --cpus-per-task=4\n' in login.script
     minutes = int(next(line for line in login.script.splitlines() if '--time=' in line).split('=')[1])
     assert minutes >= 120, 'the declared wall, never the 1 h default'
@@ -497,7 +497,7 @@ def test_the_run_prep_asks_its_declared_mem_and_the_default_when_undeclared() ->
     default, declared = FakeRunCluster(), FakeRunCluster()
     submit_run(_spec(), MACHINE, lambda _g: default, policy=POLICY, stamp='t0')
     submit_run(_spec(PrepAsk(mem_gb=20.0, cpus=2)), MACHINE, lambda _g: declared, policy=POLICY, stamp='t0')
-    assert '#SBATCH --mem=16384M\n' in default.prep
+    assert '#SBATCH --mem=24576M\n' in default.prep
     assert '#SBATCH --mem=20480M\n' in declared.prep
     assert '#SBATCH --cpus-per-task=2\n' in declared.prep
 

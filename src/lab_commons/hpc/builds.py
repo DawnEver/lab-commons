@@ -13,7 +13,7 @@ THE REPO DECLARES ITS INPUTS ONCE, in its pyproject (read at the commit being ju
     timeout = { incremental = "5 min", full = "50 min" }    # pytest --timeout per run scope (absent: the repo's own)
     item_wall = { multiple = 10, floor = "5 min", unmeasured = "1 h", ceiling = "2 h" }  # per-test kill (defaults)
     priced = "tests/priced.toml"                            # measured peaks/walls, no margin (read_priced)
-    prep = { mem = "16 GiB", cpus = 8, wall = "1 h" }       # the prep job's ask (defaults: :class:`PrepAsk`)
+    prep = { mem = "24 GiB", cpus = 8, wall = "1 h" }       # the prep job's ask (defaults: :class:`PrepAsk`)
     prepare = ["python", "-m", "pkg.generate", "{root}"]    # run in a job artifact's tree before it is packed
 
 Every duration is a quantity string (user ruling 2026-11-25, :mod:`lab_commons.quantity`); the unit-suffixed
@@ -147,11 +147,12 @@ class PrepAsk:
     The prep job builds the venv and the release native build, never a test, so the per-test cost is the wrong
     source. Measured 2026-11-28 (Ada): two environment preps asked one test task's memory and were OOM-killed in
     ``cargo rustc --profile release`` of a pyo3 crate (exit 101, ``oom_kill``). These defaults are the family's
-    one place the numbers live: a release Rust build with eight codegen jobs fits in 16 GiB, and a cold env plus
-    a cold native build was measured well under the hour. A repo whose build needs more declares ``prep``.
+    one place the numbers live: eight compilers at once, each up to 2.3 GiB, passed 16 GiB (measured 2026-12-24:
+    76 of 912 preps of one account OOM-killed in four days), and a cold env plus a cold native build was measured
+    well under the hour. A repo whose build needs more declares ``prep``.
     """
 
-    mem_gb: float = 16.0
+    mem_gb: float = 24.0
     cpus: int = 8
     seconds: int = 3600
 
@@ -240,7 +241,7 @@ def _prep(raw: object) -> PrepAsk:
     if not isinstance(raw, dict) or set(raw) - _PREP_KEYS:
         msg = (
             f'{_TABLE} prep {raw!r}: keys {sorted(_PREP_KEYS)}, '
-            'such as prep = { mem = "16 GiB", cpus = 8, wall = "1 h" }'
+            'such as prep = { mem = "24 GiB", cpus = 8, wall = "1 h" }'
         )
         raise InvalidDeclaration(msg)
     cpus = raw.get('cpus', PrepAsk.cpus)
