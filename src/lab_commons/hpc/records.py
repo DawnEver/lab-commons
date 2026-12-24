@@ -660,9 +660,17 @@ def _upgraded_arrays(state: dict[str, Any]) -> dict[str, Any]:
     return state
 
 
+def _is_file_key(key: str) -> bool:
+    """Whether *key* names a test FILE, the growth key retired on 2026-10-30.
+
+    An id without ``::`` is no sign of one: an entry part's item (``cargo test rust/Cargo.toml``) holds none either.
+    """
+    return '::' not in key and key.endswith('.py')
+
+
 def _grown_by_id(grown: Mapping[str, float], nodes: Sequence[str]) -> dict[str, float]:
     """A run's growth keyed by node id; a FILE key (before 2026-10-30) lands on that file's ids in flight."""
-    by_id = {key: growth for key, growth in grown.items() if '::' in key}
+    by_id = {key: growth for key, growth in grown.items() if not _is_file_key(key)}
     for node in nodes:
         name = node.split('::', maxsplit=1)[0]
         if name in grown and node not in by_id:
@@ -679,7 +687,7 @@ def _retired_shape(state: Mapping[str, Any]) -> list[str]:
         found.append(f'retired record {_RETIRED_KEY!r}')
     if any('job_id' in r for r in state.get('rounds', [])) or 'job_id' in (state.get('current') or {}):
         found.append("retired 'job_id' (one array per round)")
-    if any('::' not in key for key in state.get('grown', {})):
+    if any(_is_file_key(key) for key in state.get('grown', {})):
         found.append("retired file-keyed 'grown'")
     return found
 
