@@ -13,6 +13,7 @@ WHAT A SCENE IS (schema 2, PROPOSED; the viz owner rules the words)::
 
     {"schema": 2,
      "frame_axis": {"type": "FrameAxis", "name": "t", "quantity": "time", "values": <array>} | null,
+     "page": [width, height] | null,
      "arrays": {"<sha256>": {"dtype": "float32" | "float64" | "uint32" | "uint16" | "uint8" | "int32" | "int64",
                              "shape": [...], "data": "<base64, little-endian, C order>",
                              "scale": s, "offset": o,          # uint16 only: value = q * s + o, 65535 = non-finite
@@ -41,6 +42,9 @@ value, and :func:`scene` refuses one whose count is not the axis's. New verbs: `
 fallback, its bytes an array and ``full`` the reference that loads the data), ``draw_grid_contours``
 (:class:`~lab_commons.viz.GridContours`, isolines of a regular-grid field) and, in space, ``draw_colorbar``
 beside meshes that carry ``values``.
+
+THE PAGE (PROPOSED). ``page`` is the ``[width, height]`` (inches) a figure stated with ``set_page``, or ``null``:
+the client then chooses.
 
 MESH LEVELS (PROPOSED). A coarser MESH changes its points, triangles and values together, which an array's
 ``levels`` (each keeping every index of one array) cannot say. A :class:`~lab_commons.viz.Mesh` and a
@@ -102,7 +106,7 @@ import numpy as np
 from lab_commons.viz import _affordances, layers
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame
-from lab_commons.viz._placement import _place, _place_3d
+from lab_commons.viz._placement import _page, _place, _place_3d
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -483,6 +487,7 @@ def scene(canvas: SceneRenderer) -> dict[str, Any]:
     return {
         'schema': SCHEMA,
         'frame_axis': None if axis is None else canvas.arrays.encoded(axis),
+        'page': None if canvas.page is None else list(canvas.page),
         'arrays': dict(canvas.arrays.records),
         'frames': frames,
     }
@@ -539,10 +544,15 @@ class SceneRenderer:
         self._frames: list[SceneFrame | SceneFrame3D] = []
         self.arrays = _Arrays(floats)
         self.frame_axis: FrameAxis | None = None
+        self.page: tuple[float, float] | None = None
 
     def set_frame_axis(self, axis: FrameAxis) -> None:
         """Record the axis the figure's frames run over; :func:`scene` checks every PerFrame against it."""
         self.frame_axis = axis
+
+    def set_page(self, *, width: float, height: float) -> None:
+        """Record the size (inches) the figure states; a client lays its frames out in that proportion."""
+        self.page = _page(width, height)
 
     def frame(
         self,

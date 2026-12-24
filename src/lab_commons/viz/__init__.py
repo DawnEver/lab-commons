@@ -85,7 +85,7 @@ from lab_commons.viz import _affordances, layers
 from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DISPLAY_DTYPES, DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
-from lab_commons.viz._placement import PROJECTIONS, Rect, _place, _place_3d, panel_rects
+from lab_commons.viz._placement import PROJECTIONS, Rect, _page, _place, _place_3d, panel_rects
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
 # different contract with a different verb set, and it takes the module budget of one. See
@@ -1091,6 +1091,17 @@ class Figure(Protocol):
         playback) steps through every value. Declared once: a second call replaces the first.
         """
 
+    def set_page(self, *, width: float, height: float) -> None:
+        """PROPOSED. State the size (inches) this figure needs, for one whose panels do not fit the canvas's own.
+
+        A figure that states none takes the style's ``figure_size``, grown by the frames the canvas stacks. A stated
+        page is the size, whatever is stacked on it. Stated once: a second call replaces the first.
+
+        Raises:
+            ValueError: a side that is not positive and finite.
+
+        """
+
     def frame_3d(self, *, rect: Rect | None = None) -> Frame3D:
         """Create a 3D coordinate system on this canvas and return it.
 
@@ -1274,10 +1285,15 @@ class NullRenderer:
         """Build an empty canvas — the frames a producer creates are the only thing it holds."""
         self._frames: list[NullFrame | NullFrame3D] = []
         self.frame_axis: FrameAxis | None = None
+        self.page: tuple[float, float] | None = None
 
     def set_frame_axis(self, axis: FrameAxis) -> None:
         """Kept, and nothing drawn: the axis is the description."""
         self.frame_axis = axis
+
+    def set_page(self, *, width: float, height: float) -> None:
+        """Kept, checked by the rule the adapters read."""
+        self.page = _page(width, height)
 
     def frame(
         self,

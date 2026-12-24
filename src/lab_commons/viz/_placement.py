@@ -17,6 +17,7 @@ translates the answer into its library.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
@@ -172,6 +173,14 @@ def _stacked(count: int) -> tuple[tuple[Rect, ...], float]:
     grown = max(1.0, count * _STACKED_PANEL)
     room = _STACKED_ROOM / grown
     return panel_rects(count, 1, left=0.125, right=0.9, bottom=room, top=1.0 - room / 2, vgap=room), grown
+
+
+def _page(width: float, height: float) -> tuple[float, float]:
+    """The page a figure states (inches), refusing a size that is no length."""
+    if not all(math.isfinite(side) and side > 0.0 for side in (width, height)):
+        msg = f'a page is its width and height, both positive finite inches; got {width!r} by {height!r}'
+        raise ValueError(msg)
+    return float(width), float(height)
 
 
 def _as_rect(rect: Rect) -> Rect:
