@@ -262,7 +262,7 @@ class _Login:
         self.calls: list[tuple[str, str | None]] = []
         self.script = ''
 
-    def __call__(self, command: str, stdin: str | None = None) -> str:  # noqa: PLR0911 -- one answer per verb
+    def __call__(self, command: str, stdin: str | None = None) -> str:  # noqa: C901, PLR0911 -- one answer per verb
         self.calls.append((command, stdin))
         if command.startswith('squeue -h --me -n '):
             return self.queued
@@ -272,6 +272,8 @@ class _Login:
             return self.kit
         if command.endswith('/pyproject.toml 2>/dev/null || true'):
             return self.pyproject
+        if command.endswith('/prep.sbatch 2>/dev/null || true'):
+            return self.script
         if command.startswith('sacct '):
             return self.state
         if command.startswith('[ -f ') and 'tail -n' in command:
@@ -422,6 +424,23 @@ def test_a_failure_under_an_older_kit_is_resubmitted_once_naming_why() -> None:
     assert _env_prep(login).startswith('job 777 failed: '), 'once: a failure under its own kit is reported'
     unrecorded = _Login(last='600\n', state='FAILED\n', log='no cargo\n', kit='')
     assert _env_prep(unrecorded) == 'job 600 failed under kit (unrecorded), not kit1: submitted job 777'
+
+
+def test_a_job_killed_for_memory_is_resubmitted_with_twice_its_memory_up_to_a_bound() -> None:
+    """Ada 2026-12-24: eight compilers peaked together past 16 GiB, and two accounts served nothing for hours.
+
+    PLANTED CONTROL: past the bound the kill is reported, and any other failure never asks for more.
+    """
+    login = _Login()
+    _env_prep(login)
+    login.last, login.state, login.log = '777\n', 'OUT_OF_MEMORY\n', 'oom_kill\n'
+    for at, asked in ((16, 32), (32, 64)):
+        assert _env_prep(login) == f'job 777 killed for memory at {at} GiB: submitted job 777'
+        assert f'#SBATCH --mem={asked * 1024}M\n' in login.script
+    assert _env_prep(login).startswith('job 777 failed: '), 'no third doubling'
+    login.state = 'FAILED\n'
+    login.script = login.script.replace('65536M', '16384M')
+    assert _env_prep(login).startswith('job 777 failed: ')
 
 
 def test_the_retry_door_resubmits_over_a_failure_under_the_same_kit() -> None:
