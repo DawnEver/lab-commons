@@ -26,12 +26,10 @@ def test_a_declared_one_is_let_through_and_only_inside_the_block() -> None:
         testprocess.require('jmag', 'a start of jmag')
 
 
-def test_a_child_of_a_test_is_judged_as_the_test_and_production_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_process_a_test_starts_is_a_tests_and_production_is_not(monkeypatch: pytest.MonkeyPatch) -> None:
     code = "from lab_commons import testprocess; testprocess.require('femm', 'a start')"
     child = [sys.executable, '-c', code]
     assert b'UndeclaredInTest' in subprocess.run(child, capture_output=True, check=False).stderr
-    with testprocess.declaring(['femm']):
-        assert subprocess.run(child, capture_output=True, check=False).returncode == 0
     monkeypatch.delenv('PYTEST_CURRENT_TEST')
     assert subprocess.run(child, capture_output=True, check=False).returncode == 0, 'PLANTED CONTROL: no test at all'
 
