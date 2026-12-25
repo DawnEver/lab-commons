@@ -7,24 +7,26 @@ process the call is refused unless the running test declares the resource (:func
 consumer's autouse fixture with the test's resource markers).
 
 A process is a test's when it has loaded ``pytest`` (every test module does, called directly or not) or was started
-by one (``PYTEST_CURRENT_TEST`` and the declaration are both inherited). Production loads neither.
+by a test (pytest's own ``PYTEST_CURRENT_TEST``, inherited: :class:`lab_commons.hostenv.Host`). Production is neither.
+A declaration holds in its own process alone, so a process a test starts is refused.
 """
 
 from __future__ import annotations
 
 import contextlib
-import os
 import sys
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Final
+
+from lab_commons import hostenv
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator
 
-__all__ = ['DECLARED_ENV', 'UndeclaredInTest', 'declaring', 'inside', 'require']
+__all__ = ['UndeclaredInTest', 'declaring', 'inside', 'require']
 
-#: The resources the running test declares, comma-separated: an environment variable, so its children inherit it.
-DECLARED_ENV: Final = 'LAB_COMMONS_TEST_RESOURCES'
-_CURRENT: Final = 'PYTEST_CURRENT_TEST'
+#: The resources the running test declares.
+_DECLARED: Final[ContextVar[frozenset[str]]] = ContextVar('lab_commons_test_resources', default=frozenset())
 
 
 class UndeclaredInTest(RuntimeError):
@@ -33,21 +35,17 @@ class UndeclaredInTest(RuntimeError):
 
 def inside() -> bool:
     """Whether this process runs a test: it loaded ``pytest``, or a test started it."""
-    return 'pytest' in sys.modules or _CURRENT in os.environ
+    return 'pytest' in sys.modules or bool(hostenv.context().current_test)
 
 
 @contextlib.contextmanager
 def declaring(resources: Collection[str]) -> Iterator[None]:
-    """The running test declares *resources*, for this process and the ones it starts, until the block ends."""
-    before = os.environ.get(DECLARED_ENV)
-    os.environ[DECLARED_ENV] = ','.join(sorted(resources))
+    """The running test declares *resources* until the block ends."""
+    token = _DECLARED.set(frozenset(resources))
     try:
         yield
     finally:
-        if before is None:
-            os.environ.pop(DECLARED_ENV, None)
-        else:
-            os.environ[DECLARED_ENV] = before
+        _DECLARED.reset(token)
 
 
 def require(resource: str, act: str) -> None:
@@ -57,11 +55,11 @@ def require(resource: str, act: str) -> None:
         UndeclaredInTest: naming the act, the resource and both doors.
 
     """
-    if not inside() or resource in os.environ.get(DECLARED_ENV, '').split(','):
+    if not inside() or resource in _DECLARED.get():
         return
     msg = (
         f'TEST-REACHES-A-SHARED-SERVICE: {act} needs {resource!r}, and the running test '
-        f'({os.environ.get(_CURRENT, "called without pytest")}) does not declare it. Door: run the test through '
+        f'({hostenv.context().current_test or "called without pytest"}) does not declare it. Door: run it through '
         f'`python -m dev_lab.dev.verify -- <path>`, whose fixtures replace the service; a test that needs the real '
         f'one carries the marker {resource!r}'
     )
