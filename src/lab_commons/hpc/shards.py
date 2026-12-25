@@ -2,8 +2,9 @@
 
 A shard holds enough padded time to amortize start-up (``[policy] shortest_shard``) without passing
 ``longest_shard``; both bounds grow until the array fits what runs at once, so one wave is the
-makespan (:func:`one_wave`); a shard that packing alone grew past ``longest_shard`` is refused by
-:func:`lab_commons.hpc.plan.make_plan` (#1748), never submitted (an item past it by itself runs alone).
+makespan (:func:`one_wave`); a shard that packing alone would grow past ``longest_shard`` is cut into a second wave,
+and refused by :func:`lab_commons.hpc.plan.make_plan` (#1748) only when the submit limit admits none (an item past it
+by itself runs alone).
 :func:`balance` refills the same number of shards longest-processing-time first.
 """
 
@@ -15,7 +16,7 @@ from collections.abc import Sequence
 
 from lab_commons.hpc.config import Policy
 
-__all__ = ['balance', 'one_wave']
+__all__ = ['balance', 'one_wave', 'packed_past']
 
 
 def _pack(seconds: Sequence[float], low: float, high: float) -> list[tuple[int, int]]:
@@ -75,6 +76,22 @@ def _wall(seconds: Sequence[float], shards: Sequence[tuple[int, int]]) -> int:
     return max(1, math.ceil(max(sum(seconds[a:b]) for a, b in shards) / 60))
 
 
+def packed_past(padded: Sequence[float], shards: Sequence[tuple[int, int]], longest: float) -> int:
+    """The minutes of the longest shard that PACKING alone pushed past *longest* (``0`` when none did).
+
+    A shard is judged on its own items: one whose every item fits *longest* by itself yet whose sum runs past it
+    was widened only to fit the room (#1748). A shard holding an item that by itself passes *longest* -- alone or
+    beside short ones -- is never refused: no split can shorten it, so it keeps its own wall.
+    """
+    bound = math.ceil(longest)
+    widened = [
+        math.ceil(sum(padded[a:b]) / 60)
+        for a, b in shards
+        if b - a > 1 and sum(padded[a:b]) / 60 > bound and all(p / 60 <= longest for p in padded[a:b])
+    ]
+    return max(widened, default=0)
+
+
 def one_wave(
     padded: Sequence[float],
     policy: Policy,
@@ -83,14 +100,17 @@ def one_wave(
     at_once: int,
     ceiling: float | None,
 ) -> tuple[list[tuple[int, int]], int]:
-    """Shards no more than run *at_once*, so the makespan IS the wall; more only when *ceiling* forces it.
+    """Shards no more than run *at_once*, so the makespan IS the wall; more only when *ceiling* or packing forces it.
 
     Measured 2026-10-10: a round planned 24 shards of 21 min for 17 concurrent tasks -- a 42-min makespan
     under a 21-min wall, so every task was killed at half the time the round itself expected to take.
-    A second wave buys nothing a longer wall does not, and the longer wall is what a slow id needs.
+    A second wave buys nothing a longer wall does not, and the longer wall is what a slow id needs -- up to
+    ``longest_shard``: measured 2026-12-25, 66 items of a memory class that runs 4 at once were one 106-min wave, and
+    the whole round was refused at every tick though the queue had room for more, shorter tasks.
     """
     cap = at_once if room is None else min(room, at_once)
     shards = _shards(padded, policy, cap)
-    if ceiling is not None and _wall(padded, shards) > ceiling:
+    broken = ceiling is not None and _wall(padded, shards) > ceiling
+    if broken or packed_past(padded, shards, policy.shard_minutes_max):
         shards = _shards(padded, policy, room)
     return shards, _wall(padded, shards)

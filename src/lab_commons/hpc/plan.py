@@ -12,7 +12,7 @@ THREE NUMBERS ARE DECIDED, IN THIS ORDER.
    (``[policy] shortest_shard``) without passing ``longest_shard``; both bounds are then grown until the
    array fits ``max_array``, the QOS's per-user submit limit (each array task is one job to Slurm) and
    what the quota CEILING runs at once -- ONE WAVE, so the makespan is the wall and never longer; a
-   second wave is cut only when one wave's wall would break the time ceiling.
+   second wave is cut only when one wave's wall would break the time ceiling, or its packing ``longest_shard``.
    An item's time is MEASURED when the caller has it (``seconds``, one per item) and ``cost.seconds``
    otherwise; the wall limit is the SLOWEST shard's padded sum, never an average. Measured on a real cluster
    (2026-10-09): a flat 120 s per test file planned 129-min shards that ran 1h25-2h07, and 23 of 99 hit
@@ -53,7 +53,7 @@ from lab_commons.hpc.allocation import session_room
 from lab_commons.hpc.config import GIB, Cluster, Cost, Limits, Policy
 from lab_commons.hpc.grants import COMMENT_PREFIX, Grant, Paging, Session
 from lab_commons.hpc.region import free_mem_mb, may_place
-from lab_commons.hpc.shards import one_wave
+from lab_commons.hpc.shards import one_wave, packed_past
 from lab_commons.hpc.slurm import Held, Snapshot, stream_of
 from lab_commons.hpc.topology import core_unit
 from lab_commons.width import fits
@@ -242,22 +242,6 @@ def _top(ceilings: Iterable[float | None]) -> float | None:
     return None if not walls or None in walls else max(c for c in walls if c is not None)
 
 
-def _packed_past(padded: Sequence[float], shards: Sequence[tuple[int, int]], longest: float) -> int:
-    """The minutes of the longest shard that PACKING alone pushed past *longest* (``0`` when none did).
-
-    A shard is judged on its own items: one whose every item fits *longest* by itself yet whose sum runs past it
-    was widened only to fit the room (#1748). A shard holding an item that by itself passes *longest* -- alone or
-    beside short ones -- is never refused: no split can shorten it, so it keeps its own wall.
-    """
-    bound = math.ceil(longest)
-    widened = [
-        math.ceil(sum(padded[a:b]) / 60)
-        for a, b in shards
-        if b - a > 1 and sum(padded[a:b]) / 60 > bound and all(p / 60 <= longest for p in padded[a:b])
-    ]
-    return max(widened, default=0)
-
-
 def make_plan(
     n_items: int,
     cost: Cost,
@@ -291,9 +275,9 @@ def make_plan(
         if ceiling is not None and minutes > ceiling:
             refusals.append(f'{name}: a {minutes}-min shard exceeds its {ceiling:.0f}-min ceiling')
             continue
-        if packed := _packed_past(padded, shards, policy.shard_minutes_max):
+        if packed := packed_past(padded, shards, policy.shard_minutes_max):
             refusals.append(
-                f'{name}: {n_items} items fit {len(shards)} task(s) at once only as a {packed}-min shard, past '
+                f'{name}: {n_items} items fit {len(shards)} task(s) only as a {packed}-min shard, past '
                 f'longest_shard {policy.shard_minutes_max:g} min -- submit fewer items a round with --only, or '
                 f'raise longest_shard'
             )
