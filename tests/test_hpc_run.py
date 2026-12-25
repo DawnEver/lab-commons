@@ -1301,7 +1301,7 @@ def test_a_run_tree_runs_the_declared_prepare_so_its_generated_package_exists() 
     failure: the package is gitignored and only a job artifact ran ``prepare``.
     PLANTED CONTROL: none declared, none run.
     """
-    declared = Builds(install='uv sync', env_key='k1', prepare=('python', '-m', 'pkg.generate', '--root', '{root}'))
+    declared = Builds(install='uv sync', env_key='k1', prepare=(('python', '-m', 'pkg.generate', '--root', '{root}'),))
     script = build_script(RunSpec(sha=SHA, repo_url='u', builds=declared))
     run = '"$E/bin/python" -m pkg.generate --root "$PWD"'
     assert run in script, 'the env interpreter, never a PATH lookup, with {root} the run tree'
