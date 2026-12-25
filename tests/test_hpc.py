@@ -407,13 +407,26 @@ def test_a_qos_the_account_does_not_hold_is_never_planned() -> None:
     assert 'devq' not in legal.partitions, 'dev is not held by acct-paid either'
 
 
+def test_items_that_pack_past_longest_shard_wait_in_a_second_wave() -> None:
+    """2026-12-25: a class of 66 items that runs 4 at once was refused at every tick, and its round with it."""
+    snap = parse_snapshot(IDLE_CALLER)
+    policy = Policy(shard_minutes_max=60, safety=1.0)
+    plan = make_plan(66, Cost(seconds=6 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=4))
+    assert plan.throttle == 4
+    assert len(plan.shards) > plan.throttle, 'more tasks than run at once: the rest wait in the array'
+    assert plan.minutes <= 60
+    assert plan.makespan_minutes > plan.minutes
+    one = make_plan(20, Cost(seconds=6 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=4))
+    assert len(one.shards) == 4, 'PLANTED CONTROL: what fits one wave stays one wave'
+
+
 def test_items_packed_past_longest_shard_are_refused_with_the_remedy_and_a_long_item_alone_is_not() -> None:
-    """#1748: items that each fit `longest_shard` were packed into one task past it for want of room.
+    """#1748: items that each fit `longest_shard` were packed into one task past it for want of submit room.
 
     PLANTED CONTROL: a single item longer than `longest_shard` by itself is planned, never refused.
     """
     snap = parse_snapshot(IDLE_CALLER)
-    policy = Policy(shard_minutes_max=58, safety=1.0)
+    policy = Policy(shard_minutes_max=58, safety=1.0, max_array=2)
     with pytest.raises(Unplaceable, match=r'longest_shard[\s\S]*--only'):
         make_plan(5, Cost(seconds=30 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=1))
     alone = make_plan(1, Cost(seconds=90 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=1))
