@@ -52,6 +52,7 @@ from typing import Any, Final
 from lab_commons import home as _home
 from lab_commons import launch as _door
 from lab_commons import storage as _storage
+from lab_commons import testprocess as _testprocess
 from lab_commons.compute.store import ArrivalMismatch
 from lab_commons.temp import TEMP_PREFIX
 
@@ -69,6 +70,7 @@ __all__ = [
     'SCOPE',
     'SCRATCH_PREFIX',
     'STORE_ORDER',
+    'STORE_RESOURCE',
     'ConfigUnrendered',
     'Member',
     'NotLocked',
@@ -111,6 +113,8 @@ RAW_INPUT: Final = 'raw-input'
 REGENERABLE: Final = 'regenerable'
 #: The classes the store holds, in the order they are stored (D386 U1); every other class is refused.
 STORE_ORDER: Final = (REFERENCE, RAW_INPUT)
+#: The resource a test declares to write to the family's real store (:mod:`lab_commons.testprocess`).
+STORE_RESOURCE: Final = 'object-store'
 #: The refusal of an object the store does not hold: a class never stored, or a sha256 no lock names.
 SCOPE: Final = 'ORACLE-SCOPE'
 #: The refusal of an upload that would take the store's measured total over the family's cap.
@@ -294,8 +298,11 @@ class RcloneObjects:
             OutOfScope: *kind* is not a stored class (:data:`STORE_ORDER`), or *lock* does not name the file.
             OverCapacity: the measured total plus the file would cross :attr:`cap`; nothing is uploaded.
             UploadUnverified: the stored bytes do not hash to *path*'s sha256; the object is removed first.
+            UndeclaredInTest: a test writes to the family's real store (:mod:`lab_commons.testprocess`).
 
         """
+        if f'--config={RCLONE_CONFIG.expanduser()}' in self.rclone:  # the family's own remotes, not a fake's
+            _testprocess.require(STORE_RESOURCE, f'an upload of {path.name} to the family store')
         if kind not in STORE_ORDER:
             why = (
                 'what a program can produce again is never stored: it stays local and is regenerated'
