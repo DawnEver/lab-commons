@@ -63,6 +63,8 @@ __all__ = [
     'matlab_version',
     'matlab_within',
     'openfoam_version',
+    'openmagnetics_find',
+    'openmagnetics_within',
     'plain_binary',
     'plain_find',
     'plain_within',
@@ -73,6 +75,10 @@ __all__ = [
 ]
 
 _SYSTEMS: Final = OS_NAMES
+
+#: The programs read as a Python package of the serving venv: import name and distribution name are one.
+_SIMBA: Final = 'aesim.simba'
+_OPENMAGNETICS: Final = 'PyOpenMagnetics'
 
 
 @dataclass(frozen=True)
@@ -350,16 +356,14 @@ def matlab_version(path: Path) -> tuple[str, str] | None:
     return ('install path', release) if release else None
 
 
-def simba_find(
-    *, find: Callable[[str], importlib.machinery.ModuleSpec | None] = importlib.util.find_spec
-) -> tuple[str, Path] | None:
-    """SIMBA's Python API, ``aesim.simba``, as THIS interpreter -- the serving repo's own venv -- imports it.
+def _package_find(module: str, find: Callable[[str], importlib.machinery.ModuleSpec | None]) -> tuple[str, Path] | None:
+    """Python package *module* as THIS interpreter -- the serving repo's own venv -- imports it.
 
-    The location is the package's ``__init__.py``, the file :func:`simba_version` and :func:`simba_smoke` read; a
-    spec with no origin file (a namespace package, no distribution behind it) is absent, never the interpreter.
+    The location is the package's ``__init__.py``, the file its version and smoke readers read; a spec with no origin
+    file (a namespace package, no distribution behind it) is absent, never the interpreter.
     """
     try:
-        spec = find('aesim.simba')
+        spec = find(module)
     except ImportError, ValueError:
         return None
     if spec is None or not spec.origin:
@@ -367,28 +371,72 @@ def simba_find(
     return 'import', Path(spec.origin)
 
 
-def simba_within(home: Path) -> tuple[str, Path] | None:
-    """``aesim.simba`` in a declared home: the ``site-packages`` directory its distribution is installed into."""
-    init = home / 'aesim' / 'simba' / '__init__.py'
+def _package_within(home: Path, module: str) -> tuple[str, Path] | None:
+    """Package *module* in a declared home: the ``site-packages`` directory its distribution is installed into."""
+    init = home.joinpath(*module.split('.'), '__init__.py')
     return ('declared home', init) if init.is_file() else None
 
 
-def simba_version(path: Path) -> tuple[str, str] | None:
-    """The version of the ``aesim.simba`` distribution installed where *path* (``<site>/aesim/simba/__init__.py``) is.
+def _package_version(path: Path, module: str) -> tuple[str, str] | None:
+    """The version of the distribution named *module* installed where *path* (its ``__init__.py``) is.
 
     Read off that site-packages' own dist-info, never through this interpreter's import path: a declared home
     stamps ITS release, not the running venv's.
     """
-    site = path.parent.parent.parent  # <site>/aesim/simba/__init__.py
-    found = next(iter(importlib.metadata.distributions(name='aesim.simba', path=[str(site)])), None)
+    site = path.parents[len(module.split('.'))]  # <site>/<module as directories>/__init__.py
+    found = next(iter(importlib.metadata.distributions(name=module, path=[str(site)])), None)
     return ('package metadata', found.version) if found is not None else None
 
 
-def simba_smoke(path: Path) -> tuple[bool, str]:
-    """The ``aesim.simba`` package's files are installed -- never imported, so no license is asked."""
+def _package_smoke(path: Path, module: str) -> tuple[bool, str]:
+    """Package *module*'s files are installed -- never imported, so no license is asked and no native code loads."""
     if path.is_file():
-        return True, f'aesim.simba installed at {path}'
-    return False, f'no aesim.simba at {path}'
+        return True, f'{module} installed at {path}'
+    return False, f'no {module} at {path}'
+
+
+def simba_find(
+    *, find: Callable[[str], importlib.machinery.ModuleSpec | None] = importlib.util.find_spec
+) -> tuple[str, Path] | None:
+    """SIMBA's Python API, ``aesim.simba``, as the running venv imports it (:func:`_package_find`)."""
+    return _package_find(_SIMBA, find)
+
+
+def simba_within(home: Path) -> tuple[str, Path] | None:
+    """``aesim.simba`` under a declared ``site-packages`` home (:func:`_package_within`)."""
+    return _package_within(home, _SIMBA)
+
+
+def simba_version(path: Path) -> tuple[str, str] | None:
+    """The ``aesim.simba`` release installed at *path* (:func:`_package_version`)."""
+    return _package_version(path, _SIMBA)
+
+
+def simba_smoke(path: Path) -> tuple[bool, str]:
+    """``aesim.simba`` is installed at *path* (:func:`_package_smoke`)."""
+    return _package_smoke(path, _SIMBA)
+
+
+def openmagnetics_find(
+    *, find: Callable[[str], importlib.machinery.ModuleSpec | None] = importlib.util.find_spec
+) -> tuple[str, Path] | None:
+    """OpenMagnetics MKF's Python binding, ``PyOpenMagnetics``, as the running venv has it (:func:`_package_find`)."""
+    return _package_find(_OPENMAGNETICS, find)
+
+
+def openmagnetics_within(home: Path) -> tuple[str, Path] | None:
+    """``PyOpenMagnetics`` under a declared ``site-packages`` home (:func:`_package_within`)."""
+    return _package_within(home, _OPENMAGNETICS)
+
+
+def openmagnetics_version(path: Path) -> tuple[str, str] | None:
+    """The ``PyOpenMagnetics`` release installed at *path* (:func:`_package_version`)."""
+    return _package_version(path, _OPENMAGNETICS)
+
+
+def openmagnetics_smoke(path: Path) -> tuple[bool, str]:
+    """``PyOpenMagnetics`` is installed at *path* (:func:`_package_smoke`)."""
+    return _package_smoke(path, _OPENMAGNETICS)
 
 
 #: JMAG's COM registration -- read only to FIND the designer's executable; the probe never dispatches it.
@@ -723,6 +771,18 @@ CHECKS: Final[Mapping[str, Check]] = {
             "SIMBA's Python API `aesim.simba` is not importable in this venv -- sync the repo's `simba` extra "
             '(`python -m dev_lab.dev.dep --sync --extra simba`), or declare [dev.vendors.simba] home = '
             '<site-packages holding aesim/simba>'
+        ),
+    ),
+    'openmagnetics': Check(
+        openmagnetics_find,
+        openmagnetics_version,
+        openmagnetics_smoke,
+        heavy=False,
+        within=openmagnetics_within,
+        absent=(
+            "OpenMagnetics MKF's Python binding `PyOpenMagnetics` is not importable in this venv -- sync the repo's "
+            '`openmagnetics` extra (`python -m dev_lab.dev.dep --sync --extra openmagnetics`), or declare '
+            '[dev.vendors.openmagnetics] home = <site-packages holding PyOpenMagnetics>'
         ),
     ),
     'ngspice': Check(
