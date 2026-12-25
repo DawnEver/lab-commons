@@ -42,7 +42,7 @@ from lab_commons.hpc.gather import gather_run, grown_after, oom_bounded
 from lab_commons.hpc.grants import Grant, Machine, Session
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.phases import describe, phases
-from lab_commons.hpc.plan import Plan, Unplaceable, live_throttle, make_plan
+from lab_commons.hpc.plan import Plan, live_throttle, make_plan
 from lab_commons.hpc.progress import Progress, held_by_a_limit, parse_queue, where
 from lab_commons.hpc.pytest_item import canonical, item_argv, read_stream
 from lab_commons.hpc.records import (
@@ -503,17 +503,18 @@ def test_a_measured_peak_raises_the_memory_and_never_lowers_it_under_the_declare
     ), 'PLANTED CONTROL: over the floor the peak decides'
 
 
-def test_a_peak_read_at_a_kill_is_its_one_files_floor_grown_and_never_lowers_a_known_peak() -> None:
+def test_a_peak_read_at_a_kill_is_its_ids_floor_grown_and_never_touches_its_files_peak() -> None:
     """Ada 2026-10-13: 24 children OOM-killed at 1 GB read peaks of ~1120 MB -- the limit, not the need.
 
-    The read grown by ``MEASURED_GROWTH`` is the file's floor (run 4fb97faa904f: ungrown, it was re-asked at ~1.5x a
-    run and killed again); the round's own growth then skips the file (``taught``), so it is applied once.
+    The read grown by ``MEASURED_GROWTH`` is the id's floor (run 4fb97faa904f: ungrown, it was re-asked at ~1.5x a
+    run and killed again); the round's own growth then skips the id (``taught``), so it is applied once.
     """
     killed = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0, 'peak_mb': 1120.0}}
     measured = Measured()
     measured.learn(['a.py::t'], killed)
-    assert measured.peaks_mb == {'a.py': 1120.0 * MEASURED_GROWTH}
-    assert measured.taught == {'a.py', 'a.py::t'}, 'the cut id carries the floor too'
+    assert measured.id_peaks_mb == {'a.py::t': 1120.0 * MEASURED_GROWTH}
+    assert measured.peaks_mb == {}, 'no process of the file measured it'
+    assert measured.taught == {'a.py::t'}
     known = Measured(peaks_mb={'a.py': 3493.0})
     known.learn(['a.py::t'], killed)
     assert known.peaks_mb == {'a.py': 3493.0}, 'a kill at a lower limit says nothing new'
@@ -536,15 +537,15 @@ def test_a_kill_read_under_its_limit_is_floored_at_the_limit_grown_so_its_retry_
     killed = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0, 'peak_mb': 435.0}}
     measured = Measured()
     measured.learn(['a.py::t'], killed, allowed_mb=2048.0)
-    assert measured.peaks_mb == {'a.py': 2048.0 * MEASURED_GROWTH}
+    assert measured.id_peaks_mb == {'a.py::t': 2048.0 * MEASURED_GROWTH}
     unread = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0}}
     measured = Measured()
     measured.learn(['a.py::t'], unread, allowed_mb=2048.0)
-    assert measured.peaks_mb == {'a.py': 2048.0 * OOM_GROWTH}, 'a kill with no read still learns its limit'
+    assert measured.id_peaks_mb == {'a.py::t': 2048.0 * OOM_GROWTH}, 'a kill with no read still learns its limit'
     over = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0, 'peak_mb': 4000.0}}
     measured = Measured()
     measured.learn(['a.py::t'], over, allowed_mb=2048.0)
-    assert measured.peaks_mb == {'a.py': 4000.0 * MEASURED_GROWTH}
+    assert measured.id_peaks_mb == {'a.py::t': 4000.0 * MEASURED_GROWTH}
 
 
 def test_a_killed_multi_file_item_teaches_no_file_a_peak() -> None:
@@ -944,14 +945,12 @@ def test_a_first_round_the_headroom_cannot_hold_is_not_submitted_and_nothing_is_
     Ada 2026-11-08: asks recorded on contention ratcheted the base row to 240 GB, x1.5 the whole 360 GB
     ceiling, so a base fitted only an idle account.
 
-    The 360 GB ceiling holds ONE such task even on an idle account, so the two 15-min items run at once only as
-    one 30-min shard: packing alone grows it past ``longest_shard`` and the plan refuses it as Unplaceable
-    (toolchain D167 (1)) before any wait for room -- a permanent refusal, not a transient NoRoom. Either way
-    nothing is queued and contention writes no floor.
+    An item asks half of the 360 GB at most, and the 128 GB left hold no such task: the part is refused as a transient
+    want of room, nothing is queued and contention writes no floor.
     """
     learned.learn_peaks('https://g/r.git', {'tests/a.py': 240438.4}, ended='exit')
     fake = FakeRunCluster(held=OTHER_CAMPAIGNS)
-    with pytest.raises(Unplaceable, match=r'only as a 30-min shard, past longest_shard 15 min'):
+    with pytest.raises(NoRoom, match=r'no headroom now for one task of 1 CPU and 180\.0 GB'):
         _submit(fake, history=learned.learned('https://g/r.git'))
     assert fake.manifests == [], 'nothing was submitted'
     assert learned.learned('https://g/r.git').get('runs', {}) == {}, 'contention writes no floor'
@@ -1022,7 +1021,8 @@ def test_a_declared_floor_sizes_round_0_and_never_reaches_the_record() -> None:
     )
     state = _launch(spec, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
     asks = _asks(state)
-    assert asks[('tests/a.py::t1', 'tests/a.py::t2')] == 30720
+    assert asks[('tests/a.py::t1',)] == 30720, 'the declared id is an item of its own'
+    assert asks[('tests/a.py::t2',)] == 1024, 'and prices no other id of its file'
     assert asks[('tests/b.py::t3', 'tests/b.py::t4', 'tests/b.py::t5')] == 1024
     [manifest] = fake.manifests
     assert manifest['items'][0]['walls']['tests/a.py::t1'] == 6000, 'the declared wall bounds the id'
