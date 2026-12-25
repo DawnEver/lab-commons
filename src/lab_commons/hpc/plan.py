@@ -328,8 +328,15 @@ def make_plan(
     )
 
 
+#: How much of an account's memory ONE item may ask: half, so an item never needs the account to be empty. Measured
+#: 2026-12-25 (Ada): an ask of 346 of 360 GB waited for every other job of the account to end.
+ITEM_SHARE: Final = 0.5
+
+
 def grantable_gb(snapshots: Sequence[tuple[Grant, Snapshot]]) -> float | None:
-    """The most memory ONE item may ask of any of these grants -- the largest quota ceiling; ``None`` is no ceiling.
+    """The most memory ONE item may ask of any of these grants; ``None`` is no ceiling.
+
+    It is :data:`ITEM_SHARE` of the largest quota ceiling. An item killed there closes by name with its need.
 
     An ask above it is refused by every grant (:func:`make_plan`), so a retry is held to it. Measured
     2026-10-14 (Ada): an item OOM-killed at 62.7 GB was re-asked at 366.77 GB against a 360 GB ceiling,
@@ -338,7 +345,7 @@ def grantable_gb(snapshots: Sequence[tuple[Grant, Snapshot]]) -> float | None:
     ceilings = [snapshot.quota.mem_mb for _, snapshot in snapshots]
     if not ceilings or None in ceilings:
         return None
-    return max(c for c in ceilings if c is not None) / 1024
+    return max(c for c in ceilings if c is not None) / 1024 * ITEM_SHARE
 
 
 def live_throttle(
