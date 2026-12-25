@@ -24,8 +24,10 @@ THE VENV'S BUILD COMMAND IS DERIVED, never declared: ``uv sync --frozen`` of the
 that needs nothing heavy builds an environment without it, and each need-set keys its own venv. A declared
 ``install`` is retired and refused by name.
 
-``prepare`` IS AN ARGV, NEVER A SHELL STRING: a job's artifact is a ``git archive`` of the commit, so a gitignored
-GENERATED package (a consumer's schema types) is absent unless the repo declares how to make it (WS5 forum, D656).
+``prepare`` IS AN ARGV, OR A LIST OF ARGVS RUN IN ORDER, NEVER A SHELL STRING: a job's artifact is a
+``git archive`` of the commit, so a gitignored
+GENERATED package (a consumer's schema types) or a pinned data checkout is absent unless the repo declares how to
+make it (WS5 forum, D656); the first step that fails stops the build.
 It runs in the exported tree after the env is built and before the tree is packed (:mod:`lab_commons.hpc.artifact`);
 a non-zero exit refuses the artifact by name, so nothing is submitted. Each element is one argument, shell-quoted
 on the cluster; ``{root}`` (the exported tree's root) is its ONLY placeholder, and any other ``{...}`` or a string
@@ -183,8 +185,8 @@ class Builds:
     item_wall: ItemWall = field(default_factory=ItemWall)
     #: What the prep job asks (:class:`PrepAsk`).
     prep: PrepAsk = field(default_factory=PrepAsk)
-    #: The argv run in a job artifact's tree before it is packed (``prepare``); empty: none.
-    prepare: tuple[str, ...] = ()
+    #: The argvs run in order in a run's or a job artifact's tree (``prepare``: one argv, or a list); empty: none.
+    prepare: tuple[tuple[str, ...], ...] = ()
 
 
 _TABLE: Final = '[tool.lab_commons.hpc]'
@@ -268,8 +270,14 @@ ROOT_PLACEHOLDER: Final = '{root}'
 _PLACEHOLDER: Final = re.compile(r'\{[^{}]*\}')
 
 
-def _prepare(raw: object) -> tuple[str, ...]:
-    """The ``prepare`` argv; a string, an empty or non-string element, or a placeholder but ``{root}`` is refused."""
+def _prepare(raw: object) -> tuple[tuple[str, ...], ...]:
+    """The ``prepare`` steps in order: a list of argvs, or the one argv itself."""
+    steps = raw if isinstance(raw, list) and raw and all(isinstance(step, list) for step in raw) else [raw]
+    return tuple(_argv(step) for step in steps)
+
+
+def _argv(raw: object) -> tuple[str, ...]:
+    """One ``prepare`` argv; a string, an empty or non-string element, or a placeholder but ``{root}`` is refused."""
     example = 'such as prepare = ["python", "-m", "pkg.generate", "{root}"]'
     if isinstance(raw, str):
         msg = (

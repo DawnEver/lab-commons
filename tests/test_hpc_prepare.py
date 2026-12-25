@@ -68,7 +68,9 @@ def _fakes(tmp_path: Path) -> Path:
     return bin_dir
 
 
-def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: tuple[str, ...]) -> tuple[str, Path, str]:
+def _build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: tuple[tuple[str, ...], ...]
+) -> tuple[str, Path, str]:
     """Build the artifact of a commit declaring *prepare* (:func:`build_artifact`): its path, root and build log."""
     bash, bin_dir, root = _bash(), _fakes(tmp_path), tmp_path / 'root'
     root.mkdir()
@@ -110,7 +112,7 @@ def _members(target: Path) -> set[str]:
 
 
 def test_prepare_writes_into_the_artifact_before_it_is_packed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    built, root, _ = _build(tmp_path, monkeypatch, ('python', '-c', WRITE_MARKER, '{root}'))
+    built, root, _ = _build(tmp_path, monkeypatch, (('python', '-c', WRITE_MARKER, '{root}'),))
     target = root / 'artifacts' / f'{SHA}.tar.gz'
     assert built.endswith(f'artifacts/{SHA}.tar.gz')
     assert 'tree/src/gen/marker.py' in _members(target), 'the generated package is packed with the source roots'
@@ -124,7 +126,7 @@ def test_a_prepare_that_ran_is_named_with_its_exit_in_the_build_log_and_the_arti
 ) -> None:
     """A later "no module named ..." is told from "prepare never ran": the build and the artifact both say it ran."""
     argv = ('python', '-c', WRITE_MARKER, '{root}')
-    _, root, log = _build(tmp_path, monkeypatch, argv)
+    _, root, log = _build(tmp_path, monkeypatch, (argv,))
     line = PREPARE_LINE.format(argv=shlex.join(argv), code=0)
     assert line in log.splitlines(), 'the build log names the step and its exit'
     record = _member(root / 'artifacts' / f'{SHA}.tar.gz', PREPARE_RECORD).decode()
@@ -136,7 +138,7 @@ def test_a_failing_prepare_refuses_the_artifact_by_name_and_packs_nothing(
 ) -> None:
     failing = ('python', '-c', 'import sys; sys.stderr.write("schema types not generated\\n"); sys.exit(1)')
     with pytest.raises(NotSubmitted) as refused:
-        _build(tmp_path, monkeypatch, failing)
+        _build(tmp_path, monkeypatch, (failing,))
     said = str(refused.value)
     assert PREPARE_LINE.format(argv=shlex.join(failing), code=1) in said, 'the refusal names the argv and exit'
     assert 'schema types not generated' in said, "the refusal quotes the stderr's tail"
@@ -157,7 +159,24 @@ def test_no_prepare_declared_builds_the_artifact_as_before(tmp_path: Path, monke
 
 def test_prepare_is_read_as_an_argv_with_root_its_only_placeholder() -> None:
     declared = read_builds(TABLE + 'prepare = ["python", "-m", "x.generate", "--out", "{root}/src"]\n')
-    assert declared.prepare == ('python', '-m', 'x.generate', '--out', '{root}/src')
+    assert declared.prepare == (('python', '-m', 'x.generate', '--out', '{root}/src'),)
+
+
+def test_a_list_of_argvs_is_read_in_order_and_each_is_judged() -> None:
+    declared = read_builds(TABLE + 'prepare = [["python", "-m", "x.generate"], ["python", "-m", "x.data", "{root}"]]\n')
+    assert declared.prepare == (('python', '-m', 'x.generate'), ('python', '-m', 'x.data', '{root}'))
+    for bad in ('[["python"], "x"]', '[["python"], []]', '[["python"], ["{other}"]]'):
+        with pytest.raises(InvalidDeclaration, match='prepare'):
+            read_builds(TABLE + f'prepare = {bad}\n')
+
+
+def test_steps_run_in_order_and_each_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second step reads what the first wrote; the artifact names both."""
+    reads = 'import pathlib, sys; assert (pathlib.Path(sys.argv[1]) / "src/gen/marker.py").exists()'
+    steps = (('python', '-c', WRITE_MARKER, '{root}'), ('python', '-c', reads, '{root}'))
+    _, root, _ = _build(tmp_path, monkeypatch, steps)
+    record = _member(root / 'artifacts' / f'{SHA}.tar.gz', PREPARE_RECORD).decode()
+    assert record.splitlines() == [PREPARE_LINE.format(argv=shlex.join(step), code=0) for step in steps]
 
 
 def test_a_prepare_string_is_refused_by_name() -> None:
