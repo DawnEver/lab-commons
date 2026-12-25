@@ -849,9 +849,11 @@ def test_an_out_of_memory_round_splits_a_multi_id_item_at_the_same_ask() -> None
 
 def test_an_oom_item_is_bisected_at_the_grantable_ceiling_and_its_lone_hog_is_out_of_memory_by_id() -> None:
     """Ada 2026-10-14: an item OOM-killed at 62.7 GB was re-asked at 366.77 GB of a 360 GB quota and never ran again."""
-    fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling='3G')
-    record = _run(fake, PrepAsk(mem_gb=2.0, cpus=1))  # a 3 GiB account declares a prep it can hold
-    assert [r['mem_mb'] for r in record['rounds']] == [1024, 3072], 'grown once (1024 x 1.5 x 2), held to the quota'
+    fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling='6G')
+    record = _run(fake, PrepAsk(mem_gb=2.0, cpus=1))  # a 6 GiB account declares a prep it can hold
+    assert [r['mem_mb'] for r in record['rounds']] == [1024, 3072], (
+        'grown once (1024 x 1.5 x 2), held to half the quota'
+    )
     assert [i['ids'] for i in fake.manifests[1]['items']] == [['tests/b.py::t4'], ['tests/b.py::t5']]
     words = _words(record['cells'])
     assert words['tests/b.py::t4'] == 'out_of_memory', 'PLANTED CONTROL: an OOM-killed test is never REJECTED'
@@ -1603,6 +1605,20 @@ def test_whole_files_are_packed_into_items_up_to_the_budget() -> None:
         'a file within the budget is never split; a lone test over it sits alone; the next does not join it'
     )
     assert measured.pack([['e.py::t'], ['f.py::t']], Cost(seconds=120), budget=45.0) == [['e.py::t'], ['f.py::t']]
+
+
+def test_an_id_killed_for_memory_prices_itself_alone_and_runs_alone() -> None:
+    """Ada 2026-12-25: one id killed run after run taught its file 236 GB; its 4417 mates asked 346 of 360 GB each."""
+    ids = [f't.py::x{n}' for n in range(4)]
+    older = {'durations': dict.fromkeys(ids, 1.0), 'peaks_mb': {'t.py': 236006.0}, 'id_peaks_mb': {ids[2]: 236006.0}}
+    measured = Measured.of(older)
+    assert measured.peaks_mb == {}, 'an older kit wrote the kill as the file peak: no process measured it'
+    cost, policy = Cost(mem_gb=1.0), Policy()
+    items = measured.pack([ids], cost, 600.0)
+    assert items == [[ids[0], ids[1], ids[3]], [ids[2]]]
+    light, hog = (measured.item_gb(item, cost, policy) for item in items)
+    assert light < 2.0
+    assert hog > 200.0
 
 
 def test_a_measured_file_over_the_budget_is_split_into_runs_of_its_tests_that_nothing_joins() -> None:

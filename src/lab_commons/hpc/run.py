@@ -258,7 +258,8 @@ def submit_round(
     times this run's growth of a file whose item was OOM-killed), held to the most any grant gives. A Slurm array
     asks one memory for all its tasks, so items are grouped by memory class (:func:`memory_band`) and
     each class is its own array of one manifest (:func:`submit_bands`). The heaviest class picks the grant;
-    the others plan on it, since the tree lives in its home.
+    the others plan on it, since the tree lives in its home. A class without room now waits in the queue; the round is
+    refused only when no class has any.
     """
     tag = f'{state["stamp"]}-r{len(state["rounds"])}'
     measured = planned(state)
@@ -294,12 +295,6 @@ def submit_round(
             paging=machine.paging,
             rerun_safe=True,  # a forge test part reruns to the same verdict
         )
-        if not state['rounds'] and plan.room == 0:  # contention, not need: nothing is learned
-            msg = (
-                f'{chosen.name} has no headroom now for one task of {cost.cpus} CPU and {mem_gb:.1f} GB beside what '
-                "the account's own jobs hold; nothing was submitted, so a host with room takes it"
-            )
-            raise NoRoom(msg)
         local, shards = balance(seconds, plan.shards)
         snapshots = spend(snapshots, chosen, plan, len(shards))  # the next band plans on the room this one left
         plan = _rewalled(plan, shards, [seconds[i] for i in local], policy)
@@ -321,6 +316,8 @@ def submit_round(
     if chosen is None:
         msg = 'a round was planned over no pending items'
         raise ValueError(msg)
+    if not state['rounds']:
+        _require_room(chosen, plans)
     pending = [pending[i] for i in order]
     ceiling = {'timeout_s': state['timeout_s']} if state.get('timeout_s') else {}
     entry = state['prep_job'].get('entry', '')
@@ -359,6 +356,24 @@ def submit_round(
         'shards': len(whole.shards),
         'bands': bands,
     }
+
+
+def _require_room(chosen: Grant, plans: Sequence[Plan]) -> None:
+    """Refuse a first round none of whose memory classes has room now: contention, not need, so nothing is learned.
+
+    Raises:
+        NoRoom: naming the lightest class.
+
+    """
+    if any(plan.room != 0 for plan in plans):
+        return
+    lightest = min(plans, key=lambda plan: plan.mem_mb)
+    msg = (
+        f'{chosen.name} has no headroom now for one task of {lightest.cpus} CPU and {lightest.mem_mb / 1024:.1f} GB, '
+        "the lightest of the part, beside what the account's own jobs hold; nothing was submitted, so a host with room "
+        'takes it'
+    )
+    raise NoRoom(msg)
 
 
 def _rewalled(plan: Plan, shards: tuple[tuple[int, int], ...], seconds: list[float], policy: Policy) -> Plan:

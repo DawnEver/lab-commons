@@ -27,7 +27,7 @@ rounds.
 
 A PEAK READ AT A KILL IS THE LIMIT, NOT THE NEED, AND IT IS NO FILE'S PEAK. Measured 2026-10-13 (Ada):
 children OOM-killed at 1 GB read ~1120 MB. A signaled LONE id's need is more than that read: it is FLOORED at
-:func:`killed_need_mb` on the id (``id_peaks_mb``) and its file, never lowering a peak already known -- the read
+:func:`killed_need_mb` on the id (``id_peaks_mb``) alone, never lowering a floor already known -- the read
 (or the limit, if larger) times :data:`MEASURED_GROWTH`, or the limit times :data:`OOM_GROWTH` when nothing was read.
 ISOLATE BEFORE GROWING: a kill several ids shared is no id's measurement -- which held the memory is unknown --
 so it floors nothing and its retry is bisected at the same ask (:mod:`lab_commons.hpc.run`) until one id says.
@@ -114,17 +114,22 @@ class Measured:
     #: The files this instance -- ONE round's fold -- already learned a peak for: within a round a file's peak is
     #: the worst of its items, so a finished sibling never lowers what a killed one read (Ada 2026-10-24).
     _round: set[str] = field(default_factory=set, repr=False, compare=False)
-    #: What this round's kills taught a grown peak floor -- a lone killed id, and its file.
+    #: The lone killed ids this round's kills taught a grown peak floor.
     taught: set[str] = field(default_factory=set, repr=False, compare=False)
 
     @classmethod
     def of(cls, record: dict[str, Any]) -> Measured:
-        """The measurements a previous run record carries; an older record without them gives none."""
+        """The measurements a previous run record carries; an older record without them gives none.
+
+        A file's peak equal to the kill floor of one of its ids is that floor, written by an older kit: no process of
+        the file measured it, so it is dropped (:meth:`_killed_peak`).
+        """
+        floors = {(file_of(node), mb) for node, mb in record.get('id_peaks_mb', {}).items()}
         return cls(
             durations=dict(record.get('durations', {})),
             floors=dict(record.get('floors', {})),
             overheads=dict(record.get('overheads', {})),
-            peaks_mb=dict(record.get('peaks_mb', {})),
+            peaks_mb={name: mb for name, mb in record.get('peaks_mb', {}).items() if (name, mb) not in floors},
             id_peaks_mb=dict(record.get('id_peaks_mb', {})),
         )
 
@@ -168,7 +173,7 @@ class Measured:
         An item may span several files and pays ONE wall; its overhead is SHARED equally among its files,
         so :meth:`estimate`, which sums the shares, gives the same item back what it measured. Its peak is
         recorded for every file, an upper bound for the file alone; a SIGNALED item's peak grown by
-        :data:`OOM_GROWTH` is a floor of its id and file when it holds ONE id, and of nothing when it holds
+        :data:`OOM_GROWTH` is a floor of its id when it holds ONE id, and of nothing when it holds
         several: its retry splits it (the module docstring). *allowed_mb* is the peak a SIGNALED item's limit
         allowed (the limit over the safety) when Slurm said OUT_OF_MEMORY: its need exceeds it, so the floor grows
         from the larger of the read and that peak.
@@ -201,18 +206,14 @@ class Measured:
             self._round.add(name)
 
     def _killed_peak(self, node: str, need: float) -> None:
-        """Floor a LONE killed id's *need* (MB) on itself and on its file; never lower a floor.
+        """Floor a LONE killed id's *need* (MB) on itself alone; never lower a floor.
 
-        AN OOM IS A LOWER BOUND, and the id carries it until that id itself finishes (:meth:`learn`). A file's
-        peak alone is not enough: Ada 2026-11-03 (run 4c4cf161110e-base) a later round's finished sibling item --
-        a subset of the file's ids -- replaced the file's grown floor with its own lower read, and the cut id was
-        re-asked at 1819, 1407, 1416 and 1337 MB after dying at 1873.
+        AN OOM IS A LOWER BOUND, and the id carries it until that id itself finishes (:meth:`learn`). It is no peak of
+        the file: measured 2026-12-25 (Ada), one id killed run after run had taught its file 236 GB, so each of the
+        file's 4417 ids asked 346 GB of a 360 GB account, and its part could not start beside any other job.
         """
-        name = file_of(node)
-        self.peaks_mb[name] = max(self.peaks_mb.get(name, 0.0), need)
-        self._round.add(name)
         self.id_peaks_mb[node] = max(self.id_peaks_mb.get(node, 0.0), need)
-        self.taught |= {name, node}
+        self.taught.add(node)
 
     def killed(
         self,
@@ -345,7 +346,12 @@ class Measured:
 
         Every run pays that overhead again, so a run's tests may always take as long as it: start-up is never more
         than half of a split file. A file nothing was measured of stays whole -- its price is a guess, not a length.
+
+        An id a kill floored (:attr:`id_peaks_mb`) is a run of its own, so its need prices no other id.
         """
+        if len(ids) > 1 and (alone := [node for node in ids if node in self.id_peaks_mb]):
+            rest = [node for node in ids if node not in self.id_peaks_mb]
+            return [*(self._runs(rest, cost, budget, by) if rest else []), *([node] for node in alone)]
         spent, unmeasured = self._seconds(ids, cost, by)
         if unmeasured or spent <= budget:
             return [list(ids)]
