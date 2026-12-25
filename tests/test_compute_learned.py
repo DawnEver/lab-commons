@@ -389,8 +389,8 @@ def _item(peak_mb: float, done: int, node: str) -> dict:
     return {'seconds': {} if done < 0 else {node: 1.0}, 'done': {'done': done, 'wall': 10.0, 'peak_mb': peak_mb}}
 
 
-def test_a_finished_sibling_never_lowers_the_peak_its_files_kill_read_in_the_same_round() -> None:
-    """Within one round a file's peak is the worst of its items, whatever order they fold in.
+def test_a_finished_sibling_never_lowers_what_a_kill_taught_its_id_in_the_same_round() -> None:
+    """A kill floors the id it cut, whatever order the round's items fold in; its file is what finished.
 
     Ada 2026-10-24 (a downstream run): one test of a file was killed at 3447 MB while three sibling items
     of the same file finished near 1 GB; the last finished one overwrote the kill, and the retry asked 2048M.
@@ -400,7 +400,9 @@ def test_a_finished_sibling_never_lowers_the_peak_its_files_kill_read_in_the_sam
         measured = Measured(peaks_mb={'t.py': 500.0})
         for n, (peak, done) in enumerate(order):
             measured.learn([f't.py::x{n}'], _item(peak, done, f't.py::x{n}'))
-        assert measured.peaks_mb['t.py'] == 3447.0 * MEASURED_GROWTH, f'in either order: {order}'
+        killed = next(f't.py::x{n}' for n, (_, done) in enumerate(order) if done < 0)
+        assert measured.id_peaks_mb == {killed: 3447.0 * MEASURED_GROWTH}, f'in either order: {order}'
+        assert measured.peaks_mb['t.py'] == 1000.0, 'the file is what its finished item read, never the kill'
     later = Measured(peaks_mb={'t.py': 3447.0})
     later.learn(['t.py::x'], _item(800.0, 0, 't.py::x'))
     assert later.peaks_mb['t.py'] == 800.0, 'PLANTED CONTROL: a newer round that finishes still replaces'

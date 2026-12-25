@@ -184,14 +184,15 @@ def test_an_id_that_finishes_drops_its_peak_floor() -> None:
     assert measured.peaks_mb == {file_of(_SDM): 5000.0}
 
 
-def test_a_lone_id_oom_kill_floors_its_files_peak_at_the_limit_grown() -> None:
+def test_a_lone_id_oom_kill_floors_the_id_at_the_limit_grown() -> None:
     """Run 4fb97faa904f: a one-file kill taught the ~limit it read, so the next run asked limit x 1.5 and died again.
 
-    The read is the limit the cgroup killed at, not the need: the lone id's file's floor is that times MEASURED_GROWTH.
+    The read is the limit the cgroup killed at, not the need: the lone id's floor is that times MEASURED_GROWTH.
     """
     measured = Measured(peaks_mb={file_of(_SDM): 900.0})
     measured.learn([_SDM], _killed_alone(_SDM, peak_mb=1351.0))
-    assert measured.peaks_mb == {file_of(_SDM): 1351.0 * MEASURED_GROWTH}
+    assert measured.id_peaks_mb == {_SDM: 1351.0 * MEASURED_GROWTH}
+    assert measured.peaks_mb == {file_of(_SDM): 900.0}
     known = Measured(peaks_mb={file_of(_SDM): 4000.0})
     known.learn([_SDM], _killed_alone(_SDM, peak_mb=1351.0))
     assert known.peaks_mb == {file_of(_SDM): 4000.0}, 'PLANTED CONTROL: a kill below a known peak lowers nothing'
@@ -218,10 +219,10 @@ def test_an_oom_kill_is_a_lower_bound_a_finished_sibling_never_lowers() -> None:
     )
 
 
-def test_a_killed_item_of_several_ids_floors_nothing_and_a_lone_id_floors_itself_and_its_file() -> None:
+def test_a_killed_item_of_several_ids_floors_nothing_and_a_lone_id_floors_itself_alone() -> None:
     """ISOLATE BEFORE GROWING: a kill shared by several ids is no id's or file's measurement; the retry splits it.
 
-    PLANTED CONTROL: the same kill of ONE id floors that id and its file at the grown read.
+    PLANTED CONTROL: the same kill of ONE id floors that id at the grown read, and never its file.
     """
     ids = [_SDM, f'{file_of(_SDM)}::test_other']
     measured = Measured(peaks_mb={file_of(_SDM): 900.0})
@@ -231,7 +232,7 @@ def test_a_killed_item_of_several_ids_floors_nothing_and_a_lone_id_floors_itself
     assert measured.taught == set()
     measured.learn([_SDM], _killed_alone(_SDM, peak_mb=2048.0))
     assert measured.id_peaks_mb == {_SDM: 2048.0 * MEASURED_GROWTH}
-    assert measured.peaks_mb == {file_of(_SDM): 2048.0 * MEASURED_GROWTH}
+    assert measured.peaks_mb == {file_of(_SDM): 900.0}
 
 
 def test_a_kill_grows_from_its_measured_peak_by_a_bounded_factor_and_doubles_only_unmeasured() -> None:
