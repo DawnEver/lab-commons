@@ -7,7 +7,10 @@ not any test's (the interpreter, the imports, module fixtures: an item's wall ti
 shared among the item's files so the shares sum back to what was measured); ``peaks_mb`` -- the peak RSS
 of a file's pytest process; ``id_peaks_mb`` -- MB an id that never finished is known to need at least, the
 memory twin of ``floors``: one heavy id of a light parametrized file is priced by its own floor, never the
-file's (run 4fb97faa904f: sdm cases needing 2.1-6.4 GB in a file whose peak read 1351 MB).
+file's (run 4fb97faa904f: sdm cases needing 2.1-6.4 GB in a file whose peak read 1351 MB); ``part_peaks_mb`` -- the
+peak RSS of the process an id ran in, when that process held ids of its one file only: a file cut into several items
+is priced part by part. Measured 2026-12-25 (Ada): one file of 5654 ids peaked at 15.3 GB in one of its parts, so all
+of its 14 shards asked 23.5 GB, 330 GB of an account's 360, while the next file needed 4.4 GB.
 A newer measurement replaces an older one; nothing is averaged, because the code under test changed between
 the two. A finished id drops its floors: its duration and peak are now known.
 
@@ -104,13 +107,14 @@ def file_of(node: str) -> str:
 
 @dataclass
 class Measured:
-    """The five measurements; :meth:`of` reads them from a record, :meth:`record` writes them back."""
+    """The six measurements; :meth:`of` reads them from a record, :meth:`record` writes them back."""
 
     durations: dict[str, float] = field(default_factory=dict)
     floors: dict[str, float] = field(default_factory=dict)
     overheads: dict[str, float] = field(default_factory=dict)
     peaks_mb: dict[str, float] = field(default_factory=dict)
     id_peaks_mb: dict[str, float] = field(default_factory=dict)
+    part_peaks_mb: dict[str, float] = field(default_factory=dict)
     #: The files this instance -- ONE round's fold -- already learned a peak for: within a round a file's peak is
     #: the worst of its items, so a finished sibling never lowers what a killed one read (Ada 2026-10-24).
     _round: set[str] = field(default_factory=set, repr=False, compare=False)
@@ -131,6 +135,7 @@ class Measured:
             overheads=dict(record.get('overheads', {})),
             peaks_mb={name: mb for name, mb in record.get('peaks_mb', {}).items() if (name, mb) not in floors},
             id_peaks_mb=dict(record.get('id_peaks_mb', {})),
+            part_peaks_mb=dict(record.get('part_peaks_mb', {})),
         )
 
     def record(self) -> dict[str, dict[str, float]]:
@@ -141,6 +146,7 @@ class Measured:
             'overheads': self.overheads,
             'peaks_mb': self.peaks_mb,
             'id_peaks_mb': self.id_peaks_mb,
+            'part_peaks_mb': self.part_peaks_mb,
         }
 
     def floored(self, priced: Mapping[str, Mapping[str, float]]) -> Measured:
@@ -165,6 +171,9 @@ class Measured:
                 peaks[key] = max(peaks.get(key, 0.0), mem_mb)
             if wall_s:
                 walls[key] = max(walls.get(key, 0.0), wall_s)
+        for node, mb in floored.part_peaks_mb.items():  # a declared file floors each of its parts
+            declared = priced.get(file_of(node), {}).get('mem_gb', 0.0) * _MB_PER_GB
+            floored.part_peaks_mb[node] = max(mb, declared)
         return floored
 
     def learn(self, ids: Sequence[str], folded: dict[str, Any], *, allowed_mb: float | None = None) -> None:
@@ -204,6 +213,9 @@ class Measured:
             floor = self.peaks_mb.get(name, 0.0) if name in self._round else 0.0
             self.peaks_mb[name] = max(floor, float(peak))
             self._round.add(name)
+        # a process of several files measures no part: it only replaces what an older one said
+        parts = ids if len(files) == 1 else [node for node in ids if node in self.part_peaks_mb]
+        self.part_peaks_mb.update(dict.fromkeys(parts, float(peak)))
 
     def _killed_peak(self, node: str, need: float) -> None:
         """Floor a LONE killed id's *need* (MB) on itself alone; never lower a floor.
@@ -347,7 +359,8 @@ class Measured:
         Every run pays that overhead again, so a run's tests may always take as long as it: start-up is never more
         than half of a split file. A file nothing was measured of stays whole -- its price is a guess, not a length.
 
-        An id a kill floored (:attr:`id_peaks_mb`) is a run of its own, so its need prices no other id.
+        An id a kill floored (:attr:`id_peaks_mb`) is a run of its own, so its need prices no other id. A run ends where
+        the memory class of the measured parts changes, so the heavy part's ask is no other part's.
         """
         if len(ids) > 1 and (alone := [node for node in ids if node in self.id_peaks_mb]):
             rest = [node for node in ids if node not in self.id_peaks_mb]
@@ -359,14 +372,16 @@ class Measured:
         room = max(budget - overhead, overhead)
         mean = _mean([seconds for name in {file_of(n) for n in ids} for seconds in by.get(name, [])])
         runs: list[list[str]] = [[]]
-        filled = 0.0
+        filled, last = 0.0, None
         for node in ids:
+            part = self.part_peaks_mb.get(node)
+            held = None if part is None else memory_band(part / _MB_PER_GB)
             price = max(self.durations.get(node, mean), self.floors.get(node, 0.0))
-            if runs[-1] and filled + price > room:
+            if runs[-1] and (filled + price > room or held != last):
                 runs.append([])
                 filled = 0.0
             runs[-1].append(node)
-            filled += price
+            filled, last = filled + price, held
         return runs
 
     def heavy(
@@ -408,8 +423,8 @@ class Measured:
     ) -> dict[str, float]:
         """Each file of *ids* at its worst id.
 
-        An id needs its file's peak (learned, else :meth:`prior_mb`) or its own peak floor, never under
-        *floor_mb*, times its *grown*.
+        An id needs the peak of the part of its file it ran in (:attr:`part_peaks_mb`), else its file's peak (learned,
+        else :meth:`prior_mb`), or its own peak floor, never under *floor_mb*, times its *grown*.
         """
         growth = grown or {}
         prior: dict[str, float] = {}
@@ -418,7 +433,9 @@ class Measured:
             name = file_of(node)
             if name not in prior:
                 prior[name] = self.peaks_mb[name] if name in self.peaks_mb else (self.prior_mb(name) or 0.0)
-            need = max(prior[name], self.id_peaks_mb.get(node, 0.0), floor_mb) * growth.get(node, 1.0)
+            need = max(
+                self.part_peaks_mb.get(node, prior[name]), self.id_peaks_mb.get(node, 0.0), floor_mb
+            ) * growth.get(node, 1.0)
             peaks[name] = max(peaks.get(name, 0.0), need)
         return peaks
 

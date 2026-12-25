@@ -291,3 +291,41 @@ def test_a_file_grown_heavy_during_the_run_never_prices_the_part() -> None:
     assert run.peak_mem_gb == pytest.approx(20.0, rel=1e-12, abs=0.0), 'the grown file is left out'
     unbarred = job_measured([], nodes, measured, cpus=1, heavy=())
     assert unbarred.peak_mem_gb == pytest.approx(209.6, rel=1e-12, abs=0.0), 'CONTROL: no bar, planned list only'
+
+
+def _ended(ids: list[str], peak_mb: float, seconds: float = 30.0) -> dict[str, object]:
+    return {
+        'seconds': dict.fromkeys(ids, seconds),
+        'cells': {node: {} for node in ids},
+        'done': {'done': 0, 'wall': seconds * len(ids), 'peak_mb': peak_mb},
+    }
+
+
+def test_a_part_of_a_split_file_asks_what_that_part_was_measured_at() -> None:
+    """2026-12-25 (Ada): one file of 5654 ids peaked at 15.3 GB in one part; each of its 14 shards asked 23.5 GB."""
+    ids = [f'big.py::t[{n}]' for n in range(40)]
+    measured = Measured()
+    for at in range(0, 40, 10):
+        measured.learn(ids[at : at + 10], _ended(ids[at : at + 10], 15000.0 if at == 20 else 1500.0))
+    assert measured.peaks_mb == {'big.py': 15000.0}, 'the file still needs its worst part'
+    again = Measured.of(json.loads(json.dumps(measured.record())))
+    runs = again.pack([ids], _COST, 450.0, lambda of: memory_band(again.item_gb(of, _COST, _POLICY)))
+    asks = [again.item_gb(run, _COST, _POLICY) for run in runs]
+    assert [node for run in runs for node in run] == ids, 'no id lost, the collection order kept'
+    heavy = [node for run, ask in zip(runs, asks, strict=True) if ask > 2.0 for node in run]
+    assert heavy == ids[20:30], 'the heavy part asks for itself alone, though a run by time would span its edge'
+    assert max(asks) == pytest.approx(15000.0 / 1024, rel=1e-12, abs=0.0)
+    assert again.item_gb([*ids, 'big.py::new'], _COST, _POLICY) == max(asks), 'an id no part measured asks its file'
+    assert Measured(peaks_mb={'big.py': 15000.0}).item_gb(ids[:10], _COST, _POLICY) == max(asks), (
+        'PLANTED CONTROL: without a measured part, each part asks the whole file'
+    )
+
+
+def test_a_parts_peak_is_replaced_by_a_newer_one_and_never_undercuts_a_declared_price() -> None:
+    measured = Measured()
+    measured.learn(['a.py::x'], _ended(['a.py::x'], 900.0))
+    measured.learn(['a.py::x', 'b.py::y'], _ended(['a.py::x', 'b.py::y'], 1200.0))
+    assert measured.part_peaks_mb == {'a.py::x': 1200.0}, 'a process of two files measures no part of b.py'
+    declared = measured.floored({'a.py': {'mem_gb': 4.0}})
+    assert declared.item_gb(['a.py::x'], _COST, _POLICY) == pytest.approx(4.0, rel=1e-12, abs=0.0)
+    assert measured.part_peaks_mb == {'a.py::x': 1200.0}, 'only the plan reads the declaration'
