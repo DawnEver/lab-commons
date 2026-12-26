@@ -256,7 +256,8 @@ def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform bra
     A clock cannot tell a long solve from a dead one, and a transient FEA run legitimately takes
     hours; any timeout short enough to reap a corpse is short enough to evict a live job.
 
-    On POSIX a signal-0 probe is exact. On Windows ``os.kill(pid, 0)`` is NOT -- it answers
+    On POSIX a signal-0 probe is exact, and one refused EPERM names a live process of another
+    user. On Windows ``os.kill(pid, 0)`` is NOT -- it answers
     affirmatively for a pid that has already exited -- so ``OpenProcess`` + ``GetExitCodeProcess``
     is used, and only ``STILL_ACTIVE`` (259) counts. An ``OpenProcess`` refused ACCESS DENIED names a
     live process this caller may not open, so it is alive; a recycled number is refuted by the creation
@@ -280,6 +281,8 @@ def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform bra
             kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        pass  # another user's LIVE process: the root daemon above a batch job read as dead (Ada 2026-12-26)
     except OSError:
         return False
     return not _posix().is_zombie(pid)

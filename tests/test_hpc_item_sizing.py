@@ -329,3 +329,27 @@ def test_a_parts_peak_is_replaced_by_a_newer_one_and_never_undercuts_a_declared_
     declared = measured.floored({'a.py': {'mem_gb': 4.0}})
     assert declared.item_gb(['a.py::x'], _COST, _POLICY) == pytest.approx(4.0, rel=1e-12, abs=0.0)
     assert measured.part_peaks_mb == {'a.py::x': 1200.0}, 'only the plan reads the declaration'
+
+
+def test_files_killed_in_one_process_are_packed_half_as_many_together_by_the_next_plan() -> None:
+    """Ada 2026-12-26: a retry's halves finished, yet the next head packed the same light files and lost them again."""
+    files = [[f'{name}.py::t'] for name in 'abcdefgh']
+    ids = [node for one in files for node in one]
+    seconds, peaks = dict.fromkeys(ids, 1.0), {file_of(node): 400.0 for node in ids}
+    killed = {'cells': {}, 'seconds': {}, 'done': None, 'started': None}
+
+    measured = Measured(durations=dict(seconds), peaks_mb=dict(peaks))
+    assert measured.pack(files, _COST, 600.0) == [ids], 'PLANTED CONTROL: light files share one process'
+    measured.killed(ids, killed, 0.0)
+    measured.killed(ids, killed, 90.0, timed_out=True)
+    assert not measured.crowds, 'an item that never ran and one a wall cut say nothing of their crowd'
+
+    measured = Measured(durations=dict(seconds), peaks_mb=dict(peaks))
+    measured.killed(ids, killed, 90.0)
+    again = Measured.of(json.loads(json.dumps(measured.record())))
+    again.floors.clear()
+    assert [len(one) for one in again.pack([*files, ['new.py::t']], _COST, 600.0)] == [4, 4, 1], 'the record carries it'
+    again.killed(ids[:4], killed, 90.0)
+    again.killed(ids[:1], killed, 90.0)
+    again.floors.clear()
+    assert [len(one) for one in again.pack(files, _COST, 600.0)] == [2, 2, 4], 'halved again for those alone'
