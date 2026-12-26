@@ -3,16 +3,17 @@
 Still active is pending -- and each live band's throttle follows the headroom (:func:`rethrottled`); a
 finished round is folded, the memory of its KILLED items' files grows (:func:`grown_after`), and what it left
 unfinished is re-submitted as the next round (:func:`lab_commons.hpc.run.submit_round`), or the record is
-written. Nothing resident waits: the retries are driven by gather calls.
+written. What a killed shard lost does not wait for the shards still running (:func:`_lost_early`). Nothing
+resident waits: the retries are driven by gather calls.
 """
 
 from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Collection, Mapping
-from dataclasses import replace
-from typing import Any
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Final
 
 from lab_commons.compute import learned
 from lab_commons.compute.measured import OOM_GROWTH, Measured, file_of
@@ -45,7 +46,7 @@ from lab_commons.hpc.run import (
     shares_home,
     submit_round,
 )
-from lab_commons.hpc.sacct import shard_clock
+from lab_commons.hpc.sacct import Clock, shard_clock
 from lab_commons.hpc.slurm import Snapshot
 from lab_commons.hpc.testcells import TestCell
 from lab_commons.hpc.tree import NotSubmitted
@@ -90,77 +91,209 @@ def gather_run(
         return state.get('record') or _after_prep(state, home, runners, machine, cost=cost, policy=policy, carry=carry)
     if 'waiting' in state:
         return _resubmit(state, home, runners, machine, cost=cost, policy=policy, now=now)
-    current = state['current']
-    account = tuple(current['account'])
-    run = runners[account]
-    clocks = shard_clock(run, current['job_ids'])
-    states = {shard: clock.state for shard, clock in clocks.items()}
-    if any(s in ACTIVE for s in states.values()) or _awaits_accounting(state, states, home, policy, now):
-        grant = next(g for g in machine.grants if g.account == account)
-        snapshot, qos = probe(run, grant.slurm_account, exclude=grant.exclude_nodes), state['rounds'][-1]['qos']
-        if rethrottled(current, states, run, snapshot, cost=cost, qos=qos, ceiling=grant.concurrent_cores):
-            save_state(home, state)
+    flights = [*state.get('lagging', ()), state['current']]
+    looks = [_look(runners[tuple(flight['account'])], flight) for flight in flights]
+    pairs = list(zip(flights, looks, strict=True))
+    waits = [_awaits_accounting(state, flight, look, home=home, policy=policy, now=now) for flight, look in pairs]
+    flying = [flight for flight, look in pairs if look.active]
+    early = bool(flying) and _lost_early(looks)
+    if (flying or any(waits)) and not early:
+        _follow_headroom(state, home, runners, machine, looks[-1].states, cost=cost)
         return None
-    measured = Measured.of(state['measured'])
-    streams = read_streams(run, *stream_sources(sha, current['tag']))
-    planned = state['rounds'][-1]
-    band_of = {n: band for band in current['bands'] for n in range(*band['shards'])}
-    walls = [
-        clocks[n].elapsed if n in clocks and clocks[n].elapsed > 0 else band_of[n]['minutes'] * 60
-        for n in range(len(planned['shards']))
+    before, measured = state['measured'], Measured.of(state['measured'])
+    pending = [
+        group
+        for flight, look in pairs
+        if look.ended
+        for group in _folded_round(
+            state, flight, look, run=runners[tuple(flight['account'])], measured=measured, policy=policy
+        )
     ]
-    shard_of = {i: n for n, (a, b) in enumerate(planned['shards']) for i in range(a, b)}
-    limits = {i: band_of[n]['mem_mb'] for i, n in shard_of.items()}
-    oomed = [i for i, n in shard_of.items() if states.get(n) == 'OUT_OF_MEMORY']
-    pending, killed, busy = fold(
-        current['items'],
-        streams,
-        state['cells'],
-        measured,
-        shards=planned['shards'],
-        walls=walls,
-        oom_mb={i: band_of[shard_of[i]]['mem_mb'] / policy.safety for i in oomed},
-        alone={i: band_of[shard_of[i]]['mem_mb'] for i in oomed if band_of[shard_of[i]]['at_ceiling']},
-        timed_out={n for n, s in states.items() if s == 'TIMEOUT'},
-        tops={n: band['top_minutes'] * 60 for n, band in band_of.items() if band.get('top_minutes')},
-        limit_mb=limits,
-    )
-    planned['clock'] = round_clock(clocks, busy)
-    planned['lost'] = round_losses(
-        current['items'], streams, shards=planned['shards'], walls=walls, states=states, limit_mb=limits
-    )
-    planned['walls_s'] = walls
-    before, state['measured'] = state['measured'], measured.record()
-    learned.learn_round(state['repo'], before, state['measured'])
-    oom = 'OUT_OF_MEMORY' in states.values() or (killed and 'TIMEOUT' not in states.values())
-    state['held'] = held_after(
-        current['items'], state['cells'], shard_of, states, band_of=band_of, held=state.get('held', {})
-    )
-    state['grown'] = grown_after(
-        current['items'], state['cells'], shard_of, states, state.get('grown', {}), oom=oom, taught=measured.taught
-    )
-    pending, dropped = retried(pending, current['items'], state, shard_of=shard_of, states=states, oom=oom)
-    _lose(dropped, state, policy, items=current['items'], shard_of=shard_of, states=states)
+    state['measured'] = measured.record()
+    depth = 1 + max(_depth(state, flight) for flight, look in pairs if look.ended)
+    account = tuple(state['current']['account'])
+    state['lagging'], state['current'] = flying[:-1], [state['current'], *flying][-1]
     if pending:
-        grant = next(g for g in machine.grants if g.account == account)
         try:
-            with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as snapshots:
-                submit_round(
-                    state, pending, runners=runners, snapshots=snapshots, machine=machine, cost=cost, policy=policy
-                )
+            _submit_next(state, pending, account, runners, machine, cost=cost, policy=policy, depth=depth)
         except NoRoom as why:  # capacity, not a result: wait for the room, keep what ran
-            state['waiting'] = {'pending': pending, 'since': now(), 'why': str(why)}
-            save_state(home, state)
-            return None
+            if early:  # the early fold is not kept: a later gather folds the same shards again
+                return None
+            state['waiting'] = {'pending': pending, 'since': now(), 'why': str(why), 'depth': depth}
         except ValueError as refused:  # no grant can take it, now or ever: a definite red, never a hang
-            unplaced = Cell(Status.UNAVAILABLE, reason=Reason('placement', f'could not be placed: {refused}'))
-            state['cells'].update({node: TestCell(unplaced).to_plain() for group in pending for node in group})
+            _settle_unplaced(state, pending, refused)
             pending = []
         else:
-            save_state(home, state)
-            return None
-    _lose(pending, state, policy, items=current['items'], shard_of=shard_of, states=states)
+            state |= {'lagging': flying}
+    learned.learn_round(state['repo'], before, state['measured'])
+    if pending or flying:
+        save_state(home, state)
+        return None
     return _recorded(state, home, account, machine, measured, cost=cost)
+
+
+def _submit_next(
+    state: dict[str, Any],
+    pending: list[list[str]],
+    account: tuple[str, ...],
+    runners: dict[tuple[str, ...], Runner],
+    machine: Machine,
+    *,
+    cost: Cost,
+    policy: Policy,
+    depth: int | None,
+) -> None:
+    """:func:`~lab_commons.hpc.run.submit_round` of *pending* among the grants sharing *account*'s home."""
+    grant = next(g for g in machine.grants if g.account == account)
+    with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as snapshots:
+        submit_round(
+            state,
+            pending,
+            runners=runners,
+            snapshots=snapshots,
+            machine=machine,
+            cost=cost,
+            policy=policy,
+            depth=depth,
+        )
+
+
+def _settle_unplaced(state: dict[str, Any], pending: list[list[str]], refused: ValueError) -> None:
+    """Each id of *pending* that no grant can take, as UNAVAILABLE with the refusal."""
+    unplaced = Cell(Status.UNAVAILABLE, reason=Reason('placement', f'could not be placed: {refused}'))
+    state['cells'].update({node: TestCell(unplaced).to_plain() for group in pending for node in group})
+
+
+def _follow_headroom(
+    state: dict[str, Any],
+    home: Runner,
+    runners: Mapping[tuple[str, ...], Runner],
+    machine: Machine,
+    states: Mapping[int, str],
+    *,
+    cost: Cost,
+) -> None:
+    """:func:`rethrottled` of the newest round (its shards in *states*), kept when a band moved."""
+    account = tuple(state['current']['account'])
+    run, grant = runners[account], next(g for g in machine.grants if g.account == account)
+    snapshot, qos = probe(run, grant.slurm_account, exclude=grant.exclude_nodes), state['rounds'][-1]['qos']
+    if rethrottled(state['current'], states, run, snapshot, cost=cost, qos=qos, ceiling=grant.concurrent_cores):
+        save_state(home, state)
+
+
+#: The states of a shard Slurm has not started: while one waits, the round's own shards take the next room.
+_QUEUED: Final = frozenset({'PENDING', 'REQUEUED', 'CONFIGURING'})
+
+
+@dataclass(frozen=True)
+class _Look:
+    """What Slurm says of one round in flight: its shards still *active*, and those *ended* and not folded yet."""
+
+    clocks: dict[int, Clock]
+    states: dict[int, str]
+    active: list[int]
+    ended: list[int]
+
+
+def _look(run: Runner, flight: Mapping[str, Any]) -> _Look:
+    """:class:`_Look` of *flight*, a shard folded before it left out (``folded``)."""
+    clocks = shard_clock(run, flight['job_ids'])
+    states = {shard: clock.state for shard, clock in clocks.items()}
+    left = [n for n in range(flight['shards']) if n not in set(flight.get('folded', ()))]
+    active = [n for n in left if states.get(n) in ACTIVE]
+    return _Look(clocks, states, active, [n for n in left if n not in active])
+
+
+def _lost_early(looks: Sequence[_Look]) -> bool:
+    """Whether what ended shards lost re-runs NOW, beside the shards still running.
+
+    A REPEAT NEVER WAITS FOR THE SLOWEST SHARD. Measured 2026-12-26 (Ada): seven of 78 shards were killed within
+    minutes and their 1425 ids waited over an hour for one shard that ran on. So once nothing is queued any more
+    (else the round's own shards take the room) and a shard ended other than ``COMPLETED``, the ended shards are
+    folded and their unfinished ids go out as a round of their own; the shards still running stay in
+    ``state['lagging']``, each round there naming the shards ``folded``. A shard without a terminal state waits.
+    """
+    if any(look.states.get(n, 'UNKNOWN') == 'UNKNOWN' for look in looks for n in look.ended):
+        return False
+    if any(look.states[n] in _QUEUED for look in looks for n in look.active):
+        return False
+    return any(look.states[n] != 'COMPLETED' for look in looks for n in look.ended)
+
+
+def _index(state: Mapping[str, Any], flight: Mapping[str, Any]) -> int:
+    """Which of ``state['rounds']`` *flight* is: named by the round, else the last (the one round in flight)."""
+    return int(flight.get('round', len(state['rounds']) - 1))
+
+
+def _depth(state: Mapping[str, Any], flight: Mapping[str, Any]) -> int:
+    """How many rounds *flight*'s ids ran before it: its ``depth``, else its number (every round after the last)."""
+    index = _index(state, flight)
+    return int(state['rounds'][index].get('depth', index))
+
+
+def _folded_round(
+    state: dict[str, Any],
+    flight: dict[str, Any],
+    look: _Look,
+    *,
+    run: Runner,
+    measured: Measured,
+    policy: Policy,
+) -> list[list[str]]:
+    """Fold *flight*'s ENDED shards into *state* and *measured*; the unfinished ids to re-run, lost ones settled."""
+    index = _index(state, flight)
+    planned, states = state['rounds'][index], look.states
+    flight['round'] = index  # it may outlive a later round
+    streams = read_streams(run, *stream_sources(state['sha'], flight['tag']))
+    band_of = {n: band for band in flight['bands'] for n in range(*band['shards'])}
+    ran = [i for n in look.ended for i in range(*planned['shards'][n])]  # the item numbers of the ended shards
+    items = [flight['items'][i] for i in ran]
+    said = {k: streams[i] for k, i in enumerate(ran) if i in streams}
+    lengths = [stop - start for start, stop in (planned['shards'][n] for n in look.ended)]
+    shards = [(sum(lengths[:m]), sum(lengths[: m + 1])) for m in range(len(lengths))]
+    clocks = look.clocks
+    walls = [
+        clocks[n].elapsed if n in clocks and clocks[n].elapsed > 0 else band_of[n]['minutes'] * 60 for n in look.ended
+    ]
+    shard_of = {k: n for n, span in zip(look.ended, shards, strict=True) for k in range(*span)}
+    limits = {k: band_of[n]['mem_mb'] for k, n in shard_of.items()}
+    oomed = [k for k, n in shard_of.items() if states.get(n) == 'OUT_OF_MEMORY']
+    ended = {n: states[n] for n in look.ended if n in states}
+    here = dict(enumerate(look.ended))  # fold numbers the shards it is handed from 0
+    pending, killed, busy = fold(
+        items,
+        said,
+        state['cells'],
+        measured,
+        shards=shards,
+        walls=walls,
+        oom_mb={k: band_of[shard_of[k]]['mem_mb'] / policy.safety for k in oomed},
+        alone={k: band_of[shard_of[k]]['mem_mb'] for k in oomed if band_of[shard_of[k]]['at_ceiling']},
+        timed_out={m for m, n in here.items() if ended.get(n) == 'TIMEOUT'},
+        tops={m: band_of[n]['top_minutes'] * 60 for m, n in here.items() if band_of[n].get('top_minutes')},
+        limit_mb=limits,
+    )
+    numbered = {m: ended[n] for m, n in here.items() if n in ended}
+    planned['lost'] = planned.get('lost', []) + round_losses(
+        items, said, shards=shards, walls=walls, states=numbered, limit_mb=limits
+    )
+    planned['walls_s'] = [
+        dict(zip(look.ended, walls, strict=True)).get(n, wall)
+        for n, wall in enumerate(planned.get('walls_s') or [0.0] * len(planned['shards']))
+    ]
+    flight['busy_s'] = flight.get('busy_s', 0.0) + busy
+    flight['folded'] = sorted({*flight.get('folded', ()), *look.ended})
+    if not look.active:
+        planned['clock'] = round_clock(clocks, flight['busy_s'])
+    oom = 'OUT_OF_MEMORY' in ended.values() or (killed and 'TIMEOUT' not in ended.values())
+    state['held'] = held_after(items, state['cells'], shard_of, ended, band_of=band_of, held=state.get('held', {}))
+    state['grown'] = grown_after(
+        items, state['cells'], shard_of, ended, state.get('grown', {}), oom=oom, taught=measured.taught
+    )
+    rounds = _depth(state, flight) + 1
+    pending, dropped = retried(pending, items, state, shard_of=shard_of, states=ended, oom=oom, rounds=rounds)
+    _lose(dropped, state, policy, items=items, shard_of=shard_of, states=ended, round_=index)
+    return pending
 
 
 def retried(
@@ -171,12 +304,14 @@ def retried(
     shard_of: Mapping[int, int],
     states: Mapping[int, str],
     oom: bool,
+    rounds: int,
 ) -> tuple[list[list[str]], list[list[str]]]:
     """``(retry, lost)``: what the next round re-runs, and what is lost now.
 
     After an *oom* round a lone id :func:`oom_bounded` ends is neither: its cell is ``OUT_OF_MEMORY``.
 
-    Every pending id is retried for :data:`~lab_commons.hpc.run.RETRIES` rounds. An id DESCENDED FROM AN OOM-KILLED
+    Every pending id is retried for :data:`~lab_commons.hpc.run.RETRIES` rounds after its first; *rounds* is how many
+    it ran, rounds beside it not counted. An id DESCENDED FROM AN OOM-KILLED
     item (``state['oom_line']``, grown here from this round's ``OUT_OF_MEMORY`` shards) keeps being retried past
     them, ceiling or none -- halved while its item holds several ids, grown while alone -- until
     :func:`oom_bounded` ends it as ``OUT_OF_MEMORY``. Bisection takes ``ceil(log2(n))`` rounds for the largest item
@@ -190,7 +325,6 @@ def retried(
             line |= {node for node in item['ids'] if node not in state['cells']}
             state['oom_largest'] = max(state.get('oom_largest', 1), len(item['ids']))
     state['oom_line'] = sorted(line)
-    rounds = len(state['rounds'])
     if rounds <= RETRIES:
         return pending, []
     bound = RETRIES + OOM_ROUNDS + math.ceil(math.log2(state.get('oom_largest', 1)))
@@ -208,48 +342,54 @@ def _lose(
     items: list[dict[str, Any]],
     shard_of: Mapping[int, int],
     states: Mapping[int, str],
+    round_: int,
 ) -> None:
-    """Fold each id of *groups*, all of this round's *items*, as INFRA ``lost`` naming its shard (:func:`_lost_why`)."""
+    """Fold each id of *groups*, all of round *round_*'s *items*, as INFRA ``lost`` naming why (:func:`_lost_why`)."""
     shard = {node: shard_of[index] for index, item in enumerate(items) for node in item['ids']}
-    forgotten = set(state['rounds'][-1].get('forgotten', ()))
+    forgotten = set(state['rounds'][round_].get('forgotten', ()))
     for node in (node for group in groups for node in group):
         n = shard[node]
         slurm = 'forgotten' if n in forgotten or n not in states else states[n]
-        lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy, n, slurm)))
+        lost = Cell(Status.INFRA, reason=Reason('lost', _lost_why(state, policy, n, slurm, round_)))
         state['cells'][node] = TestCell(lost).to_plain()
 
 
-def _lost_why(state: Mapping[str, Any], policy: Policy, shard: int, slurm: str) -> str:
+def _lost_why(state: Mapping[str, Any], policy: Policy, shard: int, slurm: str, round_: int) -> str:
     """Why an id is unfinished: the rounds run, the *shard* it last ran in and that shard's *slurm* state.
 
     A shard Slurm forgot (:func:`_awaits_accounting`) is ``forgotten``, named with the stall bound that ended its wait.
     """
     why = f'still unfinished after {len(state["rounds"])} round(s); last ran in shard {shard}'
-    why += f' of round {len(state["rounds"]) - 1}: {slurm}'
+    why += f' of round {round_}: {slurm}'
     if slurm == 'forgotten':
         why += f' (no terminal Slurm state within stall_minutes = {policy.stall_minutes:g})'
     return why
 
 
 def _awaits_accounting(
-    state: dict[str, Any], states: Mapping[int, str], home: Runner, policy: Policy, now: Callable[[], float]
+    state: dict[str, Any],
+    flight: dict[str, Any],
+    look: _Look,
+    *,
+    home: Runner,
+    policy: Policy,
+    now: Callable[[], float],
 ) -> bool:
-    """Whether a round with no shard ACTIVE still waits for a shard's terminal state (no sacct row, or ``UNKNOWN``).
+    """Whether *flight*, no shard ACTIVE, still waits for a shard's terminal state (no sacct row, or ``UNKNOWN``).
 
     Slurm job 8606032 had no accounting row for its first seconds; an empty State column reads ``UNKNOWN``. Either
     waits -- but only ``policy.stall_minutes`` from its first sight: a shard Slurm forgot then folds as unfinished,
     named in the round (``forgotten``) and in its lost cells, never a wait without end.
     """
-    current = state['current']
-    unknown = [n for n in range(current['shards']) if states.get(n, 'UNKNOWN') == 'UNKNOWN']
-    if not unknown:
+    unknown = [n for n in look.ended if look.states.get(n, 'UNKNOWN') == 'UNKNOWN']
+    if look.active or not unknown:
         return False
-    if 'unknown_since' not in current:
-        current['unknown_since'] = now()
+    if 'unknown_since' not in flight:
+        flight['unknown_since'] = now()
         save_state(home, state)  # the first sight starts the clock, on the cluster like the rest of the run
-    if (now() - current['unknown_since']) / 60 < policy.stall_minutes:
+    if (now() - flight['unknown_since']) / 60 < policy.stall_minutes:
         return True
-    state['rounds'][-1]['forgotten'] = unknown
+    state['rounds'][_index(state, flight)]['forgotten'] = unknown
     return False
 
 
@@ -327,19 +467,9 @@ def _resubmit(
 ) -> dict[str, Any] | None:
     """Submit the waiting retry round again: pending once out or within the stall bound, else the record of what ran."""
     waiting = state['waiting']
-    account = tuple(state['current']['account'])
-    grant = next(g for g in machine.grants if g.account == account)
+    account, depth = tuple(state['current']['account']), waiting.get('depth')
     try:
-        with admission(runners, [g for g in machine.grants if shares_home(g, grant)]) as snapshots:
-            submit_round(
-                state,
-                waiting['pending'],
-                runners=runners,
-                snapshots=snapshots,
-                machine=machine,
-                cost=cost,
-                policy=policy,
-            )
+        _submit_next(state, waiting['pending'], account, runners, machine, cost=cost, policy=policy, depth=depth)
     except NoRoom as why:
         waited = (now() - waiting['since']) / 60
         if waited < policy.stall_minutes:
@@ -352,8 +482,7 @@ def _resubmit(
         del state['waiting']
         return _recorded(state, home, account, machine, Measured.of(state['measured']), cost=cost)
     except ValueError as refused:  # no grant can take it, now or ever: a definite red, never a hang
-        unplaced = Cell(Status.UNAVAILABLE, reason=Reason('placement', f'could not be placed: {refused}'))
-        state['cells'].update({node: TestCell(unplaced).to_plain() for group in waiting['pending'] for node in group})
+        _settle_unplaced(state, waiting['pending'], refused)
         del state['waiting']
         return _recorded(state, home, account, machine, Measured.of(state['measured']), cost=cost)
     del state['waiting']

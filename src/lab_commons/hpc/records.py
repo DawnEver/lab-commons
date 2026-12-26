@@ -625,7 +625,7 @@ def run_shas(machine: Machine, runners: dict[str, Runner], part: str) -> list[st
 def held_cells(state: dict[str, Any], run: Runner) -> dict[str, tuple[dict[str, Any], str]]:
     """``{node: (plain test cell, origin sha)}`` of every DECIDED cell a run's *state* holds, superseded shards too.
 
-    Its record when it has one, else its folded rounds plus every id the streams of its round in flight
+    Its record when it has one, else its folded rounds plus every id the streams of its rounds in flight
     already reported -- the finished shards of a SUPERSEDED run. A RETRYABLE cell (never reported, lost, killed)
     is no answer and is never carried. *state* is read in its current shape only (:func:`current_state`).
 
@@ -635,9 +635,9 @@ def held_cells(state: dict[str, Any], run: Runner) -> dict[str, tuple[dict[str, 
     record = state.get('record')
     cells = dict((record or state)['cells'])
     current = state.get('current')
-    if record is None and current:
-        streams = read_streams(run, *stream_sources(state['sha'], current['tag']))
-        for index, item in enumerate(current['items']):
+    for flight in (*state.get('lagging', ()), current) if record is None and current else ():
+        streams = read_streams(run, *stream_sources(state['sha'], flight['tag']))
+        for index, item in enumerate(flight['items']):
             found = read_stream(streams.get(index, ''), item['ids'])['cells']
             cells.update({node: _plain(line) for node, line in found.items()})
     origin = (record or state).get('carried', {})

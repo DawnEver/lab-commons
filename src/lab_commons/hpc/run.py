@@ -251,8 +251,11 @@ def submit_round(
     machine: Machine,
     cost: Cost,
     policy: Policy,
+    depth: int | None = None,
 ) -> None:
     """Plan and submit round ``len(state['rounds'])`` of *pending* among the grants of *snapshots*.
+
+    *depth* is how many rounds its ids ran before it (their retries are counted by it); ``None``: every round so far.
 
     EACH ITEM ASKS ITS OWN MEMORY (:meth:`Measured.item_gb`: its files' learned peaks accumulated, times the safety,
     times this run's growth of a file whose item was OOM-killed), held to the most any grant gives. A Slurm array
@@ -347,9 +350,11 @@ def submit_round(
         makespan_minutes=max(p.makespan_minutes for p in plans),
     )
     record = {**_plan_record(whole, chosen, job_ids, run_dir), 'bands': bands, 'unmeasured': sorted(unmeasured)}
+    record['depth'] = len(state['rounds']) if depth is None else depth
     state['rounds'].append(record)
     state['current'] = {
         'account': chosen.account,
+        'round': len(state['rounds']) - 1,
         'tag': tag,
         'items': items,
         'job_ids': job_ids,
