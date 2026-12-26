@@ -266,6 +266,7 @@ def test_the_family_catalogue_loads_and_names_the_measured_femm_release() -> Non
     assert users == {'jmag', 'matlab', 'aedt', 'fluent', 'mapdl', 'lsdyna'} | {
         'plecs',
         'simba',
+        'openmagnetics',
         'openfoam',
         'ngspice',
         'freecad',

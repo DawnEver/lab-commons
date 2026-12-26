@@ -79,6 +79,10 @@ mode = "user-installed"
 [simba]
 mode = "user-installed"
 
+# OpenMagnetics MKF: the PyOpenMagnetics wheel in the serving repo's venv, probed like SIMBA.
+[openmagnetics]
+mode = "user-installed"
+
 [ngspice]
 mode = "user-installed"
 

@@ -31,7 +31,15 @@ from lab_commons.compute.presence import (
     renew,
 )
 from lab_commons.compute.probe import OS_NAMES
-from lab_commons.compute.toolchecks import CHECKS, Check, matlab_find, matlab_version, plain_within, simba_find
+from lab_commons.compute.toolchecks import (
+    CHECKS,
+    Check,
+    matlab_find,
+    matlab_version,
+    openmagnetics_find,
+    plain_within,
+    simba_find,
+)
 
 NOW = datetime(2026, 10, 16, 12, tzinfo=UTC)
 EXE = Path('/opt/tool/bin/tool')
@@ -305,6 +313,18 @@ def test_simba_is_found_where_its_python_api_imports() -> None:
     assert simba_find(find=missing_parent) is None, 'no aesim package at all is absent, never an error'
 
 
+def test_openmagnetics_is_found_where_its_python_binding_is_installed() -> None:
+    spec = ModuleSpec('PyOpenMagnetics', None, origin='/venv/PyOpenMagnetics/__init__.py')
+    found = openmagnetics_find(find=lambda name: spec if name == 'PyOpenMagnetics' else None)
+    assert found == ('import', Path(spec.origin))
+    namespace = ModuleSpec('PyOpenMagnetics', None)  # PLANTED: a namespace package has no origin file
+    assert openmagnetics_find(find=lambda _name: namespace) is None
+    assert openmagnetics_find(find=lambda _name: None) is None
+    evidence = probe('openmagnetics', replace(CHECKS['openmagnetics'], find=lambda: None), None, now=NOW).evidence
+    assert '`PyOpenMagnetics` is not importable in this venv' in evidence[-1].value
+    assert 'python -m dev_lab.dev.dep --sync --extra openmagnetics' in evidence[-1].value
+
+
 def test_an_absent_import_names_its_cause_and_the_extra_that_syncs_it() -> None:
     """SIMBA's find is an import: its absence names the venv, the repo's `simba` extra and the home door."""
     check = replace(CHECKS['simba'], find=lambda: None)
@@ -503,7 +523,13 @@ def test_heavy_compute_is_the_vendor_solvers_and_nothing_else() -> None:
         'plecs',
         'simba',
     }
-    assert {name for name, check in CHECKS.items() if not check.heavy} == {'freecad', 'gmsh', 'ngspice', 'node'}
+    assert {name for name, check in CHECKS.items() if not check.heavy} == {
+        'freecad',
+        'gmsh',
+        'ngspice',
+        'node',
+        'openmagnetics',
+    }
 
 
 def _ngspice_off_path() -> Check:
