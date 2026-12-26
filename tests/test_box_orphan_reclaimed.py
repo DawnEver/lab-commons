@@ -182,3 +182,20 @@ def test_the_lineage_ends_at_an_ancestor_whose_stamp_cannot_be_read() -> None:
     line = lineage(10, rows=rows, clock=stamps.get)
     assert line == ((5, 100),), 'an ancestor that cannot be judged by identity is not recorded'
     assert gone_from(line, alive=lambda pid: pid in stamps, clock=stamps.get) is None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='the POSIX branch of pid_alive; Windows answers by OpenProcess')
+def test_a_live_process_of_another_user_is_alive_and_only_a_missing_one_is_gone(monkeypatch) -> None:
+    """Ada 2026-12-26: inside a batch job an ancestor is root's, the probe is refused EPERM, every wait was orphaned."""
+
+    def refuses(error: type[OSError]) -> Callable[[int, int], None]:
+        def probe(_pid: int, _signal: int) -> None:
+            raise error
+
+        return probe
+
+    me = os.getpid()
+    monkeypatch.setattr(os, 'kill', refuses(PermissionError))
+    assert pid_alive(me)
+    monkeypatch.setattr(os, 'kill', refuses(ProcessLookupError))
+    assert not pid_alive(me), 'PLANTED CONTROL: no such process'
