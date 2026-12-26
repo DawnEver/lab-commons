@@ -184,7 +184,7 @@ def test_the_lineage_ends_at_an_ancestor_whose_stamp_cannot_be_read() -> None:
     assert gone_from(line, alive=lambda pid: pid in stamps, clock=stamps.get) is None
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='the POSIX branch of pid_alive; Windows answers by OpenProcess')
+@pytest.mark.linux  # the POSIX branch of pid_alive; Windows answers by OpenProcess
 def test_a_live_process_of_another_user_is_alive_and_only_a_missing_one_is_gone(monkeypatch) -> None:
     """Ada 2026-12-26: inside a batch job an ancestor is root's, the probe is refused EPERM, every wait was orphaned."""
 
