@@ -1206,6 +1206,78 @@ def test_a_retry_round_is_submitted_by_a_gather_and_returns_pending() -> None:
     assert len(fake.manifests) == 2
 
 
+class _SlowShard(FakeRunCluster):
+    """Round 0's shard of ``tests/b.py`` is killed while the shard of ``tests/a.py::t1`` runs on (*slow*)."""
+
+    def __init__(self) -> None:
+        super().__init__(dies=frozenset({'tests/b.py'}))
+        self.slow, self.queued = True, False
+
+    def _shard(self, node: str) -> int:
+        """Round 0's shard holding *node*."""
+        item = next(i for i, one in enumerate(self.manifests[0]['items']) if node in one['ids'])
+        spans = json.loads(self.state)['rounds'][0]['shards']
+        return next(n for n, (start, stop) in enumerate(spans) if start <= item < stop)
+
+    def _answer(self, command: str, stdin: str | None) -> str:
+        if 'sacct ' in command and ' -j ' in command and self.manifests:
+            job = command.split(' -j ', 1)[1].split(maxsplit=1)[0].split(',', 1)[0]
+            rows = [row.replace('|TIMEOUT|', '|COMPLETED|') for row in self._sacct_rows()]
+            if job == '4243':
+                killed, slow = self._shard('tests/b.py::t3'), self._shard('tests/a.py::t1')
+                rows[killed] = rows[killed].replace('|COMPLETED|', '|TIMEOUT|')
+                if self.slow:
+                    rows[slow] = f'{slow}|{"PENDING" if self.queued else "RUNNING"}'
+            elif len(self.manifests) <= self.kills:
+                rows = [row.replace('|COMPLETED|', '|TIMEOUT|') for row in rows]
+            return ''.join(f'{job}_{row}\n' for row in rows)
+        if '.jsonl' in command:  # the streams of the round the command names
+            every, asked = self.manifests, 1 if 't0-r0' in command else len(self.manifests)
+            self.manifests = every[:asked]
+            try:
+                return super()._answer(command, stdin)
+            finally:
+                self.manifests = every
+        return super()._answer(command, stdin)
+
+
+def test_what_a_killed_shard_lost_re_runs_while_a_slow_shard_runs_on() -> None:
+    """Ada 2026-12-26: 1425 ids lost within minutes waited over an hour for one shard."""
+    fake = _SlowShard()
+    _submit(fake)
+    assert _gather(fake) is None
+    assert len(fake.manifests) == 2, 'the lost ids went out beside the running shard'
+    assert {n for item in fake.manifests[1]['items'] for n in item['ids']} == {'tests/b.py::t4', 'tests/b.py::t5'}
+    state = json.loads(fake.state)
+    assert [flight['tag'] for flight in state['lagging']] == ['t0-r0']
+    assert 'record' not in state
+    assert _gather(fake) is None, 'the repeat is folded, the slow shard still runs'
+    assert len(fake.manifests) == 2, 'and nothing is sent twice'
+    fake.slow = False
+    record = _gather(fake)
+    assert record is not None
+    assert set(_words(record['cells']).values()) == {'ok'}
+    assert [one['depth'] for one in record['rounds']] == [0, 1]
+
+
+def test_a_repeat_beside_a_slow_shard_counts_its_own_retries() -> None:
+    """Killed in every round, the lost ids stop after RETRIES of their own, though the slow shard never ended."""
+    fake = _SlowShard()
+    fake.kills = 9
+    _submit(fake)
+    for _ in range(2 * RETRIES + 4):
+        assert _gather(fake) is None
+    assert len(fake.manifests) == 1 + RETRIES
+
+
+def test_a_round_with_shards_still_queued_repeats_nothing_early() -> None:
+    fake = _SlowShard()
+    fake.queued = True
+    _submit(fake)
+    assert _gather(fake) is None
+    assert len(fake.manifests) == 1, "PLANTED CONTROL: the round's own shards take the next room"
+
+
 def test_a_gather_through_an_outage_raises_unreachable_and_loses_nothing() -> None:
     fake = FakeRunCluster()
     _submit(fake)
