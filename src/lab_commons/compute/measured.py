@@ -10,7 +10,8 @@ memory twin of ``floors``: one heavy id of a light parametrized file is priced b
 file's (run 4fb97faa904f: sdm cases needing 2.1-6.4 GB in a file whose peak read 1351 MB); ``part_peaks_mb`` -- the
 peak RSS of the process an id ran in, when that process held ids of its one file only: a file cut into several items
 is priced part by part. Measured 2026-12-25 (Ada): one file of 5654 ids peaked at 15.3 GB in one of its parts, so all
-of its 14 shards asked 23.5 GB, 330 GB of an account's 360, while the next file needed 4.4 GB.
+of its 14 shards asked 23.5 GB, 330 GB of an account's 360, while the next file needed 4.4 GB; ``crowds`` -- the
+most files a file may share a process with since a process of several was killed with it.
 A newer measurement replaces an older one; nothing is averaged, because the code under test changed between
 the two. A finished id drops its floors: its duration and peak are now known.
 
@@ -34,6 +35,9 @@ children OOM-killed at 1 GB read ~1120 MB. A signaled LONE id's need is more tha
 (or the limit, if larger) times :data:`MEASURED_GROWTH`, or the limit times :data:`OOM_GROWTH` when nothing was read.
 ISOLATE BEFORE GROWING: a kill several ids shared is no id's measurement -- which held the memory is unknown --
 so it floors nothing and its retry is bisected at the same ask (:mod:`lab_commons.hpc.run`) until one id says.
+THE NEXT PLAN STARTS WHERE THAT RETRY WAS: the files of a killed process are packed at most half as many together
+(``crowds``). Measured 2026-12-26 (Ada): the halves finished at the same 1 GB, but nothing kept that, so two heads in
+a row packed the same light files as before and lost over 1,000 ids each to the same kills.
 Measured 2026-10-30 (run 4fb97faa904f): an ungrown read was asked again at the read times the safety, ~1.5x a
 run, and killed again run after run.
 The growth is applied ONCE: the kill's taught floor is the growth, so the round's own growth
@@ -107,7 +111,7 @@ def file_of(node: str) -> str:
 
 @dataclass
 class Measured:
-    """The six measurements; :meth:`of` reads them from a record, :meth:`record` writes them back."""
+    """The seven measurements; :meth:`of` reads them from a record, :meth:`record` writes them back."""
 
     durations: dict[str, float] = field(default_factory=dict)
     floors: dict[str, float] = field(default_factory=dict)
@@ -115,6 +119,7 @@ class Measured:
     peaks_mb: dict[str, float] = field(default_factory=dict)
     id_peaks_mb: dict[str, float] = field(default_factory=dict)
     part_peaks_mb: dict[str, float] = field(default_factory=dict)
+    crowds: dict[str, float] = field(default_factory=dict)
     #: The files this instance -- ONE round's fold -- already learned a peak for: within a round a file's peak is
     #: the worst of its items, so a finished sibling never lowers what a killed one read (Ada 2026-10-24).
     _round: set[str] = field(default_factory=set, repr=False, compare=False)
@@ -136,6 +141,7 @@ class Measured:
             peaks_mb={name: mb for name, mb in record.get('peaks_mb', {}).items() if (name, mb) not in floors},
             id_peaks_mb=dict(record.get('id_peaks_mb', {})),
             part_peaks_mb=dict(record.get('part_peaks_mb', {})),
+            crowds=dict(record.get('crowds', {})),
         )
 
     def record(self) -> dict[str, dict[str, float]]:
@@ -147,6 +153,7 @@ class Measured:
             'peaks_mb': self.peaks_mb,
             'id_peaks_mb': self.id_peaks_mb,
             'part_peaks_mb': self.part_peaks_mb,
+            'crowds': self.crowds,
         }
 
     def floored(self, priced: Mapping[str, Mapping[str, float]]) -> Measured:
@@ -246,12 +253,15 @@ class Measured:
         partition can host. After an OOM the ids after it never started and keep their estimate; after a
         TIMEOUT the item as a whole is re-priced at no less than *spent* times :data:`TIMEOUT_GROWTH`, held to
         *top* (:meth:`_outgrow`) -- dev-lab #493: only the cut id grew, and a 57 min kill was re-asked short and
-        killed again at 110 min.
+        killed again at 110 min. A kill of several files that no wall made halves their crowd (:attr:`crowds`).
         """
         rest = [n for n in ids if n not in folded['cells']]
         if not rest or spent <= 0:
             return
         files = dict.fromkeys(file_of(n) for n in ids)
+        if len(files) > 1 and not timed_out:
+            for name in files:
+                self.crowds[name] = min(self.crowds.get(name, math.inf), len(files) // 2)
         explained = sum(folded['seconds'].values()) + sum(self.overheads.get(f, 0.0) for f in files)
         signaled = folded['done'] is not None and int(folded['done'].get('done', 0)) < 0
         floor = round((spent - explained) * (TIMEOUT_GROWTH if timed_out or signaled else 1), 3)
@@ -331,7 +341,8 @@ class Measured:
         array's memory was its heaviest file's. And since an item's memory ACCUMULATES (:meth:`item_gb`), a file
         joins only while the item's own class stays within :data:`ACCUMULATED_CLASSES` of its files' -- dev-lab #493:
         121 files of one 0.5-0.8 GB class shared one process that was killed at 1-2 GB. A file in *alone*
-        (:meth:`heavy`) is an item by itself, never joined and never joined to.
+        (:meth:`heavy`) is an item by itself, never joined and never joined to. No item holds more files than the
+        smallest crowd one of them was left at (:attr:`crowds`).
         """
         by = self._byfile_of()
         ordered = sorted(files, key=band) if band is not None else list(files)
@@ -346,12 +357,18 @@ class Measured:
             key = band(ids) if band is not None else None
             joined = [*items[-1], *ids] if items else []
             fits = band is None or key is None or band(joined) <= key + ACCUMULATED_CLASSES
+            fits = fits and self._uncrowded(joined)
             if items and key == last and fits and self._seconds(joined, cost, by)[0] <= budget:
                 items[-1] = [*items[-1], *ids]
             else:
                 items.append(list(ids))
             last = key
         return items
+
+    def _uncrowded(self, ids: Sequence[str]) -> bool:
+        """Whether the files of *ids* are no more than each of them may share a process with (:attr:`crowds`)."""
+        files = {file_of(node) for node in ids}
+        return all(len(files) <= self.crowds.get(name, math.inf) for name in files)
 
     def _runs(self, ids: Sequence[str], cost: Cost, budget: float, by: dict[str, list[float]]) -> list[list[str]]:
         """The *ids* of one file as consecutive runs of up to *budget* seconds each, the file's overhead included.
