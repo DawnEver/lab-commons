@@ -99,6 +99,21 @@ def test_the_xfail_not_skip_refusal_names_its_door() -> None:
     assert 'docs-src/dev/migrate.md' in one.why
 
 
+class OpenDoors(AssertionError):
+    """A failure class of the tested repo: its own word for what it expects."""
+
+
+def test_an_xfail_keeps_the_class_of_the_failure_that_met_it() -> None:
+    """2026-12-27: every expected failure read alike, and 143 walls no case had registered passed for known gaps."""
+    with pytest.raises(OpenDoors) as raised:
+        raise OpenDoors('no lattice cell: refine')  # noqa: EM101, TRY003 -- the text is the case
+    held = _cell(_report('call', 'skipped', raised.getrepr(), wasxfail='no lattice cell'))
+    assert held.expectation == Expectation(Status.REJECTED, 'no lattice cell', 'OpenDoors')
+    assert TestCell.from_plain(held.to_plain()) == held, 'the published record keeps it'
+    unnamed = _cell(_report('call', 'skipped', 'xfail', wasxfail='issue 7'))
+    assert 'raised' not in unnamed.to_plain()['expectation'], 'PLANTED CONTROL: a repr that names none'
+
+
 def test_an_xfail_and_an_xpass_are_judged_against_their_expectation() -> None:
     xfail = _cell(_report('call', 'skipped', 'xfail', wasxfail='issue 7'))
     xpass = _cell(_report('call', 'passed', wasxfail='issue 7'))
