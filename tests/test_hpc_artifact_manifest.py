@@ -72,6 +72,22 @@ def test_a_task_refuses_an_artifact_that_does_not_match_its_manifest_by_name(tmp
     assert 'cases/motor.toml' in entered.stderr, 'the refusal names the file that differs'
 
 
+def test_an_artifact_that_does_not_unpack_says_why_and_what_is_free_where_a_full_disk_cannot_lose_it(
+    tmp_path: Path,
+) -> None:
+    """2026-12-27: two tasks died before their work with tar's closing line alone; the cause was gone with the node."""
+    target = _artifact(tmp_path, tamper=False)
+    target.write_bytes(target.read_bytes()[:40])
+    slurm = tmp_path / 'slurm-0.log'
+    head = [f'export LAB_ROOT={_msys(tmp_path / "root")} TMPDIR={_msys(tmp_path)} SLURM_JOB_ID=7']
+    died = _sh(tmp_path, [*head, f'SLURM_LOG={_msys(slurm)}', 'LAB_EXIT_CLEANUP=:', *enter_lines(SHA), 'echo entered'])
+    assert (died.returncode, died.stdout) == (3, '')
+    for said in (died.stderr, slurm.read_text(encoding='utf-8')):
+        assert f'artifact {SHA} did not unpack into' in said
+        assert 'gzip' in said, "tar's first words, the cause"
+        assert '-- that volume: ' in said
+
+
 def test_a_build_reuses_a_matching_artifact_and_removes_a_tampered_one(tmp_path: Path) -> None:
     good = _artifact(tmp_path / 'good', tamper=False)
     kept = _sh(tmp_path, [f'A={_msys(good)}', *reuse_lines()])
