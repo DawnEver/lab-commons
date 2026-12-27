@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from lab_commons.hpc.artifact import WRITE_MANIFEST, enter_lines, reuse_lines
+from lab_commons.hpc.artifact import DROP_GIT, WRITE_MANIFEST, enter_lines, reuse_lines
 
 SHA = 'c' * 40
 
@@ -98,3 +98,14 @@ def test_a_build_reuses_a_matching_artifact_and_removes_a_tampered_one(tmp_path:
     assert dropped.returncode == 0, dropped.stderr
     assert not bad.exists(), 'a tampered artifact is removed, so the build remakes it'
     assert 'does not match its MANIFEST, rebuilding' in dropped.stderr
+
+
+def test_a_pack_leaves_the_git_data_of_a_packed_checkout_behind(tmp_path: Path) -> None:
+    library = tmp_path / 'tree' / 'library'
+    (library / '.git').mkdir(parents=True)
+    (library / '.git' / 'config').write_text('url = https://host/x.git\n', encoding='utf-8')
+    (library / '.gitattributes').write_text('*.toml text\n', encoding='utf-8')
+    (library / 'recipe.toml').write_text('slots = 48\n', encoding='utf-8')
+    done = _sh(tmp_path, [f'cd {_msys(tmp_path)}', DROP_GIT])
+    assert done.returncode == 0, done.stderr
+    assert sorted(path.name for path in library.iterdir()) == ['.gitattributes', 'recipe.toml']
