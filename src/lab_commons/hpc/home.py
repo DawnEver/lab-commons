@@ -82,15 +82,20 @@ _LINUX: Final = '@@@ quota-w'
 _MML_EXIT: Final = '@@@ mmlsquota exit'
 _DF: Final = '@@@ df'
 
-#: Prints the home's filesystem, ``mmlsquota -Y`` (GPFS, also at its absolute path: cron's PATH lacks it), then
+#: Prints the home's filesystem, ``mmlsquota -Y`` of the user ON THAT FILESYSTEM, else on every one (GPFS, also at its
+#: absolute path: cron's PATH lacks it), then
 #: ``quota -w``, then ``df -Pk`` and ``df -Pi`` of the home, each followed by its exit status. A reader that exits
 #: non-zero, or prints nothing that parses, FAILED: Ada 2026-12-07 ``mmlsquota`` exited 19 ("File system not found")
 #: beside a row a guard misread as over quota (user ruling 2026-12-07), so its rows are not trusted and the next
-#: reader is asked; ``df`` of the home is the last.
+#: reader is asked; ``df`` of the home is the last. NAMING THE FILESYSTEM is what makes it exit 0 there: asked for
+#: every one it exited 19 on 2026-12-27 while ``mmlsquota -Y -u <user> dss2fs01`` exited 0, and the ``df`` it fell
+#: back to was the whole 625 TiB filesystem, not the account's 1000 GB.
 QUOTA_SCRIPT: Final = (
-    f'printf "{_SOURCE}%s\\n" "$(df -P "$HOME" 2>/dev/null | awk \'NR==2{{print $1}}\')"; '
+    'fs=$(df -P "$HOME" 2>/dev/null | awk \'NR==2{print $1}\'); '
+    f'printf "{_SOURCE}%s\\n" "$fs"; '
     'rc=127; for m in mmlsquota /usr/lpp/mmfs/bin/mmlsquota; do '
-    'if command -v "$m" >/dev/null 2>&1; then "$m" -Y 2>/dev/null; rc=$?; break; fi; done; '
+    'if command -v "$m" >/dev/null 2>&1; then said=$("$m" -Y -u "$(id -un)" "${fs##*/}" 2>/dev/null); rc=$?; '
+    '[ $rc = 0 ] || { said=$("$m" -Y 2>/dev/null); rc=$?; }; printf "%s\\n" "$said"; break; fi; done; '
     f'echo "{_MML_EXIT} $rc"; '
     f'echo "{_LINUX}"; quota -w 2>/dev/null; echo "{_LINUX} exit $?"; '
     f'echo "{_DF}"; {{ df -Pk "$HOME" && df -Pi "$HOME"; }} 2>/dev/null; echo "{_DF} exit $?"; true'

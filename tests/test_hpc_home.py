@@ -7,6 +7,9 @@ over quota, so a non-zero exit is a FAILED read (user ruling 2026-12-07) and the
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Final
 
@@ -134,3 +137,29 @@ def test_a_stray_names_its_rule_and_both_doors() -> None:
     assert line.startswith('STRAY-HOME-TREE: ~/ab: >= 50001 files')
     assert 'tree acquire' in line
     assert 'clean --root <home> ab' in line
+
+
+@pytest.mark.skipif(shutil.which('bash') is None, reason='the quota script is bash')
+@pytest.mark.parametrize(('named', 'source'), [(0, 'mmlsquota'), (19, 'df')])
+def test_the_quota_is_asked_of_the_homes_own_filesystem(tmp_path: Path, named: int, source: str) -> None:
+    """Ada 2026-12-27: asked for every filesystem ``mmlsquota`` exited 19 beside its row; asked for the home's, 0."""
+    row = tmp_path / 'row.txt'
+    row.write_text(_fixture('ada-mmlsquota-Y-2026-11-06.txt'), encoding='utf-8', newline='\n')
+    stubs = {
+        'df': "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo 'dss2fs01 900 9 891 1% /home'",
+        'quota': 'exit 1',
+        'mmlsquota': f'cat "$ROWS"; case "$*" in *" dss2fs01") exit {named};; esac; exit 19',
+    }
+    for name, body in stubs.items():
+        stub = tmp_path / name
+        stub.write_text(f'#!/usr/bin/env bash\n{body}\n', encoding='utf-8', newline='\n')
+        stub.chmod(0o755)
+    done = subprocess.run(
+        [shutil.which('bash') or 'bash', '-c', f'export PATH="$PWD:$PATH"; {home.QUOTA_SCRIPT}'],
+        cwd=tmp_path, env={**os.environ, 'ROWS': 'row.txt'}, capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    reading = home.parse_usage(done.stdout)
+    assert reading.source == source, done.stdout
+    if source == 'mmlsquota':
+        assert reading.usage is not None
+        assert reading.usage.limit == 1_048_576_000 * 1024, "the account's own quota, never the filesystem's size"
