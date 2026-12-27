@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from lab_commons.hpc.grants import Grant
 
 __all__ = [
+    'DROP_GIT',
     'FORMATS',
     'IMAGE',
     'PREPARE_RECORD',
@@ -95,6 +96,10 @@ _LOG_TAIL: Final = 40
 #: The file at an artifact's top a declared ``prepare`` leaves: one ``PREPARE_LINE`` with code 0 and a newline per
 #: step, in order. Absent means the commit declared no ``prepare``.
 PREPARE_RECORD: Final = 'PREPARE'
+
+
+#: Run in the pack: a data checkout a ``prepare`` step made brings its ``.git``, history and remote URLs no job reads.
+DROP_GIT: Final = 'find tree -name .git -prune -exec rm -rf {} +'
 
 
 class ArtifactRefused(ValueError):
@@ -160,6 +165,7 @@ def artifact_script(spec: RunSpec, fmt: str = TARBALL) -> str:
     ]
     lines += [
         f'  for p in {members}; do mkdir -p "$S/pack/tree/$(dirname "$p")"; cp -a "$S/tree/$p" "$S/pack/tree/$p"; done',
+        f'  (cd "$S/pack" && {DROP_GIT})',
         (
             '  printf \'%s\\n\' \'export VIRTUAL_ENV="$ART/env" PATH="$ART/env/bin:$PATH" '
             f'PYTHONPATH="{path}${{PYTHONPATH:+:$PYTHONPATH}}"\' > "$S/pack/activate.sh"'
