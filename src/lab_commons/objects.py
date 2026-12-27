@@ -261,10 +261,10 @@ class RcloneObjects:
         return done
 
     def _listed(self, key: str) -> dict[str, Any] | None:
-        folder, _, name = key.rpartition('/')
-        done = self._run('lsjson', '--files-only', self.at(folder), ok=(0, 3))  # 3: directory not found
+        """The one object *key* as rclone lists it; its folder is never listed (3018 objects took 54 s a question)."""
+        done = self._run('lsjson', '--files-only', self.at(key), ok=(0, 3))  # 3: directory not found
         items = json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
-        return next((item for item in items if item['Path'] == name), None)
+        return next((item for item in items if item['Path'] == key.rpartition('/')[2]), None)
 
     def _arrived(self, key: str, sha256: str, dest: Path) -> Path:
         """Download *key* beside *dest*, re-hash, then move it in; a mismatch leaves nothing behind."""
