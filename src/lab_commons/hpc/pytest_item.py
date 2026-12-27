@@ -45,7 +45,7 @@ import time
 import tomllib
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import IO, Any, Final, Protocol
+from typing import IO, Any, Final, Protocol, cast
 
 __all__ = [
     'DECIDED',
@@ -129,6 +129,16 @@ class _Report(Protocol):
     wasxfail: object
 
 
+class _Crash(Protocol):
+    message: str
+
+
+class _Crashed(Protocol):
+    """What is read of pytest's representation of a failure."""
+
+    reprcrash: _Crash
+
+
 def _wasxfail(report: _Report) -> str | None:
     """The report's xfail reason; ``None`` when pytest set none, its absence being an AttributeError."""
     try:
@@ -186,7 +196,10 @@ def _skipped(report: _Report, resources: Collection[str]) -> dict[str, Any]:
     """A skipped phase: an xfail, or a skip mapped by the marker declaring it (:func:`judged`)."""
     if _xfailed(report):
         why = _wasxfail(report) or ''
-        return _cell('rejected', 'expected', why or _why(report.longrepr), 'rejected', why)
+        cell = _cell('rejected', 'expected', why or _why(report.longrepr), 'rejected', why)
+        if raised := _raised(report.longrepr):
+            cell['expectation']['raised'] = raised
+        return cell
     reason = _skip_reason(report)
     if any(name in report.keywords for name in resources):
         return _cell('unavailable', 'resource', reason)
@@ -271,6 +284,16 @@ def pytest_collection_modifyitems(config: _Config, items: list[_Item]) -> None:
 def _xfailed(report: _Report) -> bool:
     """A skip carries pytest's ``(path, line, reason)`` tuple; an xfail carries the failure it expected."""
     return report.outcome == 'skipped' and not isinstance(report.longrepr, tuple)
+
+
+def _raised(longrepr: object) -> str:
+    """The class of the failure pytest represents, its module left off; ``''`` for a repr that names none."""
+    try:
+        said = str(cast('_Crashed', longrepr).reprcrash.message)
+    except AttributeError:
+        return ''
+    name = said.split(':', 1)[0].strip().rsplit('.', 1)[-1]
+    return name if name.isidentifier() else ''
 
 
 def _why(longrepr: object) -> str:

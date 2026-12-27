@@ -24,6 +24,9 @@ class Expectation:
 
     status: Status
     why: str
+    #: The class of the failure that met it, by name (``OpenDoors``), when the task raised one: the declarer's own word
+    #: for the kind of failure it knows of, so a count tells a registered gap from a wall nobody registered.
+    raised: str = ''
 
     def __post_init__(self) -> None:
         """Refuse an expectation of a non-conclusion, or one that does not say why."""
@@ -50,9 +53,10 @@ class Expectation:
 
     def to_plain(self) -> dict[str, Any]:
         """The JSON-ready form."""
-        return {'status': self.status.value, 'why': self.why}
+        plain = {'status': self.status.value, 'why': self.why}
+        return {**plain, 'raised': self.raised} if self.raised else plain
 
     @classmethod
     def from_plain(cls, plain: Mapping[str, Any]) -> Expectation:
         """The inverse of :meth:`to_plain`."""
-        return cls(Status(plain['status']), plain['why'])
+        return cls(Status(plain['status']), plain['why'], plain.get('raised', ''))
