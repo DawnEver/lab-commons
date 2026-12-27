@@ -69,6 +69,11 @@ def rss_bytes(pid: int) -> int | None:
     return int(rss) * 1024 if rss.isdigit() else None
 
 
+def peak_rss_bytes(_pid: int) -> int | None:
+    """``None``: ``ps`` tells no high-water mark of another process here."""
+    return None
+
+
 def is_zombie(pid: int) -> bool:
     """Whether *pid* has exited and awaits only its parent's ``wait``: its ``ps -o stat=`` starts with ``Z``.
 

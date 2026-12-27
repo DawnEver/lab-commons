@@ -48,6 +48,7 @@ __all__ = [
     'descendants',
     'kill_pid',
     'kill_process_tree',
+    'peak_working_set_bytes',
     'pid_alive',
     'process_tree',
     'system_memory',
@@ -222,6 +223,27 @@ def working_set_bytes(pid: int) -> int | None:
         return None
     if os.name != 'nt':
         return _posix().rss_bytes(pid)
+    counters = _memory_counters(pid)
+    return None if counters is None else int(counters.WorkingSetSize)
+
+
+def peak_working_set_bytes(pid: int) -> int | None:
+    """The most *pid* itself ever held resident, or ``None`` where it cannot be read (macOS keeps none for others).
+
+    What a run needed is its peak: a claim made from what it holds NOW read 140 MB of a run that grew to 2.4 GB
+    (2026-12-26). One process, never its tree: peaks of a parent and its children need not fall together, and a
+    child that has exited is gone from the table, so a caller adds what it sampled while they lived.
+    """
+    if pid <= 0:
+        return None
+    if os.name != 'nt':
+        return _posix().peak_rss_bytes(pid)
+    counters = _memory_counters(pid)
+    return None if counters is None else int(counters.PeakWorkingSetSize)
+
+
+def _memory_counters(pid: int) -> _PROCESS_MEMORY_COUNTERS | None:
+    """The Windows memory counters of *pid*; ``None`` when it is gone or denied."""
     kernel32 = _kernel32()
     if kernel32 is None:
         return None
@@ -235,7 +257,7 @@ def working_set_bytes(pid: int) -> int | None:
         # avoids loading `psapi.dll` separately and avoids the version skew between the two.
         if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
             return None
-        return int(counters.WorkingSetSize)
+        return counters
     finally:
         kernel32.CloseHandle(handle)
 

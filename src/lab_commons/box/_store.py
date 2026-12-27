@@ -339,7 +339,7 @@ def read(con: sqlite3.Connection) -> list[Holding]:
     A row :mod:`lab_commons.resources` wrote for another scope (an API key, a cluster account) holds nothing here.
     """
     rows = con.execute(
-        'SELECT what, pid, cpu, mem_bytes, seats, deadline, id, key, probe, kept, devices FROM claims '
+        'SELECT what, pid, cpu, mem_bytes, seats, deadline, id, key, probe, kept, devices, started FROM claims '
         "WHERE scope = 'box' "
         'ORDER BY id'
     ).fetchall()
@@ -356,6 +356,7 @@ def read(con: sqlite3.Connection) -> list[Holding]:
             None if probe is None else tuple(json.loads(probe)),
             bool(kept),
             tuple(json.loads(devices or '[]')),
+            started or 0.0,
         )
-        for what, pid, cpu, mem, seats, deadline, row_id, key, probe, kept, devices in rows
+        for what, pid, cpu, mem, seats, deadline, row_id, key, probe, kept, devices, started in rows
     ]

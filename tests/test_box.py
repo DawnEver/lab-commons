@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from multiprocessing.queues import Queue
 from pathlib import Path
 from typing import Any
@@ -115,6 +116,10 @@ def test_a_refusal_names_what_is_lacking_and_its_holders() -> None:
     assert 'jmag' in refusal
     assert 'solver' in refusal
     assert '1970-01-01T00:20:34' in refusal
+    assert 'since' not in refusal, 'a start nobody recorded is not invented'
+    known = _decide(_CAP, [replace(held, started=34.0)], _QUIET(()), _demand(seats={'jmag': 1})[0], 'w')
+    assert known is not None
+    assert 'since 1970-01-01T00:00:34' in known
 
 
 @pytest.mark.usefixtures('box')
