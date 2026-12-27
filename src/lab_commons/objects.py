@@ -22,6 +22,8 @@ Every byte is re-hashed where it arrives, both ways: an upload is read back and 
 (:class:`UploadUnverified`); :meth:`RcloneObjects.fetch` takes the sha256 a lock names, refuses one it does not
 (:class:`NotLocked`) before the remote is asked, and a mismatch on arrival is
 :class:`~lab_commons.compute.store.ArrivalMismatch` with no file left at or beside the destination.
+:meth:`RcloneObjects.fetch_all` is that for many objects in ONE rclone process: a process per object costs about a
+second each, whatever the object weighs.
 
 WHICH store is the family's fact (``[storage] objects``): :func:`declared_objects` derives it, with the machine's
 pinned rclone (:func:`rclone_exe`, under :func:`lab_commons.home.pinned_bin`) and the config dev-lab renders
@@ -125,6 +127,8 @@ _NAMED: Final = re.compile(r'(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])')
 _BLOCK: Final = 1 << 20
 _GIB: Final = 1 << 30
 _RCLONE_TIMEOUT_S: Final = 3600
+#: How many objects of a batch arrive at once: 354 of them (442 MB) took 5.8 s so, 11.2 s by the 4 of rclone itself.
+_BATCH: Final = ('--transfers=16', '--checkers=16')
 _GIT: Final = 'git'
 
 
@@ -250,6 +254,14 @@ class RcloneObjects:
             raise ObjectRefused(msg)
         return f'{OBJECTS_PREFIX}/{sha256}'
 
+    def _locked(self, sha256: str, lock: Collection[str]) -> str:
+        """The key of *sha256*, which *lock* must name."""
+        key = self.key(sha256)
+        if sha256 not in lock:
+            msg = f'{sha256[:16]} is not named by the lock ({len(lock)} object(s)): only lock-named objects are read'
+            raise NotLocked(msg)
+        return key
+
     def _run(self, *args: str, ok: Sequence[int] = (0,)) -> subprocess.CompletedProcess[str]:
         done = _door.run(
             [*self.rclone, *args], capture_output=True, text=True, encoding='utf-8', errors='replace', check=False,
@@ -266,6 +278,13 @@ class RcloneObjects:
         items = json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else []
         return next((item for item in items if item['Path'] == key.rpartition('/')[2]), None)
 
+    @staticmethod
+    def _rehash(arrived: Path, key: str, sha256: str) -> None:
+        """Refuse the file *arrived* of object *key* unless it hashes to *sha256*."""
+        if (got := file_sha256(arrived)) != sha256:
+            msg = f'{key}: arrived hashing {got[:16]}, the sha256 asked is {sha256[:16]}; discarded'
+            raise ArrivalMismatch(msg)
+
     def _arrived(self, key: str, sha256: str, dest: Path) -> Path:
         """Download *key* beside *dest*, re-hash, then move it in; a mismatch leaves nothing behind."""
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -274,10 +293,7 @@ class RcloneObjects:
         partial = Path(name)
         try:
             self._run('copyto', self.at(key), str(partial))
-            got = file_sha256(partial)
-            if got != sha256:
-                msg = f'{key}: arrived hashing {got[:16]}, the sha256 asked is {sha256[:16]}; discarded'
-                raise ArrivalMismatch(msg)
+            self._rehash(partial, key, sha256)
             partial.replace(dest)
         finally:
             partial.unlink(missing_ok=True)
@@ -375,11 +391,39 @@ class RcloneObjects:
             ArrivalMismatch: the bytes that arrived do not hash to *sha256*; no file is left.
 
         """
-        key = self.key(sha256)
-        if sha256 not in lock:
-            msg = f'{sha256[:16]} is not named by the lock ({len(lock)} object(s)): only lock-named objects are read'
-            raise NotLocked(msg)
-        return self._arrived(key, sha256, dest)
+        return self._arrived(self._locked(sha256, lock), sha256, dest)
+
+    def fetch_all(self, sha256s: Collection[str], folder: Path, *, lock: Collection[str]) -> dict[str, Path]:
+        """Download the objects a lock names by *sha256s* into *folder*, each as ``<hex>`` and re-hashed, by one rclone.
+
+        The answer maps each sha256 that arrived to its file, in the order asked. One the store does not hold is absent
+        from it: rclone skips a listed name it does not find and exits 0, so :meth:`fetch` says why. Nothing is moved
+        into *folder* before every object has hashed. The whole batch shares the time one :meth:`fetch` may take.
+
+        Raises:
+            NotLocked: *lock* does not name one of *sha256s*; the remote is not asked.
+            ArrivalMismatch: the bytes of one do not hash to its sha256; none of the batch is left.
+            ObjectRefused: a malformed sha256, or the remote's own refusal; none of the batch is left.
+
+        """
+        asked = list(dict.fromkeys(sha256s))
+        for sha256 in asked:
+            self._locked(sha256, lock)
+        if not asked:
+            return {}
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=f'.{folder.name}.', dir=folder.parent) as staging:
+            listed, landed = Path(staging) / 'asked.txt', Path(staging) / OBJECTS_PREFIX
+            listed.write_text(''.join(f'{sha256}\n' for sha256 in asked), encoding='utf-8', newline='\n')
+            # --no-traverse asks for each listed name alone: without it rclone lists every object the store holds.
+            self._run(
+                'copy', '--no-traverse', *_BATCH, f'--files-from-raw={listed}', self.at(OBJECTS_PREFIX), str(landed)
+            )
+            arrived = [sha256 for sha256 in asked if (landed / sha256).is_file()]
+            for sha256 in arrived:
+                self._rehash(landed / sha256, self.key(sha256), sha256)
+            folder.mkdir(exist_ok=True)
+            return {sha256: (landed / sha256).replace(folder / sha256) for sha256 in arrived}
 
 
 def declared_objects(
