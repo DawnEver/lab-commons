@@ -31,10 +31,10 @@ from lab_commons.compute.measured import MEASURED_GROWTH, OOM_GROWTH, Measured, 
 from lab_commons.config import CONFIG_ENV
 from lab_commons.envkey import env_key
 from lab_commons.hpc import __main__ as cli
+from lab_commons.hpc import artifact, shell, watch
 from lab_commons.hpc import cluster as cluster_module
 from lab_commons.hpc import records as record_module
 from lab_commons.hpc import run as run_module
-from lab_commons.hpc import shell, watch
 from lab_commons.hpc.builds import Builds, ItemWall, PrepAsk, cargo_target
 from lab_commons.hpc.cluster import SUBMIT_LIMIT, Unreachable
 from lab_commons.hpc.config import Config, Cost, Limits, Policy
@@ -2266,6 +2266,7 @@ def _build_cli(monkeypatch: pytest.MonkeyPatch, fake: FakeRunCluster) -> None:
     monkeypatch.setattr(cli, 'load_grants', lambda: MACHINE)
     monkeypatch.setattr(cli, 'submitter', lambda: lambda _g: fake)
     monkeypatch.setattr(cli, 'builds_at', lambda *_a, **_k: Builds(install='true', env_key='k1'))
+    monkeypatch.setattr(cli, 'own_grants', lambda machine: list(machine.grants))
 
 
 def test_run_build_builds_the_artifact_and_names_the_job_lines(
@@ -2288,6 +2289,7 @@ def test_a_failed_run_build_is_inconclusive(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _build_cli(monkeypatch, FakeRunCluster(build_fails=True))
+    monkeypatch.setattr(artifact, 'in_job', lambda script, run, _grant, **_asked: run(script, None))
     assert cli.main(['run', 'build', '--sha', SHA, '--repo-url', 'u']) == 3
     assert 'could not find `cargo`' in capsys.readouterr().err
 

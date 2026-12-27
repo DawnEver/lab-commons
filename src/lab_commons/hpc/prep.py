@@ -17,6 +17,8 @@ first :func:`lab_commons.hpc.gather.gather_run` after the prep job left Slurm pl
 
 The dev-lab tick reads the account's build state through :func:`env_ready` and :func:`prep_needed`.
 
+A JOB'S ARTIFACT is built the same way, as one job its caller waits for (:func:`in_job`).
+
 AN ENVIRONMENT PREP JOB (:func:`submit_env_prep`) is the same door for a served repo's own environment: the cron
 tick, ON the login node, ``sbatch``-es a shell line as one job of the account's grant keyed by the environment key,
 and never queues a second one for a key in flight.
@@ -31,6 +33,7 @@ from __future__ import annotations
 import getpass
 import re
 import shlex
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -39,7 +42,7 @@ from lab_commons.hpc.builds import Builds, PrepAsk, prep_ask
 from lab_commons.hpc.cluster import Runner, local_runner, probe
 from lab_commons.hpc.config import Cost, Policy
 from lab_commons.hpc.grants import Grant, Machine, load_grants
-from lab_commons.hpc.layout import BIN, ENVS, NATIVE, PACKS, REQUIRE_ROOT, RUNS
+from lab_commons.hpc.layout import BIN, ENVS, JOBS, NATIVE, PACKS, REQUIRE_ROOT, RUNS
 from lab_commons.hpc.plan import Plan, allocate
 from lab_commons.hpc.shell import (
     COLLECT_MODULE,
@@ -57,10 +60,13 @@ from lab_commons.hpc.slurm import Snapshot
 __all__ = [
     'INSTALLED',
     'STEPS',
+    'JobUnfinished',
     'PrepUnsatisfiable',
     'env_prep_dir',
     'env_prep_name',
     'env_ready',
+    'in_job',
+    'own_grants',
     'prep_cost',
     'prep_dir',
     'prep_needed',
@@ -90,6 +96,20 @@ _FILE: Final = '@@@ prep-file'
 
 class PrepUnsatisfiable(ValueError):
     """A declared prep ask no grant's ceiling can ever hold: a declaration to correct, never a wait."""
+
+
+class JobUnfinished(RuntimeError):
+    """A job :func:`in_job` waited for did not finish by itself, or not yet."""
+
+
+#: Seconds between two questions about a job that is waited for: each is one call through the host's shared gate.
+POLL_S: Final = 60.0
+
+#: Seconds a waited-for job may stand in the queue before its caller is told and let go; the job keeps its place.
+QUEUE_S: Final = 3600.0
+
+#: ``time.sleep``, named so a test drives the wait without waiting.
+_sleep = time.sleep
 
 
 #: How far past its declared memory an environment job killed for memory is resubmitted: 24 GiB asks 48, then 96.
@@ -131,6 +151,25 @@ def prep_dir(sha: str, part: str) -> str:
     return f'{RUNS}/{sha}/{part}/prep'
 
 
+def _head(plan: Plan, name: str, output: str, *more: str) -> list[str]:
+    """The first lines of a one-task job *name* on *plan*: its directives, *more* of them, and the grant's setup."""
+    directives = [
+        f'--job-name={name}',
+        f'--partition={",".join(plan.partitions)}',
+        f'--account={plan.account}' if plan.account else '',
+        f'--qos={plan.qos}' if plan.qos else '',
+        f'--exclude={",".join(plan.exclude_nodes)}' if plan.exclude_nodes else '',
+        '--nodes=1',
+        '--ntasks=1',
+        f'--cpus-per-task={plan.cpus}',
+        f'--mem={plan.mem_mb}M',
+        f'--time={plan.minutes}',
+        f'--output={output}',
+        *more,
+    ]
+    return ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -u', *plan.setup]
+
+
 def _step(name: str, script: str) -> list[str]:
     """Write *script* verbatim beside its output, then run it with no stdin (nothing in it can eat the next line)."""
     return [
@@ -147,20 +186,7 @@ def prep_script(spec: RunSpec, plan: Plan, *, name: str) -> str:
     A step that fails stops the job (exit 1) with its output kept; :func:`read_prep` and the gather name it.
     """
     where = prep_dir(spec.sha, spec.part)
-    directives = [
-        f'--job-name={name}',
-        f'--partition={",".join(plan.partitions)}',
-        f'--account={plan.account}' if plan.account else '',
-        f'--qos={plan.qos}' if plan.qos else '',
-        f'--exclude={",".join(plan.exclude_nodes)}' if plan.exclude_nodes else '',
-        '--nodes=1',
-        '--ntasks=1',
-        f'--cpus-per-task={plan.cpus}',
-        f'--mem={plan.mem_mb}M',
-        f'--time={plan.minutes}',
-        '--output=prep.log',
-    ]
-    lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -u', *plan.setup, REQUIRE_ROOT]
+    lines = [*_head(plan, name, 'prep.log'), REQUIRE_ROOT]
     lines += [f'P={where}', 'mkdir -p "$P"', 'rm -f "$P"/*.txt']
     lines += [*_step('needs', needs_script(spec)), 'grep -q "^@@@ missing " "$P/needs.txt" && exit 1']
     lines += [*_step('fetch', fetch_script(spec)), '[ "$(tail -n 1 "$P/fetch.txt")" = have ] || exit 1']
@@ -291,6 +317,91 @@ _LINE: Final = 200
 _SAID: Final = 500
 
 
+def own_grants(machine: Machine, user: str | None = None) -> list[Grant]:
+    """*machine*'s grants of *user* (default: this login's user), the only ones whose Slurm account it may ask."""
+    me = user or getpass.getuser()
+    grants = [g for g in machine.grants if g.user == me]
+    if not grants:
+        msg = f'no reached [[hpc.grant]] declares this login user {me!r}: its job has no Slurm account to ask'
+        raise LookupError(msg)
+    return grants
+
+
+def _planned(run: Runner, ask: PrepAsk, grants: list[Grant]) -> Plan:
+    """Where a one-task job asking *ask* goes among *grants*, all read through *run*."""
+    snapshots = [(g, probe(run, g.slurm_account, exclude=g.exclude_nodes)) for g in grants]
+    refuse_unsatisfiable(ask, snapshots)
+    _, plan = allocate(
+        1,
+        prep_cost(ask),
+        snapshots,
+        session=None,
+        policy=Policy(shard_minutes_max=ask.seconds / 60),
+        seconds=[ask.seconds],
+        rerun_safe=True,
+    )
+    return plan
+
+
+def in_job(
+    script: str,
+    run: Runner,
+    grant: Grant,
+    *,
+    name: str,
+    ask: PrepAsk,
+    queue_s: float = QUEUE_S,
+) -> str:
+    """Run the shell *script* as the ONE Slurm job *name* of *grant* and wait for it; what it printed.
+
+    For a caller that needs the result before it goes on, from a workstation or a login node: a build never runs on
+    the login node, which only takes the script and answers a short question every :data:`POLL_S` seconds. A job of
+    that name still queued or running is JOINED, never doubled, so a caller cut off asks again and loses nothing.
+
+    Raises:
+        PrepUnsatisfiable: no ceiling of *grant* holds *ask*.
+        JobUnfinished: it still waits after *queue_s*, or it ended in another way than by itself; its log is named.
+
+    """
+    where = f'{JOBS}/{name}'
+    queued = run(f'squeue -h --me -n {shlex.quote(name)} -o %i', None).split()
+    if queued:
+        job_id = queued[0]
+    else:
+        lines = [*_head(_planned(run, ask, [grant]), name, 'job.log'), 'bash job.sh < /dev/null']
+        run(f'{REQUIRE_ROOT} && mkdir -p {where} && cat > {where}/job.sh', script + '\n')
+        run(f'cat > {where}/job.sbatch', '\n'.join(lines) + '\n')
+        out = run(f'cd {where} && rm -f job.log && sbatch --parsable job.sbatch', None)
+        job_id = out.strip().split(';')[0]
+        if not job_id.isdigit():
+            msg = f'sbatch did not return a job id for {name}: {out!r}'
+            raise RuntimeError(msg)
+    waited = 0.0
+    while (state := _state(run, job_id)) in _LIVE:
+        if state == 'PENDING' and waited >= queue_s:
+            msg = (
+                f'Slurm job {job_id} ({name}) of {grant.name} still waits for a node after {waited / 60:.0f} min; it '
+                'keeps its place: ask again and the same job is joined'
+            )
+            raise JobUnfinished(msg)
+        _sleep(POLL_S)
+        waited = waited + POLL_S if state == 'PENDING' else 0.0
+    said = run(f'cat {where}/job.log 2>/dev/null || true', None)
+    if state != 'COMPLETED':
+        cause = ' / '.join(_cause([line.strip() for line in said.splitlines() if line.strip()])) or '(empty log)'
+        msg = (
+            f'Slurm job {job_id} ({name}) of {grant.name} ended {state}; its log $LAB_ROOT/jobs/{name}/job.log: {cause}'
+        )
+        raise JobUnfinished(msg)
+    return said
+
+
+def _state(run: Runner, job_id: str) -> str:
+    """*job_id*'s Slurm state in one word; one that neither the queue nor the accounting names yet is PENDING."""
+    said = run(f'squeue -h -j {job_id} -o %T 2>/dev/null || true; sacct -n -X -P -j {job_id} -o State', None).split()
+    return said[0] if said else 'PENDING'
+
+
 def env_prep_name(key: str) -> str:
     """The Slurm job name of the environment prep of *key*: ``envprep-<key12>``."""
     return f'envprep-{key[:12]}'
@@ -304,21 +415,7 @@ def env_prep_dir(root: str, key: str) -> str:
 def env_prep_script(checkout: Path, root: str, plan: Plan, *, name: str, script: str) -> str:
     """The ``sbatch`` script running the shell line *script* in *checkout* on *plan*; it exits as *script* does."""
     where = env_prep_dir(root, name.removeprefix('envprep-'))
-    directives = [
-        f'--job-name={name}',
-        f'--partition={",".join(plan.partitions)}',
-        f'--account={plan.account}' if plan.account else '',
-        f'--qos={plan.qos}' if plan.qos else '',
-        f'--exclude={",".join(plan.exclude_nodes)}' if plan.exclude_nodes else '',
-        '--nodes=1',
-        '--ntasks=1',
-        f'--cpus-per-task={plan.cpus}',
-        f'--mem={plan.mem_mb}M',
-        f'--time={plan.minutes}',
-        f'--output={where}/prep.log',
-        f'--chdir={checkout.as_posix()}',
-    ]
-    lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -u', *plan.setup]
+    lines = _head(plan, name, f'{where}/prep.log', f'--chdir={checkout.as_posix()}')
     lines += [f'export LAB_ROOT={shlex.quote(root)}', script]
     return '\n'.join(lines) + '\n'
 
@@ -389,22 +486,7 @@ def submit_env_prep(
             why = f'job {last} failed under kit {under or "(unrecorded)"}, not {kit}: '
         else:
             return f'job {last} failed: {where}/prep.log: {failed}'
-    me = user or getpass.getuser()
-    grants = [g for g in (machine or load_grants()).grants if g.user == me]
-    if not grants:
-        msg = f'no reached [[hpc.grant]] declares this login user {me!r}: its prep has no Slurm account to ask'
-        raise LookupError(msg)
-    snapshots = [(g, probe(run, g.slurm_account, exclude=g.exclude_nodes)) for g in grants]
-    refuse_unsatisfiable(ask, snapshots)
-    _, plan = allocate(
-        1,
-        prep_cost(ask),
-        snapshots,
-        session=None,
-        policy=Policy(shard_minutes_max=ask.seconds / 60),
-        seconds=[ask.seconds],
-        rerun_safe=True,
-    )
+    plan = _planned(run, ask, own_grants(machine or load_grants(), user))
     run(
         f'mkdir -p {shlex.quote(where)} && cat > {shlex.quote(where)}/prep.sbatch',
         env_prep_script(checkout, root, plan, name=name, script=script),
