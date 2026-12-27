@@ -21,6 +21,10 @@ installs locally and raises :class:`TooLarge` -- it is never truncated, and neve
 stays on the box that made it (user ruling 2026-11-30; the large-object path that moved such files to a remote is
 retired with the run store).
 
+A STAGING DIRECTORY NAMES ITS OWNER (host, pid, creation stamp), and the first one a process takes from a store removes
+those of processes of this host that are gone: a run killed in the middle of a put leaves its directory, and nothing
+else ever came for it. One whose owner lives, sits on another host or cannot be read from its name is left alone.
+
 A TOMBSTONE INVALIDATES AND FREES. :meth:`ResultStore.invalidate` writes a :class:`Tombstone` naming the reason (and
 the buried result's hash) to ``<root>/<hh>/<unit hash>.graves/<generation>/`` and removes the live result's bytes --
 a dropped result is regenerable, so its bytes are never kept (runtime-execution B119: a drop that kept them grew
@@ -67,6 +71,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import time
 import uuid
 from collections.abc import Collection, Iterator, Mapping
@@ -79,6 +84,7 @@ from lab_commons.compute import floor
 from lab_commons.compute.durable import atomic_write, durable_write
 from lab_commons.compute.unit import Unit, content_hash
 from lab_commons.headroom import Floor
+from lab_commons.liveness import creation_stamp, still_the_same_process
 from lab_commons.outcomes.identity import canonical
 
 __all__ = [
@@ -215,6 +221,30 @@ def _digests_hash(digests: Mapping[str, str]) -> str:
     return hashlib.sha256(canonical(dict(digests))).hexdigest()
 
 
+#: Between the parts of a staging directory's name; no host name holds it.
+_PART: Final = '~'
+
+
+def _owner() -> str:
+    """The calling process as a staging directory names it: host, pid, creation stamp (empty where the box has none)."""
+    stamp = creation_stamp(os.getpid())
+    return _PART.join((socket.gethostname(), str(os.getpid()), '' if stamp is None else str(stamp)))
+
+
+def _abandoned(home: Path) -> list[Path]:
+    """The staging directories in *home* whose owner, a process of this host, is gone."""
+    here = socket.gethostname()
+    found: list[Path] = []
+    for held in home.iterdir() if home.is_dir() else ():
+        match held.name.split(_PART):
+            case [host, pid, stamp, _] if host == here and pid.isdigit():
+                if not still_the_same_process(int(pid), int(stamp) if stamp.isdigit() else None):
+                    found.append(held)
+            case _:
+                pass
+    return found
+
+
 class SharedTier(Protocol):
     """The tier every host reads: results per generation, and the tombstones that close generations."""
 
@@ -288,14 +318,20 @@ class ResultStore:
         self.root, self.shared, self.free_floor = root, shared, free_floor
         self.references = frozenset(references)
         self._clock = 0
+        self._swept = False
 
     def path(self, unit_hash: str) -> Path:
         """Where *unit_hash*'s result lives here."""
         return self.root / unit_hash[:2] / unit_hash
 
     def staging(self) -> Path:
-        """A fresh directory on the store's own filesystem, so an install is one rename."""
-        staged = self.root / '.staging' / uuid.uuid4().hex
+        """A fresh directory on the store's own filesystem, so an install is one rename; it names its owner."""
+        home = self.root / '.staging'
+        if not self._swept:
+            self._swept = True
+            for left in _abandoned(home):
+                shutil.rmtree(left, ignore_errors=True)
+        staged = home / f'{_owner()}{_PART}{uuid.uuid4().hex}'
         staged.mkdir(parents=True)
         return staged
 

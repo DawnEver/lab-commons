@@ -27,6 +27,7 @@ from lab_commons.proc import (
     descendants,
     kill_pid,
     kill_process_tree,
+    peak_working_set_bytes,
     pid_alive,
     process_tree,
     system_memory,
@@ -68,6 +69,16 @@ class TestWorkingSet:
         # `None` (gone/denied) and `0` are different facts, and only the first may be read as
         # "unknown". A ceiling enforcer must never read `None` as "under the ceiling".
         assert working_set_bytes(-1) is None
+
+    def test_the_peak_keeps_what_the_present_reading_lost(self) -> None:
+        block = bytearray(b'\1') * (64 << 20)
+        at_most = working_set_bytes(os.getpid())
+        del block
+        peak = peak_working_set_bytes(os.getpid())
+        assert at_most is not None
+        assert peak is not None
+        assert peak >= at_most
+        assert peak_working_set_bytes(-1) is None
 
 
 class TestLiveness:

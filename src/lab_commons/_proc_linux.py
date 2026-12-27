@@ -55,6 +55,14 @@ def rss_bytes(pid: int) -> int | None:
         return None
 
 
+def peak_rss_bytes(pid: int) -> int | None:
+    """``VmHWM`` from ``/proc/<pid>/status``: the high-water mark of :func:`rss_bytes`."""
+    try:
+        return _kb_fields(Path(f'/proc/{pid}/status').read_text(encoding='utf-8')).get('VmHWM')
+    except OSError:
+        return None
+
+
 def is_zombie(pid: int) -> bool:
     """Whether *pid* has exited and awaits only its parent's ``wait`` -- not RUNNING, though signal 0 says yes.
 

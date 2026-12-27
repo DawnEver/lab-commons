@@ -48,6 +48,7 @@ __all__ = [
     'descendants',
     'kill_pid',
     'kill_process_tree',
+    'peak_working_set_bytes',
     'pid_alive',
     'process_tree',
     'system_memory',
@@ -208,6 +209,25 @@ class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):  # noqa: N801 -- mirrors the p
     )
 
 
+def _memory_counters(pid: int) -> _PROCESS_MEMORY_COUNTERS | None:
+    """*pid*'s ``psapi`` counters on Windows, or ``None`` when it cannot be read."""
+    kernel32 = _kernel32()
+    if kernel32 is None:
+        return None
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)  # noqa: FBT003 -- bInheritHandle, positional per the Win32 signature
+    if not handle:
+        return None
+    try:
+        counters = _PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(counters)
+        # `K32GetProcessMemoryInfo` is the kernel32 forwarder, present since Windows 7 -- using it
+        # avoids loading `psapi.dll` separately and avoids the version skew between the two.
+        read = kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
+        return counters if read else None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def working_set_bytes(pid: int) -> int | None:
     """Resident memory of *pid* right now, or ``None`` when it cannot be read.
 
@@ -222,22 +242,22 @@ def working_set_bytes(pid: int) -> int | None:
         return None
     if os.name != 'nt':
         return _posix().rss_bytes(pid)
-    kernel32 = _kernel32()
-    if kernel32 is None:
+    counters = _memory_counters(pid)
+    return None if counters is None else int(counters.WorkingSetSize)
+
+
+def peak_working_set_bytes(pid: int) -> int | None:
+    """The most resident memory *pid* has held since it started, or ``None`` when it cannot be read.
+
+    The kernel's own high-water mark, so a peak between two looks is in it; it never falls, so a step's peak is known
+    only where it raised the mark. macOS keeps one for the calling process alone.
+    """
+    if pid <= 0:
         return None
-    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)  # noqa: FBT003 -- bInheritHandle, positional per the Win32 signature
-    if not handle:
-        return None
-    try:
-        counters = _PROCESS_MEMORY_COUNTERS()
-        counters.cb = ctypes.sizeof(counters)
-        # `K32GetProcessMemoryInfo` is the kernel32 forwarder, present since Windows 7 -- using it
-        # avoids loading `psapi.dll` separately and avoids the version skew between the two.
-        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
-            return None
-        return int(counters.WorkingSetSize)
-    finally:
-        kernel32.CloseHandle(handle)
+    if os.name != 'nt':
+        return _posix().peak_rss_bytes(pid)
+    counters = _memory_counters(pid)
+    return None if counters is None else int(counters.PeakWorkingSetSize)
 
 
 # --------------------------------------------------------------------------------------------
