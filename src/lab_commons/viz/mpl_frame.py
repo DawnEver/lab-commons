@@ -81,6 +81,25 @@ def _colormap(scale: Scale) -> ListedColormap:
     return ListedColormap(scale.colors(), name=scale.cmap)
 
 
+#: The most triangles a map keeps as shapes in a vector file; past them it is one picture inside the file, at the
+#: figure's resolution. Every triangle of a smooth map is a gradient of its own there: two hundred thousand of them
+#: made a file of 413 MB that took two minutes to write.
+_VECTOR_TRIANGLES = 5_000
+
+
+def _cut_ends(values: object, scale: Scale) -> str:
+    """Which ends of *scale* the *values* pass, in matplotlib's words: the bar is drawn pointed at those.
+
+    A pinned range narrower than the samples paints everything past it in the end color; a bar with a flat end would
+    say that no sample is there.
+    """
+    held = np.asarray(values, dtype=float)
+    held = held[np.isfinite(held)]
+    below = scale.vmin is not None and held.size > 0 and bool(held.min() < scale.vmin)
+    above = scale.vmax is not None and held.size > 0 and bool(held.max() > scale.vmax)
+    return {(False, False): 'neither', (True, False): 'min', (False, True): 'max', (True, True): 'both'}[below, above]
+
+
 def _next_color(drawn: Iterator[int], style: Style, explicit: str | None) -> str:
     """*explicit* when it is given, else the next palette entry — one slot per drawn artist.
 
@@ -312,10 +331,11 @@ class MplFrame:
                 norm=Normalize(vmin=scale.vmin, vmax=scale.vmax),
                 alpha=parts[0].alpha,
             )
-            collection.set_array(np.asarray([np.nan if value is None else value for value in values], dtype=float))
+            carried = np.asarray([np.nan if value is None else value for value in values], dtype=float)
+            collection.set_array(carried)
             self.axes.add_collection(collection)
             self.axes.autoscale_view()
-            self.axes.figure.colorbar(collection, ax=self.axes, label=scale.label)
+            self.axes.figure.colorbar(collection, ax=self.axes, label=scale.label, extend=_cut_ends(carried, scale))
             return
         for polygon, part in zip(polygons, parts, strict=True):
             polygon.set_facecolor(part.color if part.color is not None else 'none')
@@ -433,7 +453,9 @@ class MplFrame:
             vmax=scale.vmax,
             aspect=self.axes.get_aspect(),
         )
-        self.axes.figure.colorbar(artist, ax=self.axes, label=scale.label)
+        self.axes.figure.colorbar(
+            artist, ax=self.axes, label=scale.label, extend=_cut_ends(np.ma.filled(grid.cells(), np.nan), scale)
+        )
 
     def draw_samples(self, samples: Samples) -> None:
         """Draw points colored by the values they carry — the point cloud and its color scale.
@@ -454,7 +476,7 @@ class MplFrame:
             s=None if samples.size is None else np.asarray(samples.size, dtype=float) ** 2,
             alpha=samples.alpha,
         )
-        self.axes.figure.colorbar(artist, ax=self.axes, label=scale.label)
+        self.axes.figure.colorbar(artist, ax=self.axes, label=scale.label, extend=_cut_ends(samples.values, scale))
 
     def draw_contours(self, contours: Contours) -> None:
         """Draw *contours* as isolines over a triangulation of the samples, with no fill.
@@ -530,9 +552,11 @@ class MplFrame:
             vmin=scale.vmin,
             vmax=scale.vmax,
             edgecolors='none' if field.edgecolor is None else field.edgecolor,
+            rasterized=len(field.triangles) > _VECTOR_TRIANGLES,
         )
-        self.axes.figure.colorbar(artist, ax=self.axes, label=scale.label)
         count = frame_count(field.values)
+        every = np.concatenate([np.ravel(field.values_at(k)) for k in range(count or 1)])
+        self.axes.figure.colorbar(artist, ax=self.axes, label=scale.label, extend=_cut_ends(every, scale))
         if count is not None:
             self._animations.append((count, lambda k: artist.set_array(field.values_at(k))))
 

@@ -37,7 +37,22 @@ from _viz_figure import (
     draw_twin,
 )
 
-from lab_commons.viz import Colorbar, Contours, Figure, Frame, Frame3D, Samples, Scale, Series, Style, Ticks
+from lab_commons.viz import (
+    Colorbar,
+    Contours,
+    Figure,
+    Frame,
+    Frame3D,
+    Grid,
+    MeshField,
+    Patch,
+    PerFrame,
+    Samples,
+    Scale,
+    Series,
+    Style,
+    Ticks,
+)
 
 pytest.importorskip('matplotlib')
 
@@ -545,3 +560,58 @@ def test_a_constant_carrying_round_off_is_drawn_as_a_constant(tmp_path: Path) ->
     low, high = moving.axes.get_ylim()
     assert high - low < 1e-5
     assert stated.axes.get_ylim() == (0.0, 12.0)
+
+
+def _bar_ends(drawn: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Record, in *drawn*, which ends every color bar is drawn pointed at."""
+    true_bar = mpl.figure.Figure.colorbar
+
+    def recorded(figure: object, *args: object, **keywords: object) -> object:
+        drawn.append(str(keywords.get('extend')))
+        return true_bar(figure, *args, **keywords)
+
+    monkeypatch.setattr(mpl.figure.Figure, 'colorbar', recorded)
+
+
+@pytest.mark.parametrize(
+    ('vmin', 'vmax', 'ends'),
+    [(None, None, 'neither'), (0.0, 3.0, 'neither'), (1.0, None, 'min'), (None, 2.0, 'max'), (1.0, 2.0, 'both')],
+)
+def test_a_range_narrower_than_its_samples_is_a_bar_pointed_at_the_cut_ends(
+    monkeypatch: pytest.MonkeyPatch, vmin: float | None, vmax: float | None, ends: str
+) -> None:
+    drawn: list[str] = []
+    _bar_ends(drawn, monkeypatch)
+    scale = Scale(vmin=vmin, vmax=vmax)
+    x, y, triangles = [0.0, 1.0, 1.0, 0.0], [0.0, 0.0, 1.0, 1.0], [[0, 1, 2], [0, 2, 3]]
+    values = np.arange(4.0)
+    renderer = viz_mpl.MplRenderer()
+    frame = renderer.frame()
+    frame.draw_mesh_field(MeshField(x=x, y=y, triangles=triangles, values=values, scale=scale))
+    later = PerFrame([np.full(4, 1.5), values])  # the first picture alone passes no end
+    frame.draw_mesh_field(MeshField(x=x, y=y, triangles=triangles, values=later, scale=scale))
+    frame.draw_samples(Samples(x=x, y=y, values=[0.0, np.nan, 2.0, 3.0], scale=scale))
+    frame.draw_grid(Grid(values=[[0.0, np.nan], [2.0, 3.0]], extent=(0.0, 1.0, 0.0, 1.0), scale=scale))
+    square = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+    frame.draw_patches([Patch(vertices=square, value=value) for value in (0.0, 3.0)], scale=scale)
+    assert drawn == [ends] * 5
+    renderer.close()
+
+
+@pytest.mark.parametrize(('cells', 'pictures'), [(8, 0), (60, 1)])
+def test_a_large_map_is_one_picture_inside_a_vector_file(tmp_path: Path, cells: int, pictures: int) -> None:
+    # Smooth shading writes one gradient a triangle: 413 MB for a real section's 200 thousand.
+    grid = np.arange((cells + 1) ** 2).reshape(cells + 1, -1)
+    corners = [grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]]
+    a, b, c, d = (corner.ravel() for corner in corners)
+    y, x = np.divmod(grid.ravel(), cells + 1)
+    renderer = viz_mpl.MplRenderer()
+    renderer.frame().draw_mesh_field(
+        MeshField(x=x, y=y, triangles=np.vstack([np.c_[a, b, c], np.c_[a, c, d]]), values=np.sin(x) * y)
+    )
+    renderer.figure.savefig(tmp_path / 'map.svg')
+    drawn = (tmp_path / 'map.svg').read_text(encoding='utf-8')
+    renderer.close()
+    of_the_map = drawn.partition('id="axes_1"')[2].partition('id="axes_2"')[0]
+    assert of_the_map.count('<image') == pictures
+    assert len(drawn) < 2_000_000, 'thousands of gradients'
