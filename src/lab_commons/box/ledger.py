@@ -324,6 +324,10 @@ def _when(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).isoformat(timespec='seconds')
 
 
+def _since(held: Holding) -> str:
+    return f' since {_when(held.started)}' if held.started else ''
+
+
 def _decide(
     capacity: Capacity,
     held: Sequence[Holding],
@@ -346,7 +350,7 @@ def _decide(
     if verdict:
         return None
     holders = [
-        f'{h.what} (pid {h.pid}) holds {amount:g} until {_when(h.deadline)}'
+        f'{h.what} (pid {h.pid}) holds {amount:g}{_since(h)} until {_when(h.deadline)}'
         for name in verdict.lacking
         for h in held
         if (amount := _vector_of(h)[name])

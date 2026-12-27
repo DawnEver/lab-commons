@@ -12,7 +12,7 @@ THREE NUMBERS ARE DECIDED, IN THIS ORDER.
    (``[policy] shortest_shard``) without passing ``longest_shard``; both bounds are then grown until the
    array fits ``max_array``, the QOS's per-user submit limit (each array task is one job to Slurm) and
    what the quota CEILING runs at once -- ONE WAVE, so the makespan is the wall and never longer; a
-   second wave is cut only when one wave's wall would break the time ceiling.
+   second wave is cut only when one wave's wall would break the time ceiling, or its packing ``longest_shard``.
    An item's time is MEASURED when the caller has it (``seconds``, one per item) and ``cost.seconds``
    otherwise; the wall limit is the SLOWEST shard's padded sum, never an average. Measured on a real cluster
    (2026-10-09): a flat 120 s per test file planned 129-min shards that ran 1h25-2h07, and 23 of 99 hit
@@ -53,7 +53,7 @@ from lab_commons.hpc.allocation import session_room
 from lab_commons.hpc.config import GIB, Cluster, Cost, Limits, Policy
 from lab_commons.hpc.grants import COMMENT_PREFIX, Grant, Paging, Session
 from lab_commons.hpc.region import free_mem_mb, may_place
-from lab_commons.hpc.shards import one_wave
+from lab_commons.hpc.shards import one_wave, packed_past
 from lab_commons.hpc.slurm import Held, Snapshot, stream_of
 from lab_commons.hpc.topology import core_unit
 from lab_commons.width import fits
@@ -76,6 +76,7 @@ class Unplaceable(ValueError):
 __all__ = [
     'FILES_PER_RUN',
     'MIB',
+    'STALL_MINUTES',
     'SUBMIT_ROOM_SPENT',
     'Plan',
     'Unplaceable',
@@ -103,6 +104,7 @@ class Plan:
     cpus: int
     mem_mb: int
     gpus: int
+    #: The wall its longest shard is expected to need; the time limit asked adds :attr:`stall_minutes`.
     minutes: int
     shards: tuple[tuple[int, int], ...]
     throttle: int
@@ -117,6 +119,9 @@ class Plan:
     #: The longest wall (minutes) any open candidate granted when planned; ``None`` when one is unbounded or unread.
     #: A shard cut at it cannot be given more (:func:`lab_commons.hpc.records.fold`).
     top_minutes: float | None = None
+    #: What the time limit adds to :attr:`minutes`, whatever they are: :data:`STALL_MINUTES`, less where the partitions
+    #: grant less.
+    stall_minutes: int = 0
     #: The task holds its node alone (``--exclusive``); :func:`lab_commons.hpc.jobs.tiered` stamps it.
     exclusive: bool = False
     #: Each lane's CPU ids and NUMA nodes, as cpulists (``[task] lane_domains``, :mod:`lab_commons.hpc.topology`);
@@ -242,22 +247,6 @@ def _top(ceilings: Iterable[float | None]) -> float | None:
     return None if not walls or None in walls else max(c for c in walls if c is not None)
 
 
-def _packed_past(padded: Sequence[float], shards: Sequence[tuple[int, int]], longest: float) -> int:
-    """The minutes of the longest shard that PACKING alone pushed past *longest* (``0`` when none did).
-
-    A shard is judged on its own items: one whose every item fits *longest* by itself yet whose sum runs past it
-    was widened only to fit the room (#1748). A shard holding an item that by itself passes *longest* -- alone or
-    beside short ones -- is never refused: no split can shorten it, so it keeps its own wall.
-    """
-    bound = math.ceil(longest)
-    widened = [
-        math.ceil(sum(padded[a:b]) / 60)
-        for a, b in shards
-        if b - a > 1 and sum(padded[a:b]) / 60 > bound and all(p / 60 <= longest for p in padded[a:b])
-    ]
-    return max(widened, default=0)
-
-
 def make_plan(
     n_items: int,
     cost: Cost,
@@ -291,9 +280,9 @@ def make_plan(
         if ceiling is not None and minutes > ceiling:
             refusals.append(f'{name}: a {minutes}-min shard exceeds its {ceiling:.0f}-min ceiling')
             continue
-        if packed := _packed_past(padded, shards, policy.shard_minutes_max):
+        if packed := packed_past(padded, shards, policy.shard_minutes_max):
             refusals.append(
-                f'{name}: {n_items} items fit {len(shards)} task(s) at once only as a {packed}-min shard, past '
+                f'{name}: {n_items} items fit {len(shards)} task(s) only as a {packed}-min shard, past '
                 f'longest_shard {policy.shard_minutes_max:g} min -- submit fewer items a round with --only, or '
                 f'raise longest_shard'
             )
@@ -305,6 +294,7 @@ def make_plan(
     _, qos, chosen, minutes, _ = next((o for o in options if free_slots(snapshot, (o[0],), cost) > 0), options[0])
     partitions = tuple(o[0] for o in options if o[1] == qos and (o[4] is None or o[4] >= minutes))
     shards = tuple(chosen)
+    walls = [o[4] for o in options if o[0] in partitions and o[4] is not None]
     max_jobs = snapshot.quota.qos_max_jobs.get(qos)
     now = quota_slots(snapshot, cost, limits, remaining=True)
     throttle = min(len(shards), max(1, now), max_jobs or len(shards))
@@ -324,12 +314,25 @@ def make_plan(
         makespan_minutes=math.ceil(len(shards) / running) * minutes,
         room=now,
         top_minutes=_top(o[3] for o in open_),
+        stall_minutes=math.floor(min([STALL_MINUTES, *(wall - minutes for wall in walls)])),
         exclude_nodes=cluster.exclude_nodes,
     )
 
 
+#: How long a cluster may stand still before a running task is killed for it. The margin on a measured time multiplies
+#: it, so a task of 5 min had 12: 2026-12-26 (Ada) the shared disk stood for about ten minutes and 23 tasks died at
+#: their limit, each in an ordinary test. Asked time costs nothing; a task that ends frees it.
+STALL_MINUTES: Final = 15
+
+#: How much of an account's memory ONE item may ask: half, so an item never needs the account to be empty. Measured
+#: 2026-12-25 (Ada): an ask of 346 of 360 GB waited for every other job of the account to end.
+ITEM_SHARE: Final = 0.5
+
+
 def grantable_gb(snapshots: Sequence[tuple[Grant, Snapshot]]) -> float | None:
-    """The most memory ONE item may ask of any of these grants -- the largest quota ceiling; ``None`` is no ceiling.
+    """The most memory ONE item may ask of any of these grants; ``None`` is no ceiling.
+
+    It is :data:`ITEM_SHARE` of the largest quota ceiling. An item killed there closes by name with its need.
 
     An ask above it is refused by every grant (:func:`make_plan`), so a retry is held to it. Measured
     2026-10-14 (Ada): an item OOM-killed at 62.7 GB was re-asked at 366.77 GB against a 360 GB ceiling,
@@ -338,7 +341,7 @@ def grantable_gb(snapshots: Sequence[tuple[Grant, Snapshot]]) -> float | None:
     ceilings = [snapshot.quota.mem_mb for _, snapshot in snapshots]
     if not ceilings or None in ceilings:
         return None
-    return max(c for c in ceilings if c is not None) / 1024
+    return max(c for c in ceilings if c is not None) / 1024 * ITEM_SHARE
 
 
 def live_throttle(

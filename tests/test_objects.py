@@ -63,6 +63,8 @@ def local(spec):
 verb = args[0]
 if verb == 'lsjson':
     root = local(args[1])
+    if root.is_file():
+        print(json.dumps([{'Path': root.name, 'Size': root.stat().st_size}])); sys.exit(0)
     if not root.is_dir():
         sys.stderr.write('directory not found'); sys.exit(3)
     print(json.dumps([{'Path': p.relative_to(root).as_posix(), 'Size': p.stat().st_size}
@@ -200,6 +202,18 @@ def test_an_upload_that_would_cross_the_cap_is_refused_stating_measured_asked_an
     old.write_bytes(bytes(4000))  # PLANTED CONTROL: exactly at the cap is admitted
     assert objects.put(_big(tmp_path), lock={SHA}, kind=RAW_INPUT).sha256 == SHA
     assert objects.measured() == CAP
+
+
+def test_an_upload_asks_for_its_own_object_and_never_lists_the_store(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    """Listing the folder read every object's metadata: 54 s a question at 3018 objects, 1 s for the one key."""
+    rclone, root = cloud
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    objects.put(_big(tmp_path), lock={SHA}, kind=REFERENCE)
+    assert [call[-1] for call in _calls(root) if call[0] == 'lsjson'] == [f'bucket:sha256/{SHA}'] * 2
+    assert _uploads(root) == 1, 'the second finds it there'
 
 
 def test_an_empty_remote_measures_zero(cloud: tuple[tuple[str, ...], Path]) -> None:

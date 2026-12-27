@@ -147,7 +147,10 @@ def test_the_repro_plain_timeout_leaves_orphans() -> None:
     left = _pids(plain.stdout, 2)
     try:
         plain.wait(timeout=60)
-        alive = [pid_alive(kid) for kid in left]
+        # a runtime that ends them ends one after the other: read once both agree, or after 10 s
+        deadline = time.monotonic() + 10
+        while len(set(alive := [pid_alive(kid) for kid in left])) > 1 and time.monotonic() < deadline:
+            time.sleep(0.1)
     finally:
         _cleanup(left)
     if not any(alive):

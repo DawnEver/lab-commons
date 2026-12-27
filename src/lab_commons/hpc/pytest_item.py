@@ -98,12 +98,10 @@ NOT_APPLICABLE_LINE: Final = f'{NOT_APPLICABLE_MARKER}(reason): a skip of this t
 #: :mod:`lab_commons.hpc.needsets`): a skip of a test carrying one is ``unavailable``. Bound at configure.
 _RESOURCES: set[str] = set()
 
-#: The longest reason kept: the crash line, not the traceback -- a 3000-red run is triaged from the record,
-#: and a skip or xfail without its reason is an unexplained hole (measured 2026-10-10: 1127 empty skip reasons).
-_WHY_CHARS = 300
-
-#: The longest message kept of a failure, beside its crash line: what was compared or refused. A crash line alone names
-#: a place, and 45 of 227 reds shared ONE assertion line, so no cause could be read from the record (2026-12-23).
+#: The longest text kept of a reason, an expected failure and a failure alike: what was compared or refused, never
+#: the traceback -- a 3000-red run is triaged from the record. A skip or xfail without its reason is an unexplained
+#: hole (measured 2026-10-10: 1127 empty skip reasons), a crash line alone names a place (2026-12-23: 45 of 227 reds
+#: shared ONE assertion line), and at 300 an expected failure lost the cause its run met (2026-12-26).
 _SAID_CHARS = 800
 
 #: THE marker of a failure SUBJECT line (``failure-subject: <subject>``): a ratchet test names each concrete
@@ -152,13 +150,13 @@ def _cell(
 ) -> dict[str, Any]:
     """A plain test cell (:class:`lab_commons.hpc.testcells.TestCell`'s plain form), spelled by token.
 
-    The reason text is cut to :data:`_WHY_CHARS`; each of *lines* follows it on its own line, never cut.
+    The reason text is cut to :data:`_SAID_CHARS`; each of *lines* follows it on its own line, never cut.
     """
     plain: dict[str, Any] = {'status': status}
     if kind:
-        plain['reason'] = {'kind': kind, 'text': '\n'.join([text[:_WHY_CHARS], *lines])}
+        plain['reason'] = {'kind': kind, 'text': '\n'.join([text[:_SAID_CHARS], *lines])}
     if expected:
-        plain['expectation'] = {'status': expected, 'why': (why or 'xfail')[:_WHY_CHARS]}
+        plain['expectation'] = {'status': expected, 'why': (why or 'xfail')[:_SAID_CHARS]}
     return plain
 
 
@@ -278,7 +276,7 @@ def _xfailed(report: _Report) -> bool:
 def _why(longrepr: object) -> str:
     """The crash line of a failed phase: the repr's last non-empty line (pytest ends it ``path:line: Error``)."""
     lines = [line.strip() for line in str(longrepr).splitlines() if line.strip()]
-    return lines[-1][:_WHY_CHARS] if lines else ''
+    return lines[-1][:_SAID_CHARS] if lines else ''
 
 
 def _skip_reason(report: _Report) -> str:

@@ -68,15 +68,19 @@ def memory_account(
         return f'{head} (the process table could not be read, so its processes are not named)'
     ledger = _trees(table, {h.pid for h in held})
     by_image: dict[str, list[int]] = defaultdict(list)
+    single: list[tuple[int, str, int]] = []
     for pid, (image, _parent) in table.items():
         if pid not in ledger and (size := resident(pid)):
             by_image[image].append(size)
+            single.append((size, image, pid))
     ranked = sorted(by_image.items(), key=lambda item: -sum(item[1]))
     named = [f'{image}{f" x{len(sizes)}" if len(sizes) > 1 else ""} {_gb(sum(sizes))} GB' for image, sizes in ranked]
+    big = [f'{image} pid {pid} {_gb(size)} GB' for size, image, pid in sorted(single, reverse=True) if size >= GB]
+    ask = f'; over 1 GB alone: {", ".join(big[:SHOWN])}' if big else ''
     in_processes = sum(sum(sizes) for sizes in by_image.values())
     rest = max(0, outside - in_processes)
     return (
-        f'{head} -- processes not on the ledger {_gb(in_processes)} GB (largest: {", ".join(named[:SHOWN])}), '
+        f'{head} -- processes not on the ledger {_gb(in_processes)} GB (largest: {", ".join(named[:SHOWN])}{ask}), '
         f'{_gb(rest)} GB held by no process (kernel pools, drivers, the OS); stopping a ledger holder frees only '
         f'what it holds'
     )

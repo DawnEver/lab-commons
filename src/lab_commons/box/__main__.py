@@ -113,6 +113,7 @@ def _claims(*, as_json: bool) -> int:
             'mem_gb': h.mem_bytes / GB,
             'seats': dict(h.seats),
             'devices': list(h.devices),
+            'started': h.started,
             'left_s': round(h.deadline - time.time()),
         }
         for h in holdings()

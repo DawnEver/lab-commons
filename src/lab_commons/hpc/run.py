@@ -14,9 +14,10 @@ THE FLOW. Probe every grant and pick the cluster (:func:`lab_commons.hpc.plan.al
 the collector and (for an unpushed commit) a pack as text, and ``sbatch`` the PREP JOB (:mod:`lab_commons.hpc.prep`):
 on a compute node it fetches the commit, adds the tree, builds its env and native build and collects node ids --
 NOTHING IS BUILT OR COLLECTED ON THE LOGIN NODE (user ruling 2026-11-27). The first gather after the prep left
-Slurm (:func:`plan_first_round`) groups the ids by file and PACKS whole files into items of up to
-:func:`item_seconds` measured seconds, so start-up is paid per item, not per file; re-allocates the real item count
-among the grants on that cluster and submits the array; :func:`submit_run` itself returns in seconds. Then each
+Slurm (:func:`plan_first_round`) groups the ids by file and PACKS files into items of up to
+:func:`item_seconds` measured seconds (a longer file is split), so start-up is paid per item, not per file;
+re-allocates the real item count among the grants on that cluster and submits the array;
+:func:`submit_run` itself returns in seconds. Then each
 :func:`lab_commons.hpc.gather.gather_run` is ONE short call: still active is pending; a finished round is folded,
 its unfinished ids re-submitted as the next round, or the record
 returned. NOTHING RESIDENT RUNS ON THE CALLER'S BOX, and the caller's repository is only READ.
@@ -250,14 +251,18 @@ def submit_round(
     machine: Machine,
     cost: Cost,
     policy: Policy,
+    depth: int | None = None,
 ) -> None:
     """Plan and submit round ``len(state['rounds'])`` of *pending* among the grants of *snapshots*.
+
+    *depth* is how many rounds its ids ran before it (their retries are counted by it); ``None``: every round so far.
 
     EACH ITEM ASKS ITS OWN MEMORY (:meth:`Measured.item_gb`: its files' learned peaks accumulated, times the safety,
     times this run's growth of a file whose item was OOM-killed), held to the most any grant gives. A Slurm array
     asks one memory for all its tasks, so items are grouped by memory class (:func:`memory_band`) and
     each class is its own array of one manifest (:func:`submit_bands`). The heaviest class picks the grant;
-    the others plan on it, since the tree lives in its home.
+    the others plan on it, since the tree lives in its home. A class without room now waits in the queue; the round is
+    refused only when no class has any.
     """
     tag = f'{state["stamp"]}-r{len(state["rounds"])}'
     measured = planned(state)
@@ -293,12 +298,6 @@ def submit_round(
             paging=machine.paging,
             rerun_safe=True,  # a forge test part reruns to the same verdict
         )
-        if not state['rounds'] and plan.room == 0:  # contention, not need: nothing is learned
-            msg = (
-                f'{chosen.name} has no headroom now for one task of {cost.cpus} CPU and {mem_gb:.1f} GB beside what '
-                "the account's own jobs hold; nothing was submitted, so a host with room takes it"
-            )
-            raise NoRoom(msg)
         local, shards = balance(seconds, plan.shards)
         snapshots = spend(snapshots, chosen, plan, len(shards))  # the next band plans on the room this one left
         plan = _rewalled(plan, shards, [seconds[i] for i in local], policy)
@@ -320,6 +319,8 @@ def submit_round(
     if chosen is None:
         msg = 'a round was planned over no pending items'
         raise ValueError(msg)
+    if not state['rounds']:
+        _require_room(chosen, plans)
     pending = [pending[i] for i in order]
     ceiling = {'timeout_s': state['timeout_s']} if state.get('timeout_s') else {}
     entry = state['prep_job'].get('entry', '')
@@ -349,15 +350,35 @@ def submit_round(
         makespan_minutes=max(p.makespan_minutes for p in plans),
     )
     record = {**_plan_record(whole, chosen, job_ids, run_dir), 'bands': bands, 'unmeasured': sorted(unmeasured)}
+    record['depth'] = len(state['rounds']) if depth is None else depth
     state['rounds'].append(record)
     state['current'] = {
         'account': chosen.account,
+        'round': len(state['rounds']) - 1,
         'tag': tag,
         'items': items,
         'job_ids': job_ids,
         'shards': len(whole.shards),
         'bands': bands,
     }
+
+
+def _require_room(chosen: Grant, plans: Sequence[Plan]) -> None:
+    """Refuse a first round none of whose memory classes has room now: contention, not need, so nothing is learned.
+
+    Raises:
+        NoRoom: naming the lightest class.
+
+    """
+    if any(plan.room != 0 for plan in plans):
+        return
+    lightest = min(plans, key=lambda plan: plan.mem_mb)
+    msg = (
+        f'{chosen.name} has no headroom now for one task of {lightest.cpus} CPU and {lightest.mem_mb / 1024:.1f} GB, '
+        "the lightest of the part, beside what the account's own jobs hold; nothing was submitted, so a host with room "
+        'takes it'
+    )
+    raise NoRoom(msg)
 
 
 def _rewalled(plan: Plan, shards: tuple[tuple[int, int], ...], seconds: list[float], policy: Policy) -> Plan:

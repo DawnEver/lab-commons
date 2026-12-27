@@ -42,7 +42,7 @@ from lab_commons.hpc.gather import gather_run, grown_after, oom_bounded
 from lab_commons.hpc.grants import Grant, Machine, Session
 from lab_commons.hpc.needsets import BASE, Vocabulary
 from lab_commons.hpc.phases import describe, phases
-from lab_commons.hpc.plan import Plan, Unplaceable, live_throttle, make_plan
+from lab_commons.hpc.plan import Plan, live_throttle, make_plan
 from lab_commons.hpc.progress import Progress, held_by_a_limit, parse_queue, where
 from lab_commons.hpc.pytest_item import canonical, item_argv, read_stream
 from lab_commons.hpc.records import (
@@ -503,17 +503,18 @@ def test_a_measured_peak_raises_the_memory_and_never_lowers_it_under_the_declare
     ), 'PLANTED CONTROL: over the floor the peak decides'
 
 
-def test_a_peak_read_at_a_kill_is_its_one_files_floor_grown_and_never_lowers_a_known_peak() -> None:
+def test_a_peak_read_at_a_kill_is_its_ids_floor_grown_and_never_touches_its_files_peak() -> None:
     """Ada 2026-10-13: 24 children OOM-killed at 1 GB read peaks of ~1120 MB -- the limit, not the need.
 
-    The read grown by ``MEASURED_GROWTH`` is the file's floor (run 4fb97faa904f: ungrown, it was re-asked at ~1.5x a
-    run and killed again); the round's own growth then skips the file (``taught``), so it is applied once.
+    The read grown by ``MEASURED_GROWTH`` is the id's floor (run 4fb97faa904f: ungrown, it was re-asked at ~1.5x a
+    run and killed again); the round's own growth then skips the id (``taught``), so it is applied once.
     """
     killed = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0, 'peak_mb': 1120.0}}
     measured = Measured()
     measured.learn(['a.py::t'], killed)
-    assert measured.peaks_mb == {'a.py': 1120.0 * MEASURED_GROWTH}
-    assert measured.taught == {'a.py', 'a.py::t'}, 'the cut id carries the floor too'
+    assert measured.id_peaks_mb == {'a.py::t': 1120.0 * MEASURED_GROWTH}
+    assert measured.peaks_mb == {}, 'no process of the file measured it'
+    assert measured.taught == {'a.py::t'}
     known = Measured(peaks_mb={'a.py': 3493.0})
     known.learn(['a.py::t'], killed)
     assert known.peaks_mb == {'a.py': 3493.0}, 'a kill at a lower limit says nothing new'
@@ -536,15 +537,15 @@ def test_a_kill_read_under_its_limit_is_floored_at_the_limit_grown_so_its_retry_
     killed = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0, 'peak_mb': 435.0}}
     measured = Measured()
     measured.learn(['a.py::t'], killed, allowed_mb=2048.0)
-    assert measured.peaks_mb == {'a.py': 2048.0 * MEASURED_GROWTH}
+    assert measured.id_peaks_mb == {'a.py::t': 2048.0 * MEASURED_GROWTH}
     unread = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0}}
     measured = Measured()
     measured.learn(['a.py::t'], unread, allowed_mb=2048.0)
-    assert measured.peaks_mb == {'a.py': 2048.0 * OOM_GROWTH}, 'a kill with no read still learns its limit'
+    assert measured.id_peaks_mb == {'a.py::t': 2048.0 * OOM_GROWTH}, 'a kill with no read still learns its limit'
     over = {'cells': {}, 'seconds': {}, 'done': {'done': -9, 'wall': 30.0, 'peak_mb': 4000.0}}
     measured = Measured()
     measured.learn(['a.py::t'], over, allowed_mb=2048.0)
-    assert measured.peaks_mb == {'a.py': 4000.0 * MEASURED_GROWTH}
+    assert measured.id_peaks_mb == {'a.py::t': 4000.0 * MEASURED_GROWTH}
 
 
 def test_a_killed_multi_file_item_teaches_no_file_a_peak() -> None:
@@ -849,9 +850,11 @@ def test_an_out_of_memory_round_splits_a_multi_id_item_at_the_same_ask() -> None
 
 def test_an_oom_item_is_bisected_at_the_grantable_ceiling_and_its_lone_hog_is_out_of_memory_by_id() -> None:
     """Ada 2026-10-14: an item OOM-killed at 62.7 GB was re-asked at 366.77 GB of a 360 GB quota and never ran again."""
-    fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling='3G')
-    record = _run(fake, PrepAsk(mem_gb=2.0, cpus=1))  # a 3 GiB account declares a prep it can hold
-    assert [r['mem_mb'] for r in record['rounds']] == [1024, 3072], 'grown once (1024 x 1.5 x 2), held to the quota'
+    fake = FakeRunCluster(hog='tests/b.py::t4', mem_ceiling='6G')
+    record = _run(fake, PrepAsk(mem_gb=2.0, cpus=1))  # a 6 GiB account declares a prep it can hold
+    assert [r['mem_mb'] for r in record['rounds']] == [1024, 3072], (
+        'grown once (1024 x 1.5 x 2), held to half the quota'
+    )
     assert [i['ids'] for i in fake.manifests[1]['items']] == [['tests/b.py::t4'], ['tests/b.py::t5']]
     words = _words(record['cells'])
     assert words['tests/b.py::t4'] == 'out_of_memory', 'PLANTED CONTROL: an OOM-killed test is never REJECTED'
@@ -942,14 +945,12 @@ def test_a_first_round_the_headroom_cannot_hold_is_not_submitted_and_nothing_is_
     Ada 2026-11-08: asks recorded on contention ratcheted the base row to 240 GB, x1.5 the whole 360 GB
     ceiling, so a base fitted only an idle account.
 
-    The 360 GB ceiling holds ONE such task even on an idle account, so the two 15-min items run at once only as
-    one 30-min shard: packing alone grows it past ``longest_shard`` and the plan refuses it as Unplaceable
-    (toolchain D167 (1)) before any wait for room -- a permanent refusal, not a transient NoRoom. Either way
-    nothing is queued and contention writes no floor.
+    An item asks half of the 360 GB at most, and the 128 GB left hold no such task: the part is refused as a transient
+    want of room, nothing is queued and contention writes no floor.
     """
     learned.learn_peaks('https://g/r.git', {'tests/a.py': 240438.4}, ended='exit')
     fake = FakeRunCluster(held=OTHER_CAMPAIGNS)
-    with pytest.raises(Unplaceable, match=r'only as a 30-min shard, past longest_shard 15 min'):
+    with pytest.raises(NoRoom, match=r'no headroom now for one task of 1 CPU and 180\.0 GB'):
         _submit(fake, history=learned.learned('https://g/r.git'))
     assert fake.manifests == [], 'nothing was submitted'
     assert learned.learned('https://g/r.git').get('runs', {}) == {}, 'contention writes no floor'
@@ -1020,7 +1021,8 @@ def test_a_declared_floor_sizes_round_0_and_never_reaches_the_record() -> None:
     )
     state = _launch(spec, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0')
     asks = _asks(state)
-    assert asks[('tests/a.py::t1', 'tests/a.py::t2')] == 30720
+    assert asks[('tests/a.py::t1',)] == 30720, 'the declared id is an item of its own'
+    assert asks[('tests/a.py::t2',)] == 1024, 'and prices no other id of its file'
     assert asks[('tests/b.py::t3', 'tests/b.py::t4', 'tests/b.py::t5')] == 1024
     [manifest] = fake.manifests
     assert manifest['items'][0]['walls']['tests/a.py::t1'] == 6000, 'the declared wall bounds the id'
@@ -1204,6 +1206,78 @@ def test_a_retry_round_is_submitted_by_a_gather_and_returns_pending() -> None:
     assert len(fake.manifests) == 2
 
 
+class _SlowShard(FakeRunCluster):
+    """Round 0's shard of ``tests/b.py`` is killed while the shard of ``tests/a.py::t1`` runs on (*slow*)."""
+
+    def __init__(self) -> None:
+        super().__init__(dies=frozenset({'tests/b.py'}))
+        self.slow, self.queued = True, False
+
+    def _shard(self, node: str) -> int:
+        """Round 0's shard holding *node*."""
+        item = next(i for i, one in enumerate(self.manifests[0]['items']) if node in one['ids'])
+        spans = json.loads(self.state)['rounds'][0]['shards']
+        return next(n for n, (start, stop) in enumerate(spans) if start <= item < stop)
+
+    def _answer(self, command: str, stdin: str | None) -> str:
+        if 'sacct ' in command and ' -j ' in command and self.manifests:
+            job = command.split(' -j ', 1)[1].split(maxsplit=1)[0].split(',', 1)[0]
+            rows = [row.replace('|TIMEOUT|', '|COMPLETED|') for row in self._sacct_rows()]
+            if job == '4243':
+                killed, slow = self._shard('tests/b.py::t3'), self._shard('tests/a.py::t1')
+                rows[killed] = rows[killed].replace('|COMPLETED|', '|TIMEOUT|')
+                if self.slow:
+                    rows[slow] = f'{slow}|{"PENDING" if self.queued else "RUNNING"}'
+            elif len(self.manifests) <= self.kills:
+                rows = [row.replace('|COMPLETED|', '|TIMEOUT|') for row in rows]
+            return ''.join(f'{job}_{row}\n' for row in rows)
+        if '.jsonl' in command:  # the streams of the round the command names
+            every, asked = self.manifests, 1 if 't0-r0' in command else len(self.manifests)
+            self.manifests = every[:asked]
+            try:
+                return super()._answer(command, stdin)
+            finally:
+                self.manifests = every
+        return super()._answer(command, stdin)
+
+
+def test_what_a_killed_shard_lost_re_runs_while_a_slow_shard_runs_on() -> None:
+    """Ada 2026-12-26: 1425 ids lost within minutes waited over an hour for one shard."""
+    fake = _SlowShard()
+    _submit(fake)
+    assert _gather(fake) is None
+    assert len(fake.manifests) == 2, 'the lost ids went out beside the running shard'
+    assert {n for item in fake.manifests[1]['items'] for n in item['ids']} == {'tests/b.py::t4', 'tests/b.py::t5'}
+    state = json.loads(fake.state)
+    assert [flight['tag'] for flight in state['lagging']] == ['t0-r0']
+    assert 'record' not in state
+    assert _gather(fake) is None, 'the repeat is folded, the slow shard still runs'
+    assert len(fake.manifests) == 2, 'and nothing is sent twice'
+    fake.slow = False
+    record = _gather(fake)
+    assert record is not None
+    assert set(_words(record['cells']).values()) == {'ok'}
+    assert [one['depth'] for one in record['rounds']] == [0, 1]
+
+
+def test_a_repeat_beside_a_slow_shard_counts_its_own_retries() -> None:
+    """Killed in every round, the lost ids stop after RETRIES of their own, though the slow shard never ended."""
+    fake = _SlowShard()
+    fake.kills = 9
+    _submit(fake)
+    for _ in range(2 * RETRIES + 4):
+        assert _gather(fake) is None
+    assert len(fake.manifests) == 1 + RETRIES
+
+
+def test_a_round_with_shards_still_queued_repeats_nothing_early() -> None:
+    fake = _SlowShard()
+    fake.queued = True
+    _submit(fake)
+    assert _gather(fake) is None
+    assert len(fake.manifests) == 1, "PLANTED CONTROL: the round's own shards take the next room"
+
+
 def test_a_gather_through_an_outage_raises_unreachable_and_loses_nothing() -> None:
     fake = FakeRunCluster()
     _submit(fake)
@@ -1299,7 +1373,7 @@ def test_a_run_tree_runs_the_declared_prepare_so_its_generated_package_exists() 
     failure: the package is gitignored and only a job artifact ran ``prepare``.
     PLANTED CONTROL: none declared, none run.
     """
-    declared = Builds(install='uv sync', env_key='k1', prepare=('python', '-m', 'pkg.generate', '--root', '{root}'))
+    declared = Builds(install='uv sync', env_key='k1', prepare=(('python', '-m', 'pkg.generate', '--root', '{root}'),))
     script = build_script(RunSpec(sha=SHA, repo_url='u', builds=declared))
     run = '"$E/bin/python" -m pkg.generate --root "$PWD"'
     assert run in script, 'the env interpreter, never a PATH lookup, with {root} the run tree'
@@ -1600,9 +1674,45 @@ def test_whole_files_are_packed_into_items_up_to_the_budget() -> None:
     files = [['a.py::x', 'a.py::y'], ['b.py::z'], ['c.py::t'], ['d.py::u']]
     items = measured.pack(files, Cost(seconds=120), budget=45.0)
     assert items == [['a.py::x', 'a.py::y', 'b.py::z'], ['c.py::t'], ['d.py::u']], (
-        'a file is never split; one over budget sits alone; the next does not join it'
+        'a file within the budget is never split; a lone test over it sits alone; the next does not join it'
     )
     assert measured.pack([['e.py::t'], ['f.py::t']], Cost(seconds=120), budget=45.0) == [['e.py::t'], ['f.py::t']]
+
+
+def test_an_id_killed_for_memory_prices_itself_alone_and_runs_alone() -> None:
+    """Ada 2026-12-25: one id killed run after run taught its file 236 GB; its 4417 mates asked 346 of 360 GB each."""
+    ids = [f't.py::x{n}' for n in range(4)]
+    older = {'durations': dict.fromkeys(ids, 1.0), 'peaks_mb': {'t.py': 236006.0}, 'id_peaks_mb': {ids[2]: 236006.0}}
+    measured = Measured.of(older)
+    assert measured.peaks_mb == {}, 'an older kit wrote the kill as the file peak: no process measured it'
+    cost, policy = Cost(mem_gb=1.0), Policy()
+    items = measured.pack([ids], cost, 600.0)
+    assert items == [[ids[0], ids[1], ids[3]], [ids[2]]]
+    light, hog = (measured.item_gb(item, cost, policy) for item in items)
+    assert light < 2.0
+    assert hog > 200.0
+
+
+def test_a_measured_file_over_the_budget_is_split_into_runs_of_its_tests_that_nothing_joins() -> None:
+    """Ada 2026-12-24: one file of 4417 tests and 6.1 h was one process while the rest of its part had ended."""
+    long = [f'long.py::t{i}' for i in range(6)]
+    measured = Measured(
+        durations={**dict.fromkeys(long, 10.0), 'long.py::t3': 90.0, 'a.py::t': 1.0},
+        overheads={'long.py': 5.0, 'a.py': 1.0},
+    )
+    cost = Cost(seconds=120)
+    items = measured.pack([['a.py::t'], long], cost, budget=30.0)
+    assert items == [['a.py::t'], long[:2], [long[2]], [long[3]], long[4:]], 'a test over the budget is alone'
+    assert measured.pack([long], cost, budget=30.0, alone={'long.py'}) == items[1:], 'a heavy file is split too'
+    assert measured.pack([[*long, 'long.py::new']], cost, budget=1e9) == [[*long, 'long.py::new']]
+
+
+def test_a_split_never_pays_more_start_up_than_tests_and_an_unmeasured_file_stays_whole() -> None:
+    ids = [f'slow_start.py::t{i}' for i in range(8)]
+    measured = Measured(durations=dict.fromkeys(ids, 10.0), overheads={'slow_start.py': 40.0})
+    assert measured.pack([ids], Cost(seconds=120), budget=30.0) == [ids[:4], ids[4:]]
+    new = [f'new.py::t{i}' for i in range(8)]
+    assert measured.pack([new], Cost(seconds=120), budget=30.0) == [new], 'its price is a guess, no length to split'
 
 
 def test_packing_groups_files_of_one_memory_class_so_a_heavy_file_never_sizes_a_light_one() -> None:

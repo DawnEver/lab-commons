@@ -184,14 +184,15 @@ def test_an_id_that_finishes_drops_its_peak_floor() -> None:
     assert measured.peaks_mb == {file_of(_SDM): 5000.0}
 
 
-def test_a_lone_id_oom_kill_floors_its_files_peak_at_the_limit_grown() -> None:
+def test_a_lone_id_oom_kill_floors_the_id_at_the_limit_grown() -> None:
     """Run 4fb97faa904f: a one-file kill taught the ~limit it read, so the next run asked limit x 1.5 and died again.
 
-    The read is the limit the cgroup killed at, not the need: the lone id's file's floor is that times MEASURED_GROWTH.
+    The read is the limit the cgroup killed at, not the need: the lone id's floor is that times MEASURED_GROWTH.
     """
     measured = Measured(peaks_mb={file_of(_SDM): 900.0})
     measured.learn([_SDM], _killed_alone(_SDM, peak_mb=1351.0))
-    assert measured.peaks_mb == {file_of(_SDM): 1351.0 * MEASURED_GROWTH}
+    assert measured.id_peaks_mb == {_SDM: 1351.0 * MEASURED_GROWTH}
+    assert measured.peaks_mb == {file_of(_SDM): 900.0}
     known = Measured(peaks_mb={file_of(_SDM): 4000.0})
     known.learn([_SDM], _killed_alone(_SDM, peak_mb=1351.0))
     assert known.peaks_mb == {file_of(_SDM): 4000.0}, 'PLANTED CONTROL: a kill below a known peak lowers nothing'
@@ -218,10 +219,10 @@ def test_an_oom_kill_is_a_lower_bound_a_finished_sibling_never_lowers() -> None:
     )
 
 
-def test_a_killed_item_of_several_ids_floors_nothing_and_a_lone_id_floors_itself_and_its_file() -> None:
+def test_a_killed_item_of_several_ids_floors_nothing_and_a_lone_id_floors_itself_alone() -> None:
     """ISOLATE BEFORE GROWING: a kill shared by several ids is no id's or file's measurement; the retry splits it.
 
-    PLANTED CONTROL: the same kill of ONE id floors that id and its file at the grown read.
+    PLANTED CONTROL: the same kill of ONE id floors that id at the grown read, and never its file.
     """
     ids = [_SDM, f'{file_of(_SDM)}::test_other']
     measured = Measured(peaks_mb={file_of(_SDM): 900.0})
@@ -231,7 +232,7 @@ def test_a_killed_item_of_several_ids_floors_nothing_and_a_lone_id_floors_itself
     assert measured.taught == set()
     measured.learn([_SDM], _killed_alone(_SDM, peak_mb=2048.0))
     assert measured.id_peaks_mb == {_SDM: 2048.0 * MEASURED_GROWTH}
-    assert measured.peaks_mb == {file_of(_SDM): 2048.0 * MEASURED_GROWTH}
+    assert measured.peaks_mb == {file_of(_SDM): 900.0}
 
 
 def test_a_kill_grows_from_its_measured_peak_by_a_bounded_factor_and_doubles_only_unmeasured() -> None:
@@ -290,3 +291,65 @@ def test_a_file_grown_heavy_during_the_run_never_prices_the_part() -> None:
     assert run.peak_mem_gb == pytest.approx(20.0, rel=1e-12, abs=0.0), 'the grown file is left out'
     unbarred = job_measured([], nodes, measured, cpus=1, heavy=())
     assert unbarred.peak_mem_gb == pytest.approx(209.6, rel=1e-12, abs=0.0), 'CONTROL: no bar, planned list only'
+
+
+def _ended(ids: list[str], peak_mb: float, seconds: float = 30.0) -> dict[str, object]:
+    return {
+        'seconds': dict.fromkeys(ids, seconds),
+        'cells': {node: {} for node in ids},
+        'done': {'done': 0, 'wall': seconds * len(ids), 'peak_mb': peak_mb},
+    }
+
+
+def test_a_part_of_a_split_file_asks_what_that_part_was_measured_at() -> None:
+    """2026-12-25 (Ada): one file of 5654 ids peaked at 15.3 GB in one part; each of its 14 shards asked 23.5 GB."""
+    ids = [f'big.py::t[{n}]' for n in range(40)]
+    measured = Measured()
+    for at in range(0, 40, 10):
+        measured.learn(ids[at : at + 10], _ended(ids[at : at + 10], 15000.0 if at == 20 else 1500.0))
+    assert measured.peaks_mb == {'big.py': 15000.0}, 'the file still needs its worst part'
+    again = Measured.of(json.loads(json.dumps(measured.record())))
+    runs = again.pack([ids], _COST, 450.0, lambda of: memory_band(again.item_gb(of, _COST, _POLICY)))
+    asks = [again.item_gb(run, _COST, _POLICY) for run in runs]
+    assert [node for run in runs for node in run] == ids, 'no id lost, the collection order kept'
+    heavy = [node for run, ask in zip(runs, asks, strict=True) if ask > 2.0 for node in run]
+    assert heavy == ids[20:30], 'the heavy part asks for itself alone, though a run by time would span its edge'
+    assert max(asks) == pytest.approx(15000.0 / 1024, rel=1e-12, abs=0.0)
+    assert again.item_gb([*ids, 'big.py::new'], _COST, _POLICY) == max(asks), 'an id no part measured asks its file'
+    assert Measured(peaks_mb={'big.py': 15000.0}).item_gb(ids[:10], _COST, _POLICY) == max(asks), (
+        'PLANTED CONTROL: without a measured part, each part asks the whole file'
+    )
+
+
+def test_a_parts_peak_is_replaced_by_a_newer_one_and_never_undercuts_a_declared_price() -> None:
+    measured = Measured()
+    measured.learn(['a.py::x'], _ended(['a.py::x'], 900.0))
+    measured.learn(['a.py::x', 'b.py::y'], _ended(['a.py::x', 'b.py::y'], 1200.0))
+    assert measured.part_peaks_mb == {'a.py::x': 1200.0}, 'a process of two files measures no part of b.py'
+    declared = measured.floored({'a.py': {'mem_gb': 4.0}})
+    assert declared.item_gb(['a.py::x'], _COST, _POLICY) == pytest.approx(4.0, rel=1e-12, abs=0.0)
+    assert measured.part_peaks_mb == {'a.py::x': 1200.0}, 'only the plan reads the declaration'
+
+
+def test_files_killed_in_one_process_are_packed_half_as_many_together_by_the_next_plan() -> None:
+    """Ada 2026-12-26: a retry's halves finished, yet the next head packed the same light files and lost them again."""
+    files = [[f'{name}.py::t'] for name in 'abcdefgh']
+    ids = [node for one in files for node in one]
+    seconds, peaks = dict.fromkeys(ids, 1.0), {file_of(node): 400.0 for node in ids}
+    killed = {'cells': {}, 'seconds': {}, 'done': None, 'started': None}
+
+    measured = Measured(durations=dict(seconds), peaks_mb=dict(peaks))
+    assert measured.pack(files, _COST, 600.0) == [ids], 'PLANTED CONTROL: light files share one process'
+    measured.killed(ids, killed, 0.0)
+    measured.killed(ids, killed, 90.0, timed_out=True)
+    assert not measured.crowds, 'an item that never ran and one a wall cut say nothing of their crowd'
+
+    measured = Measured(durations=dict(seconds), peaks_mb=dict(peaks))
+    measured.killed(ids, killed, 90.0)
+    again = Measured.of(json.loads(json.dumps(measured.record())))
+    again.floors.clear()
+    assert [len(one) for one in again.pack([*files, ['new.py::t']], _COST, 600.0)] == [4, 4, 1], 'the record carries it'
+    again.killed(ids[:4], killed, 90.0)
+    again.killed(ids[:1], killed, 90.0)
+    again.floors.clear()
+    assert [len(one) for one in again.pack(files, _COST, 600.0)] == [2, 2, 4], 'halved again for those alone'

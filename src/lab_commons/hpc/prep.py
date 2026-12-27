@@ -92,7 +92,7 @@ class PrepUnsatisfiable(ValueError):
     """A declared prep ask no grant's ceiling can ever hold: a declaration to correct, never a wait."""
 
 
-#: How far past its declared memory an environment job killed for memory is resubmitted: 16 GiB asks 32, then 64.
+#: How far past its declared memory an environment job killed for memory is resubmitted: 24 GiB asks 48, then 96.
 OOM_PREP_GROWTH: Final = 4.0
 
 
@@ -351,7 +351,7 @@ def submit_env_prep(
       beside the job id at submit; none recorded counts as another) is stale, the kit that failed is not the one
       asking: ``job <id> failed under kit <old>, not <kit>: submitted job <new>``, once (the new job records *kit*);
     - such a failure that Slurm calls OUT_OF_MEMORY is resubmitted with twice the memory it was killed at, up to
-      :data:`OOM_PREP_GROWTH` times the declared ask: ``job <id> killed for memory at 16 GiB: submitted job <new>``
+      :data:`OOM_PREP_GROWTH` times the declared ask: ``job <id> killed for memory at 24 GiB: submitted job <new>``
       (Ada 2026-12-24: eight compilers peaked together, and two accounts served nothing until a person looked);
     - *retry* (the caller's explicit door) resubmits over a failure: ``job <id> failed; retry asked: submitted ...``;
     - else ``submitted job <id>``. Removing the log, or a new key, also re-arms it.

@@ -90,8 +90,8 @@ def test_two_domain_lanes_on_the_architecture_are_twelve_cpus_by_eight() -> None
     assert all(a % 8 == 0 for a, _ in plan.shards), 'a shard starts on a lane boundary'
     rounds = max(-(-(b - a) // 8) for a, b in plan.shards)
     assert plan.minutes == rounds * 15, 'each round of 8 lanes is one item: 600 s x 1.5'
-    # 16 items on 4 lanes are 4 rounds, 60 min: one whole node at a time packs them in one task, and a task packed
-    # past longest_shard is refused (#1748).
+    # 16 items on 4 lanes are 4 rounds, 60 min: one whole node at a time packs them in one task, within
+    # longest_shard.
     four = _plan(_config(Task(lane_domains=4)), 16)
     assert (four.lanes, four.lane_cpus[1]) == (4, '24-47')
     # Planted control: one item a task is planned per item, never exclusive, never bound.

@@ -44,6 +44,10 @@ sys.stdin.read()
 _SETTLE_S = 30.0
 
 
+def _read(path: Path) -> str:
+    return path.read_text(encoding='utf-8').strip() if path.is_file() else ''
+
+
 def _plant(tmp_path: Path, mode: str) -> tuple[subprocess.Popen[str], list[int]]:
     script, out = tmp_path / 'parent.py', tmp_path / 'tree.json'
     script.write_text(_PARENT, encoding='utf-8')
@@ -55,10 +59,12 @@ def _plant(tmp_path: Path, mode: str) -> tuple[subprocess.Popen[str], list[int]]
         encoding='utf-8',
     )
     until = time.monotonic() + 60
-    while not out.is_file() and parent.poll() is None and time.monotonic() < until:
+    # The file exists before its text does: wait for the whole list, whose last character closes it.
+    while not (said := _read(out)).endswith(']') and parent.poll() is None and time.monotonic() < until:
         time.sleep(0.1)
-    assert out.is_file(), f'the planted parent never reported its tree: {parent.poll()}'
-    tree = json.loads(out.read_text(encoding='utf-8'))
+    said = said if said.endswith(']') else _read(out)  # written between the last look and the parent's end
+    assert said.endswith(']'), f'the planted parent never reported its tree: {parent.poll()} {said!r}'
+    tree = json.loads(said)
     assert len(tree) >= 2, f'the planted child and grandchild did not both start: {tree}'
     return parent, tree
 

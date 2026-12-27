@@ -11,6 +11,7 @@ with its declared wall-clock limit, and a waiter that cannot fit holds nothing a
 
 from __future__ import annotations
 
+from lab_commons.box._linux import in_slurm_allocation
 from lab_commons.box.demand import (
     GB,
     LENT_NAME,
@@ -74,6 +75,7 @@ __all__ = [
     'hand_over',
     'hold',
     'holdings',
+    'in_slurm_allocation',
     'inside_a_claim',
     'not_admitted',
     'persist',

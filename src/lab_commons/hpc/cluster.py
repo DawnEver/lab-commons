@@ -335,7 +335,7 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         f'--cpus-per-task={plan.cpus}',
         f'--mem={plan.mem_mb}M',
         f'--gres={GPU.name}:{plan.gpus}' if plan.gpus else '',  # Slurm's GRES name is the dimension's
-        f'--time={plan.minutes}',
+        f'--time={plan.minutes + plan.stall_minutes}',
         f'--comment={plan.comment}' if plan.comment else '',
         # A task's output is node-local (below); Slurm's file catches only what precedes the redirect and its own
         # notes (a time or memory kill), so it stays small -- and the trap removes it when the task passed empty.
@@ -470,7 +470,7 @@ def submit_bands(
         first += len(plan.shards)
         own = [
             f'--mem={plan.mem_mb}M',
-            f'--time={plan.minutes}',
+            f'--time={plan.minutes + plan.stall_minutes}',
             f'--partition={",".join(plan.partitions)}',
             *([f'--qos={plan.qos}'] if plan.qos else []),
         ]

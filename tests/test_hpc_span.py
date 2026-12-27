@@ -28,8 +28,8 @@ NEAR = Grant(user='me', hosts=('near',), slurm_account='acct-free', partitions=(
 FAR = Grant(user='you', hosts=('far',), slurm_account='acct-free', partitions=('shortq', 'defq'))
 BIG = Cost(cpus=1, mem_gb=2, seconds=600)
 #: A batch that spreads over both grants yet fits ONE grant's round under the default ``longest_shard``: 300 BIG
-#: items (15 min padded) are 60-min shards alone, 30-min shards spread. A larger batch packs shards past
-#: ``longest_shard`` on one grant, and the plan refuses that (#1748), so it never reaches a spread.
+#: items (15 min padded) are 60-min shards alone, 30-min shards spread. A larger batch runs in two waves on
+#: one grant.
 LARGE = 300
 
 

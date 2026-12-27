@@ -146,6 +146,7 @@ def test_only_the_jobs_own_cgroup_makes_a_slurm_run() -> None:
     assert not in_slurm_job('1000002', '11:cpu,cpuacct:/user.slice\n'), 'an inherited id on a login node'
     assert not in_slurm_job('100000', inside), 'another job id is not a prefix match'
     assert not in_slurm_job(None, inside), 'PLANTED CONTROL: no id, no job'
+    assert box_package.in_slurm_allocation() is False, 'and none here: no test of this repository runs on a cluster'
 
 
 def test_a_platform_without_an_enforcer_refuses(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

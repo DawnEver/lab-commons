@@ -234,7 +234,8 @@ class Holding:
 
     ``id``, ``key`` and ``probe`` are its identity: any process may rebuild its :attr:`claim` and release it
     (an external job found finished offline). ``probe`` is ``None`` unless the claim is external. ``devices`` are
-    the device ids it holds (``gpu.nvidia.0``, :mod:`lab_commons.box.devices`).
+    the device ids it holds (``gpu.nvidia.0``, :mod:`lab_commons.box.devices`). ``started`` is when it was admitted
+    (epoch seconds; 0: unknown).
     """
 
     what: str
@@ -248,6 +249,7 @@ class Holding:
     probe: tuple[str, ...] | None = None
     kept: bool = False
     devices: tuple[str, ...] = ()
+    started: float = 0.0
 
     @property
     def claim(self) -> Claim:

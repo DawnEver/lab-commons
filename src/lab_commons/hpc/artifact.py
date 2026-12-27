@@ -18,7 +18,7 @@ is a fact of its compute nodes:
 THE BUILD LEAVES ONE FILE. It runs on the login node in a scratch directory under ``$TMPDIR`` that is
 removed when it ends: the commit is exported there (``git archive``, never a worktree) WITH every submodule at
 the commit it pins (a path dependency may point into one), its env built there
-with uv's cache there too (no resident build cache), the declared ``prepare`` argv run in it (a generated package
+with uv's cache there too (no resident build cache), the declared ``prepare`` steps run in it (a generated package
 the commit ignores, :func:`lab_commons.hpc.shell.prepare_step`), and the members packed. Only a native build stays
 keyed in ``<root>/native/<key>`` (with its ``cargo-target``), as for a test run: a Rust rebuild costs minutes,
 and retention removes it once unreferenced. An artifact that exists is reused as is: a commit's artifact is
@@ -89,8 +89,8 @@ _SUFFIX: Final = {TARBALL: 'tar.gz'}
 #: Lines of the build log a refusal quotes.
 _LOG_TAIL: Final = 40
 
-#: The file at an artifact's top a declared ``prepare`` leaves: exactly one ``PREPARE_LINE`` with code 0 and a
-#: newline. Absent means the commit declared no ``prepare``.
+#: The file at an artifact's top a declared ``prepare`` leaves: one ``PREPARE_LINE`` with code 0 and a newline per
+#: step, in order. Absent means the commit declared no ``prepare``.
 PREPARE_RECORD: Final = 'PREPARE'
 
 

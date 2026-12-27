@@ -45,7 +45,8 @@ if sys.platform != 'win32':
     import resource
 
 __all__ = [
-    'PROBE_BYTES', 'Manager', 'binds', 'contain', 'in_slurm_job', 'manager', 'manager_for', 'probe_argv', 'refusal',
+    'PROBE_BYTES', 'Manager', 'binds', 'contain', 'in_slurm_allocation', 'in_slurm_job', 'manager',
+    'manager_for', 'probe_argv', 'refusal',
     'scope_argv',
 ]  # fmt: skip
 
@@ -177,7 +178,11 @@ def in_slurm_job(job: str | None, cgroups: str) -> bool:
     return bool(job) and f'/job_{job}/' in cgroups
 
 
-def _slurm_job() -> bool:
+def in_slurm_allocation() -> bool:
+    """Whether this process runs inside a Slurm job's own allocation, which Slurm enforces: no claim is owed there.
+
+    ``False`` on a login node, and wherever there is no ``/proc`` (Windows, macOS).
+    """
     try:
         cgroups = Path('/proc/self/cgroup').read_text(encoding='utf-8')
     except OSError:
@@ -187,7 +192,7 @@ def _slurm_job() -> bool:
 
 def refusal() -> str | None:
     """Why this machine cannot enforce a claim, or ``None`` when it can."""
-    if _slurm_job() or _systemd_run():
+    if in_slurm_allocation() or _systemd_run():
         return None
     return (
         'box: no cgroup v2 memory+cpu for a `systemd-run --scope` here, and not a Slurm job; refusing to run unenforced'

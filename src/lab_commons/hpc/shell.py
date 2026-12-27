@@ -476,7 +476,7 @@ def build_script(spec: RunSpec) -> str:
 
 
 def prepare_step(builds: Builds, *, tree: str, pythonpath: str, log: str, record: str | None) -> list[str]:
-    """Run the declared ``prepare`` argv (:mod:`lab_commons.hpc.builds`) in *tree*, as its parts or job will run.
+    """Run each declared ``prepare`` argv in order (:mod:`lab_commons.hpc.builds`) in *tree*, as its parts or job will.
 
     The ONE renderer of ``prepare``, for a job artifact's tree and a forge run's tree alike: ``python`` as ``argv[0]``
     is ``$E/bin/python``, never a ``PATH`` lookup; ``{root}`` is *tree*; each element one quoted word, so no shell
@@ -486,15 +486,22 @@ def prepare_step(builds: Builds, *, tree: str, pythonpath: str, log: str, record
     and stops the build. Measured 2026-12-19: a forge run tree never ran it, so a gitignored generated package was
     absent from every consumer ``tests/base`` (``No module named <consumer>.contracts.generated``).
     """
-    if not builds.prepare:
-        return []
-    head, *rest = builds.prepare
+    lines: list[str] = []
+    for at, argv in enumerate(builds.prepare):
+        lines += _prepare_argv(
+            argv, tree=tree, pythonpath=pythonpath, log=f'{log}-{at + 1}' if at else log, record=record
+        )
+    return lines
+
+
+def _prepare_argv(argv: Sequence[str], *, tree: str, pythonpath: str, log: str, record: str | None) -> list[str]:
+    head, *rest = argv
     words = [
         '"$E/bin/python"' if head == 'python' else _prepare_word(head, tree),
         *(_prepare_word(a, tree) for a in rest),
     ]
     env = f'export VIRTUAL_ENV="$E" PATH="$E/bin:$PATH" PYTHONPATH="{pythonpath}${{PYTHONPATH:+:$PYTHONPATH}}"'
-    declared = shlex.join(builds.prepare)
+    declared = shlex.join(argv)
     failed = '"$rc"'.join(map(shlex.quote, PREPARE_LINE.format(argv=declared, code='\0').split('\0')))
     ran = shlex.quote(PREPARE_LINE.format(argv=declared, code=0))
     return [
@@ -503,7 +510,7 @@ def prepare_step(builds: Builds, *, tree: str, pythonpath: str, log: str, record
         'if [ "$rc" -ne 0 ]; then',
         f'  echo "{BUILD_FAILED}" {failed}"; its stderr tail:"; tail -n {_LOG_TAIL} {log}.err; exit 0',
         'fi',
-        f"printf '%s\\n' {ran}" + (f' | tee {record}' if record else ''),
+        f"printf '%s\\n' {ran}" + (f' | tee -a {record}' if record else ''),
     ]
 
 

@@ -56,7 +56,7 @@ def rss_bytes(pid: int) -> int | None:
 
 
 def peak_rss_bytes(pid: int) -> int | None:
-    """``VmHWM`` from ``/proc/<pid>/status``: the high-water mark of :func:`rss_bytes`."""
+    """``VmHWM`` from ``/proc/<pid>/status``: the high-water mark of ``VmRSS``."""
     try:
         return _kb_fields(Path(f'/proc/{pid}/status').read_text(encoding='utf-8')).get('VmHWM')
     except OSError:

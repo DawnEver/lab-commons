@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
@@ -195,22 +195,41 @@ def where(sha: str, part: str, machine: Machine, connect: Callable[[Grant], Runn
             partitions=partitions,
             pending_minutes=minutes,
         )
-    current = state['current']
-    job_id = ','.join(current['job_ids'])  # one array per memory class of the round (lab_commons.hpc.run)
+    each = [_flying(sha, flight, runners, home) for flight in (*state.get('lagging', ()), state['current'])]
+    progress = each[-1]
+    for older in each[:-1]:  # a round whose slow shards run on beside the repeat of what its killed ones lost
+        progress = replace(
+            progress,
+            job_id=f'{older.job_id},{progress.job_id}',
+            shards=older.shards + progress.shards,
+            pending=older.pending + progress.pending,
+            running=older.running + progress.running,
+            reasons=tuple(dict.fromkeys((*older.reasons, *progress.reasons))),
+            finished=older.finished and progress.finished,
+        )
+    if progress.finished:
+        return progress
+    return replace(progress, stall=_stall(progress, state, machine, runners, policy))
+
+
+def _flying(sha: str, flight: Mapping[str, Any], runners: Mapping[tuple[str, ...], Runner], home: Runner) -> Progress:
+    """Where one round in flight is: its shards not folded before."""
+    job_id = ','.join(flight['job_ids'])  # one array per memory class of the round (lab_commons.hpc.run)
+    left = [n for n in range(flight['shards']) if n not in set(flight.get('folded', ()))]
     try:
         queue = home(_QUEUE.format(job=job_id), None)
     except RuntimeError as exc:
         if _FORGOTTEN not in str(exc):
             raise
-        return Progress(sha=sha, job_id=job_id, shards=current['shards'], finished=True)
+        return Progress(sha=sha, job_id=job_id, shards=len(left), finished=True)
     pending, running, reasons, partitions, minutes = parse_queue(queue)
-    states = {n: c.state for n, c in shard_clock(runners[tuple(current['account'])], current['job_ids']).items()}
+    states = {n: c.state for n, c in shard_clock(runners[tuple(flight['account'])], flight['job_ids']).items()}
     queued = _in_queue(queue)
-    missing = tuple(n for n in range(current['shards']) if n not in queued and states.get(n, 'UNKNOWN') == 'UNKNOWN')
-    progress = Progress(
+    missing = tuple(n for n in left if n not in queued and states.get(n, 'UNKNOWN') == 'UNKNOWN')
+    return Progress(
         sha=sha,
         job_id=job_id,
-        shards=current['shards'],
+        shards=len(left),
         pending=pending,
         running=running,
         reasons=reasons,
@@ -218,4 +237,3 @@ def where(sha: str, part: str, machine: Machine, connect: Callable[[Grant], Runn
         pending_minutes=minutes,
         missing=missing,
     )
-    return replace(progress, stall=_stall(progress, state, machine, runners, policy))

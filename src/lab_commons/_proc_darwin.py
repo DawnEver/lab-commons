@@ -69,13 +69,9 @@ def rss_bytes(pid: int) -> int | None:
     return int(rss) * 1024 if rss.isdigit() else None
 
 
-def peak_rss_bytes(pid: int) -> int | None:
-    """The high-water mark of :func:`rss_bytes` for this very process, ``None`` for any other: ``ps`` prints no peak."""
-    if pid != os.getpid():
-        return None
-    import resource  # noqa: PLC0415 -- POSIX only, and this module is imported everywhere
-
-    return int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)  # bytes on macOS, KiB on Linux
+def peak_rss_bytes(_pid: int) -> int | None:
+    """``None``: ``ps`` tells no high-water mark of another process here."""
+    return None
 
 
 def is_zombie(pid: int) -> bool:

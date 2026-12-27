@@ -209,25 +209,6 @@ class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):  # noqa: N801 -- mirrors the p
     )
 
 
-def _memory_counters(pid: int) -> _PROCESS_MEMORY_COUNTERS | None:
-    """*pid*'s ``psapi`` counters on Windows, or ``None`` when it cannot be read."""
-    kernel32 = _kernel32()
-    if kernel32 is None:
-        return None
-    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)  # noqa: FBT003 -- bInheritHandle, positional per the Win32 signature
-    if not handle:
-        return None
-    try:
-        counters = _PROCESS_MEMORY_COUNTERS()
-        counters.cb = ctypes.sizeof(counters)
-        # `K32GetProcessMemoryInfo` is the kernel32 forwarder, present since Windows 7 -- using it
-        # avoids loading `psapi.dll` separately and avoids the version skew between the two.
-        read = kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb)
-        return counters if read else None
-    finally:
-        kernel32.CloseHandle(handle)
-
-
 def working_set_bytes(pid: int) -> int | None:
     """Resident memory of *pid* right now, or ``None`` when it cannot be read.
 
@@ -247,10 +228,11 @@ def working_set_bytes(pid: int) -> int | None:
 
 
 def peak_working_set_bytes(pid: int) -> int | None:
-    """The most resident memory *pid* has held since it started, or ``None`` when it cannot be read.
+    """The most *pid* itself ever held resident, or ``None`` where it cannot be read (macOS keeps none for others).
 
-    The kernel's own high-water mark, so a peak between two looks is in it; it never falls, so a step's peak is known
-    only where it raised the mark. macOS keeps one for the calling process alone.
+    What a run needed is its peak: a claim made from what it holds NOW read 140 MB of a run that grew to 2.4 GB
+    (2026-12-26). One process, never its tree: peaks of a parent and its children need not fall together, and a
+    child that has exited is gone from the table, so a caller adds what it sampled while they lived.
     """
     if pid <= 0:
         return None
@@ -258,6 +240,26 @@ def peak_working_set_bytes(pid: int) -> int | None:
         return _posix().peak_rss_bytes(pid)
     counters = _memory_counters(pid)
     return None if counters is None else int(counters.PeakWorkingSetSize)
+
+
+def _memory_counters(pid: int) -> _PROCESS_MEMORY_COUNTERS | None:
+    """The Windows memory counters of *pid*; ``None`` when it is gone or denied."""
+    kernel32 = _kernel32()
+    if kernel32 is None:
+        return None
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)  # noqa: FBT003 -- bInheritHandle, positional per the Win32 signature
+    if not handle:
+        return None
+    try:
+        counters = _PROCESS_MEMORY_COUNTERS()
+        counters.cb = ctypes.sizeof(counters)
+        # `K32GetProcessMemoryInfo` is the kernel32 forwarder, present since Windows 7 -- using it
+        # avoids loading `psapi.dll` separately and avoids the version skew between the two.
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return counters
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 # --------------------------------------------------------------------------------------------
@@ -276,7 +278,8 @@ def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform bra
     A clock cannot tell a long solve from a dead one, and a transient FEA run legitimately takes
     hours; any timeout short enough to reap a corpse is short enough to evict a live job.
 
-    On POSIX a signal-0 probe is exact. On Windows ``os.kill(pid, 0)`` is NOT -- it answers
+    On POSIX a signal-0 probe is exact, and one refused EPERM names a live process of another
+    user. On Windows ``os.kill(pid, 0)`` is NOT -- it answers
     affirmatively for a pid that has already exited -- so ``OpenProcess`` + ``GetExitCodeProcess``
     is used, and only ``STILL_ACTIVE`` (259) counts. An ``OpenProcess`` refused ACCESS DENIED names a
     live process this caller may not open, so it is alive; a recycled number is refuted by the creation
@@ -300,6 +303,8 @@ def pid_alive(pid: int) -> bool:  # noqa: PLR0911 -- one return per platform bra
             kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        pass  # another user's LIVE process: the root daemon above a batch job read as dead (Ada 2026-12-26)
     except OSError:
         return False
     return not _posix().is_zombie(pid)
