@@ -22,6 +22,7 @@ from lab_commons.hpc import artifact as artifact_module
 from lab_commons.hpc.artifact import PREPARE_RECORD, build_artifact
 from lab_commons.hpc.builds import Builds, read_builds
 from lab_commons.hpc.declared import InvalidDeclaration
+from lab_commons.hpc.grants import Grant
 from lab_commons.hpc.shell import PREPARE_LINE, RunSpec
 from lab_commons.hpc.tree import NotSubmitted
 
@@ -93,9 +94,10 @@ def _build(
     )
     logs.clear()
     monkeypatch.setattr(artifact_module, 'fetch', lambda *_a: None)
+    monkeypatch.setattr(artifact_module, 'in_job', lambda script, _run, _grant, **_asked: run(script, None))
     builds = Builds(source_roots=('src',), install='uv sync --frozen', prepare=prepare)
     spec = RunSpec(sha=SHA, repo_url='https://example.invalid/o/x.git', builds=builds)
-    built = build_artifact(spec, run, 'grant')
+    built = build_artifact(spec, run, Grant(user='me', hosts=('login.example',), slurm_account='free'))
     return built, root, ''.join(logs)
 
 

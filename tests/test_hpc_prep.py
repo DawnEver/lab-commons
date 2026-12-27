@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 from test_hpc_run import MACHINE, POLICY, SHA, FakeRunCluster, _gather
 
+from lab_commons.hpc import artifact
+from lab_commons.hpc import prep as prep_module
 from lab_commons.hpc import run as run_module
 from lab_commons.hpc.builds import Builds, PrepAsk, read_builds
 from lab_commons.hpc.declared import InvalidDeclaration
@@ -539,3 +541,61 @@ def test_a_failed_prep_leaves_no_run_to_adopt_so_a_retry_builds_afresh() -> None
     with pytest.raises(NoRoom):
         _gather(full)
     assert load_state(SHA, BASE, MACHINE, {g.account: full for g in MACHINE.grants})[0]['prep_job']
+
+
+class _Builds:
+    """A login host that holds no artifact yet and runs one job through *states*; ``jobs`` counts the submissions."""
+
+    def __init__(
+        self, *states: str, log: str = '@@@ facts\nartifact=/r/artifacts/x.tar.gz\n', queued: str = ''
+    ) -> None:
+        self.states, self.log, self.queued = list(states), log, queued
+        self.probe = FakeRunCluster()
+        self.sent: list[tuple[str, str | None]] = []
+        self.jobs = 0
+
+    def __call__(self, command: str, stdin: str | None = None) -> str:
+        self.sent.append((command, stdin))
+        if command.startswith('squeue -h --me -n '):
+            return self.queued
+        if command.startswith('squeue -h -j '):
+            return f'{self.states.pop(0)}\n'
+        if 'sbatch --parsable job.sbatch' in command:
+            self.jobs += 1
+            return '901\n'
+        if command.endswith('/job.log 2>/dev/null || true'):
+            return self.log
+        return '' if 'A=' in command or 'cat >' in command else self.probe(command, stdin)
+
+
+def _artifact(login: _Builds, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(artifact, 'fetch', lambda *_a: None)
+    monkeypatch.setattr(prep_module, '_sleep', lambda _s: None)
+    return artifact.build_artifact(_spec(), login, MACHINE.grants[0])
+
+
+def test_an_artifact_is_built_in_one_job_and_never_on_the_login_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-27: a consumer's case submission compiled its native extension over ssh, on the login node."""
+    login = _Builds('PENDING', 'RUNNING', 'COMPLETED')
+    assert _artifact(login, monkeypatch) == '/r/artifacts/x.tar.gz'
+    assert login.jobs == 1
+    ran = [command for command, _ in login.sent]
+    assert not [command for command in ran if 'uv venv' in command or 'tar -czf' in command], 'the build is only sent'
+    assert [text for command, text in login.sent if command.endswith('/job.sh') and 'uv venv' in (text or '')]
+    head = next(text or '' for command, text in login.sent if command.endswith('/job.sbatch') and text)
+    assert '#SBATCH --account=acct-free' in head
+    assert f'#SBATCH --cpus-per-task={PrepAsk().cpus}' in head
+
+
+def test_a_job_already_queued_for_the_artifact_is_joined(monkeypatch: pytest.MonkeyPatch) -> None:
+    login = _Builds('RUNNING', 'COMPLETED', queued='900\n')
+    assert _artifact(login, monkeypatch) == '/r/artifacts/x.tar.gz'
+    assert login.jobs == 0
+
+
+def test_an_artifact_job_that_waits_or_dies_is_said_with_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits = _Builds(*(['PENDING'] * 100))
+    with pytest.raises(NotSubmitted, match='still waits for a node after 60 min'):
+        _artifact(waits, monkeypatch)
+    with pytest.raises(NotSubmitted, match='ended OUT_OF_MEMORY'):
+        _artifact(_Builds('OUT_OF_MEMORY', log='error: rustc was killed\n'), monkeypatch)

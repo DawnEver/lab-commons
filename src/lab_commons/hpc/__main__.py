@@ -88,6 +88,7 @@ from lab_commons.hpc.jobs import (
 )
 from lab_commons.hpc.needsets import BASE, needs_of, vocabulary_at
 from lab_commons.hpc.plan import Unplaceable
+from lab_commons.hpc.prep import own_grants
 from lab_commons.hpc.reach import ReachRefused
 from lab_commons.hpc.restrict import restricted
 from lab_commons.hpc.retired import refusal
@@ -153,7 +154,7 @@ def _ensure(config: Config, repo: Path) -> Ensure | None:
     )
 
     def ensure(grant: Grant) -> None:
-        build_artifact(spec, runner_for(grant, BUILD_TIMEOUT), grant.name, job.artifact)
+        build_artifact(spec, runner_for(grant, BUILD_TIMEOUT), grant, job.artifact)
 
     return ensure
 
@@ -425,15 +426,17 @@ def _run_submit(args: argparse.Namespace, machine: Machine, config: Config) -> i
     return 0
 
 
-def _run_build(args: argparse.Namespace, _machine: Machine, _config: Config) -> int:
+def _run_build(args: argparse.Namespace, machine: Machine, _config: Config) -> int:
+    connect = submitter()
     try:
+        grant = own_grants(machine)[0]
         builds = builds_at(args.repo, args.sha, python=args.python, needs=needs_of(args.part))
-    except ValueError as undeclared:
+    except (LookupError, ValueError) as undeclared:
         emit(f'run build refused: {undeclared}', err=True)
         return 2
     spec = RunSpec(sha=args.sha, repo_url=args.repo_url, python=args.python, pack_from=args.repo, builds=builds)
     try:
-        built = build_artifact(spec, submitter()(None), 'this login node', args.artifact)
+        built = build_artifact(spec, connect(grant), grant, args.artifact)
     except (NotSubmitted, ArtifactRefused) as why:
         emit(f'run build inconclusive: {why}', err=True)
         return _NOT_SUBMITTED

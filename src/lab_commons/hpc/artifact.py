@@ -15,8 +15,9 @@ is a fact of its compute nodes:
   closed): ``uv sync --frozen`` from the committed lock already makes the env reproducible, and Ada offers
   only singularity 3.8.5 as a module, so an image buys nothing a tarball does not and costs a second build.
 
-THE BUILD LEAVES ONE FILE. It runs on the login node in a scratch directory under ``$TMPDIR`` that is
-removed when it ends: the commit is exported there (``git archive``, never a worktree) WITH every submodule at
+THE BUILD LEAVES ONE FILE. It runs in ONE Slurm job of the grant (:func:`lab_commons.hpc.prep.in_job`, asking the
+repo's ``prep``), never on the login node, in a scratch directory under ``$TMPDIR`` that is removed when it ends:
+the commit is exported there (``git archive``, never a worktree) WITH every submodule at
 the commit it pins (a path dependency may point into one), its env built there
 with uv's cache there too (no resident build cache), the declared ``prepare`` steps run in it (a generated package
 the commit ignores, :func:`lab_commons.hpc.shell.prepare_step`), and the members packed. Only a native build stays
@@ -43,6 +44,7 @@ from typing import TYPE_CHECKING, Final
 
 from lab_commons.hpc.cluster import EXIT_CLEANUP, Runner
 from lab_commons.hpc.layout import ARTIFACTS, REQUIRE_ROOT, UV_CACHE
+from lab_commons.hpc.prep import JobUnfinished, PrepUnsatisfiable, in_job
 from lab_commons.hpc.shell import (
     BUILD_FAILED,
     RunSpec,
@@ -56,6 +58,7 @@ from lab_commons.hpc.tree import NotSubmitted, fetch
 
 if TYPE_CHECKING:
     from lab_commons.hpc.builds import Builds
+    from lab_commons.hpc.grants import Grant
 
 __all__ = [
     'FORMATS',
@@ -164,10 +167,22 @@ def artifact_script(spec: RunSpec, fmt: str = TARBALL) -> str:
         f'  (cd "$S/pack" && {WRITE_MANIFEST})',
         '  tar -czf "$A.part" -C "$S/pack" . && mv "$A.part" "$A"',
         'fi',
-        'echo "@@@ facts"',
-        'echo "artifact=$A"',
-        'echo "manifest=$(tar -xzOf "$A" ./MANIFEST | sha256sum | cut -d" " -f1)"',
+        *_FACT_LINES,
     ]
+    return '\n'.join(lines)
+
+
+#: What a standing ``$A`` says of itself, read back by :func:`~lab_commons.hpc.shell.facts`.
+_FACT_LINES: Final = (
+    'echo "@@@ facts"',
+    'echo "artifact=$A"',
+    'echo "manifest=$(tar -xzOf "$A" ./MANIFEST | sha256sum | cut -d" " -f1)"',
+)
+
+
+def _standing_script(sha: str, fmt: str) -> str:
+    """The facts of *sha*'s artifact when it stands and matches its manifest; else nothing, and it is gone."""
+    lines = [REQUIRE_ROOT, f'A={artifact_path(sha, fmt)}', *reuse_lines(), 'if [ -s "$A" ]; then', *_FACT_LINES, 'fi']
     return '\n'.join(lines)
 
 
@@ -178,18 +193,30 @@ def _pythonpath(builds: Builds, tree: str, native: str) -> str:
     )
 
 
-def build_artifact(spec: RunSpec, run: Runner, where: str, fmt: str = TARBALL) -> str:
-    """Make *spec*'s commit's artifact exist on *where*'s home; the path of its one file.
+def build_artifact(spec: RunSpec, run: Runner, grant: Grant, fmt: str = TARBALL) -> str:
+    """Make *spec*'s commit's artifact exist on *grant*'s home; the path of its one file.
+
+    The login node fetches the commit and looks whether the artifact stands; a missing one is built in a job of *grant*
+    this waits for. Two callers of one commit share that job.
 
     Raises:
-        NotSubmitted: a missing need, an unfetchable commit, or a failed build -- nothing was submitted.
+        NotSubmitted: a missing need, an unfetchable commit, or a build that failed or still waits for a node -- no
+            job of the caller's own was submitted.
 
     """
-    fetch(spec, run, where)
-    built = run(artifact_script(spec, fmt), None)
+    fetch(spec, run, grant.name)
+    built = run(_standing_script(spec.sha, fmt), None)
+    if '@@@ facts' not in built:
+        try:
+            built = in_job(
+                artifact_script(spec, fmt), run, grant, name=f'artifact-{spec.sha[:12]}', ask=spec.builds.prep
+            )
+        except (JobUnfinished, PrepUnsatisfiable) as why:
+            msg = f'the artifact for {spec.sha[:12]} is not built: {why}'
+            raise NotSubmitted(msg) from why
     if BUILD_FAILED in built:
         tail = built.split(BUILD_FAILED, 1)[1].strip()
-        msg = f'the artifact for {spec.sha[:12]} failed to build on {where}; {tail}'
+        msg = f'the artifact for {spec.sha[:12]} failed to build on {grant.name}; {tail}'
         raise NotSubmitted(msg)
     return facts(built)['artifact']
 
