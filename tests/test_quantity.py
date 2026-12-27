@@ -114,6 +114,26 @@ def test_the_module_imports_with_the_standard_library_alone() -> None:
     assert 'pint' not in quantity.__dict__
 
 
+def test_every_everyday_unit_is_what_pint_says_it_is() -> None:
+    ureg = quantity.registry()
+    for dimension, units in quantity.EVERYDAY.items():
+        base = quantity.DIMENSIONS[dimension].base
+        for unit, factor in units.items():
+            assert float(ureg.Quantity(1, unit).m_as(base)) == pytest.approx(factor, rel=1e-12), unit
+
+
+def test_an_everyday_quantity_is_read_without_pint_or_numpy() -> None:
+    """2026-12-27: a process that only waited read ``"38 min"`` and held 825 MB, numpy's OpenBLAS threads."""
+    code = (
+        'import sys; from lab_commons.quantity import parse; '
+        "assert parse('t', '38 min', 'duration') == 2280.0; assert parse('m', '1.5GiB', 'size') == 1.5 * 2**30; "
+        "assert not {'pint', 'numpy'} & set(sys.modules), 'an everyday unit loads no unit library'; "
+        "assert parse('t', '1 fortnight', 'duration') == 1209600.0; "
+        "assert 'pint' in sys.modules, 'PLANTED CONTROL: pint reads any other unit'"
+    )
+    subprocess.run([sys.executable, '-c', code], check=True)
+
+
 def test_a_percentage_is_a_fraction_and_its_sign_is_required() -> None:
     """Pint reads "90 %" as the bare 0.9, so the sign is checked in the text: "0.9" alone is the defect."""
     assert parse('disk_ceiling', '90 %', 'fraction') == pytest.approx(0.9, abs=1e-12)

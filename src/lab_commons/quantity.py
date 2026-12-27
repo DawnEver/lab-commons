@@ -33,7 +33,10 @@ directions, so everything below it holds absolute, linear SI:
 WHERE PINT COMES FROM. The registry is pint's application registry (:func:`registry`), one per process, so every
 quantity in the family agrees; pint's own definitions are the vocabulary (``rpm`` included). Pint is imported inside
 :func:`registry`, never at module load -- the heavy-optional exception: hooks and CLIs import readers whose keys are
-often undeclared, and pint costs seconds to import (measured 1.6 s cold, 2026-11-26). A machine without pint
+often undeclared, and pint costs seconds to import (measured 1.6 s cold, 2026-11-26) and, through numpy's OpenBLAS,
+about 750 MB of committed memory per process (2026-12-27: a waiter that read ``"38 min"`` held 825 MB). So
+:func:`parse` reads the everyday durations and sizes of :data:`EVERYDAY` itself; pint reads every other unit. A
+machine without pint
 (lab-commons installed without its ``units`` extra) is refused by name with the install that fixes it.
 """
 
@@ -49,6 +52,7 @@ from typing import Final
 __all__ = [
     'DECIBELS',
     'DIMENSIONS',
+    'EVERYDAY',
     'Dimension',
     'QuantityRefused',
     'Renamed',
@@ -92,6 +96,14 @@ DIMENSIONS: Final[Mapping[str, Dimension]] = {
     'size': Dimension('bit', 'B', '32 GiB'),
     'fraction': Dimension('percent', '', '90 %'),
 }
+#: The units config is written in, by dimension, each in its base unit: read without pint (module docstring). pint's
+#: definitions stay the vocabulary: a test holds every row to pint's own answer.
+EVERYDAY: Final[Mapping[str, Mapping[str, float]]] = {
+    'duration': {'ms': 1e-3, 's': 1, 'min': 60, 'h': 3600, 'hour': 3600, 'hours': 3600, 'd': 86400, 'day': 86400,
+                 'days': 86400, 'week': 604800, 'weeks': 604800},
+    'size': {'B': 1, 'kB': 10**3, 'MB': 10**6, 'GB': 10**9, 'TB': 10**12,
+             'KiB': 2**10, 'MiB': 2**20, 'GiB': 2**30, 'TiB': 2**40},
+}  # fmt: skip
 #: A fraction is written in percent; pint reads ``"90 %"`` as the bare number 0.9 (unitless, like ``"0.9"``), so
 #: the percent sign is checked in the TEXT, never by pint.
 _PERCENT: Final = re.compile(r'^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(?:%|percent)\s*$')
@@ -215,6 +227,9 @@ def parse(key: str, value: object, dimension: str, *, positive: bool = False) ->
         raise QuantityRefused(msg)
     if dimension == 'fraction':
         return _fraction(shown, value, want, positive=positive)
+    number = _NUMBER.match(value)
+    if number and (factor := EVERYDAY[dimension].get(value[number.end() :].strip())) is not None:
+        return _in_range(shown, float(number.group()) * factor, want, positive=positive)
     ureg = registry()
     try:
         quantity = ureg.Quantity(value)
@@ -232,7 +247,10 @@ def parse(key: str, value: object, dimension: str, *, positive: bool = False) ->
         other = next((f'a {name}' for name, d in DIMENSIONS.items() if root == ureg.Unit(d.root)), 'another dimension')
         msg = f'{shown} is {other}, not a {dimension}: write one such as "{want.example}"'
         raise QuantityRefused(msg)
-    number = float(quantity.m_as(want.base))
+    return _in_range(shown, float(quantity.m_as(want.base)), want, positive=positive)
+
+
+def _in_range(shown: str, number: float, want: Dimension, *, positive: bool) -> float:
     if not math.isfinite(number) or (positive and number <= 0):
         msg = f'{shown} must be positive and finite: write one such as "{want.example}"'
         raise QuantityRefused(msg)
@@ -243,11 +261,7 @@ def _fraction(shown: str, text: str, want: Dimension, *, positive: bool) -> floa
     if (match := _PERCENT.match(text)) is None:
         msg = f'{shown} is not a percentage: write one such as "{want.example}"'
         raise QuantityRefused(msg)
-    number = float(match.group(1)) / 100
-    if not math.isfinite(number) or (positive and number <= 0):
-        msg = f'{shown} must be positive and finite: write one such as "{want.example}"'
-        raise QuantityRefused(msg)
-    return number
+    return _in_range(shown, float(match.group(1)) / 100, want, positive=positive)
 
 
 def _example(value: object, want: Dimension) -> str:
