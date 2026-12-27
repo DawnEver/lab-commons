@@ -27,6 +27,7 @@ from lab_commons.proc import (
     descendants,
     kill_pid,
     kill_process_tree,
+    peak_working_set_bytes,
     pid_alive,
     process_tree,
     system_memory,
@@ -68,6 +69,22 @@ class TestWorkingSet:
         # `None` (gone/denied) and `0` are different facts, and only the first may be read as
         # "unknown". A ceiling enforcer must never read `None` as "under the ceiling".
         assert working_set_bytes(-1) is None
+        assert peak_working_set_bytes(-1) is None
+
+    def test_the_peak_keeps_what_the_process_has_given_back(self) -> None:
+        """2026-12-26: a run claimed what it held at that moment, 140 MB, and grew to 2.4 GB."""
+        before = peak_working_set_bytes(os.getpid())
+        if sys.platform == 'darwin':
+            assert before is None, 'ps tells no peak of a process there'
+            return
+        assert before is not None
+        block = bytearray(before + 64 * 1024**2)  # more than it ever held, every page touched
+        del block
+        peak, now = peak_working_set_bytes(os.getpid()), working_set_bytes(os.getpid())
+        assert peak is not None
+        assert now is not None
+        assert peak > before
+        assert peak >= now
 
 
 class TestLiveness:
