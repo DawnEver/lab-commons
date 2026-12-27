@@ -11,7 +11,7 @@ import pytest
 
 from lab_commons.hpc import cluster, reach
 from lab_commons.hpc.config import POLL_FLOOR_S, Policy
-from lab_commons.hpc.sshgate import LIMITS, Gate, HostBusy, Limits, RateLimited, limits_of
+from lab_commons.hpc.sshgate import LIMITS, Gate, HostBusy, Limits, RateLimited, limits_of, patient, poll_after
 
 HOST = 'alice@hpclogin01.example.org'
 
@@ -78,6 +78,28 @@ def test_the_window_caps_sessions(tmp_path: Path) -> None:
         _enter(_gate(tmp_path, clock, limits=limits))
     clock.now += 60
     _enter(_gate(tmp_path, clock, limits=limits))
+
+
+def test_a_submission_waits_for_the_slot_of_a_later_window_and_takes_it(tmp_path: Path) -> None:
+    """2026-12-27: a case submission was refused while a few waits had spent the window; the rate itself stands."""
+    clock = Clock()
+    limits = Limits(min_interval_s=0, max_per_window=1, window_s=60)
+    _enter(_gate(tmp_path, clock, limits=limits))
+    with patient():
+        _enter(_gate(tmp_path, clock, limits=limits))
+    assert clock.slept == [60.0]
+    with pytest.raises(RateLimited):  # PLANTED CONTROL: outside the block a full window refuses at once
+        _enter(_gate(tmp_path, clock, limits=limits))
+    with patient(0.05), pytest.raises(RateLimited):  # and patience has an end: 30 s of the 60 needed
+        _enter(_gate(tmp_path, clock, limits=limits))
+    assert clock.slept == [60.0]
+
+
+def test_a_long_wait_asks_ever_more_rarely() -> None:
+    assert poll_after(0, 120) == 120
+    assert poll_after(3600, 120) == 360
+    assert poll_after(5 * 3600, 120) == 600, 'one question a window from there on'
+    assert poll_after(5 * 3600, 900) == 900, 'a declared poll is never shortened'
 
 
 def test_posix_shares_one_controlmaster_keyed_by_a_hash(tmp_path: Path) -> None:

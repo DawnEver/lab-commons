@@ -16,8 +16,8 @@ dozens of ssh connections in poll loops until the login nodes refused ssh. So th
   commands it sends) takes one slot; slots are at least ``min_interval`` apart and at most ``max_per_window``
   per ``window`` (each a duration, ``"5 s"``, :mod:`lab_commons.quantity`). Over the limit it REFUSES
   (:class:`RateLimited`) naming the wait and the server-side pollers; only the window refuses -- the interval is
-  waited out in the door, at most one interval. Defaults :data:`LIMITS`; the machine file's ``[hpc.ssh]``
-  overrides them.
+  waited out in the door, at most one interval. A submission waits for its slot instead (:func:`patient`).
+  Defaults :data:`LIMITS`; the machine file's ``[hpc.ssh]`` overrides them.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO, Final
@@ -37,7 +38,10 @@ from lab_commons.config import machine
 from lab_commons.home import part
 from lab_commons.quantity import Renamed, parse, refuse_renamed
 
-__all__ = ['LIMITS', 'PERSIST', 'Gate', 'HostBusy', 'Limits', 'RateLimited', 'limits_of', 'locked']
+__all__ = [
+    'LIMITS', 'PERSIST', 'POLL_CEILING_S', 'Gate', 'HostBusy', 'Limits', 'RateLimited', 'limits_of', 'locked',
+    'patient', 'poll_after',
+]  # fmt: skip
 
 #: How long an idle shared master stays up after its last command.
 PERSIST: Final = '10m'
@@ -82,6 +86,38 @@ def limits_of(table: dict[str, Any] | None = None) -> Limits:
         for key, value in raw.items()
     }
     return Limits(**values)
+
+
+#: Seconds a session of this context waits for a slot of a full window: none, but inside :func:`patient`.
+_PATIENCE: ContextVar[float] = ContextVar('hpc-ssh-patience', default=0.0)
+
+
+@contextlib.contextmanager
+def patient(windows: float = 2.0) -> Iterator[None]:
+    """Let every new session in this block wait for its slot, up to *windows* rate windows, before it is refused.
+
+    For a caller that has sent nothing yet and would only be asked to start over, a job's submission. The rate stands:
+    a waiter takes the slot of a later window. A poll loop never uses it, it asks less often (:func:`poll_after`).
+    """
+    held = _PATIENCE.set(windows * limits_of().window_s)
+    try:
+        yield
+    finally:
+        _PATIENCE.reset(held)
+
+
+#: The longest pause between two questions about one waited-for job, and the share of its wait a pause may be.
+POLL_CEILING_S: Final = 600.0
+_POLL_SHARE: Final = 0.1
+
+
+def poll_after(waited_s: float, base_s: float) -> float:
+    """The pause before the next question about a job waited for since *waited_s*: *base_s*, then a tenth of the wait.
+
+    Every question is a session of its host. Measured 2026-12-27: a handful of jobs of hours, each asked about every
+    two minutes, spent the whole window, and the next submission was refused.
+    """
+    return max(base_s, min(waited_s * _POLL_SHARE, POLL_CEILING_S))
 
 
 class RateLimited(RuntimeError):
@@ -181,6 +217,20 @@ class Gate:
         return ['-o', 'ControlMaster=auto', '-o', f'ControlPath={sock.as_posix()}', '-o', f'ControlPersist={PERSIST}']
 
     def _admit(self) -> None:
+        """Take the session's slot, waiting out a full window only inside :func:`patient`.
+
+        Raises:
+            RateLimited: the window is full, for longer than the caller has the patience to wait.
+
+        """
+        until = self.clock() + _PATIENCE.get()
+        while (wait := self._slot(until)) > 0:  # slept outside the rate lock: another host's caller is not held
+            sys.stderr.write(f'hpc: {wait:.0f} s until the next session to this host is allowed; waiting\n')
+            self.sleep(wait)
+        self._admitted = True
+
+    def _slot(self, until: float) -> float:
+        """``0`` with a slot taken, else the seconds until one is free, which end by *until*."""
         limits = self.limits or limits_of()
         state = self.root / f'{self.key}.json'
         with locked(self.root / f'{self.key}.rate.lock'):
@@ -189,6 +239,8 @@ class Gate:
             stamps = [s for s in stamps if now - s < limits.window_s]
             if len(stamps) >= limits.max_per_window:
                 wait = limits.window_s - (now - stamps[0])
+                if now + wait <= until:
+                    return wait
                 msg = (
                     f'hpc ssh rate limit: the next session to this host is allowed in {wait:.0f}s '
                     f'({len(stamps)}/{limits.max_per_window} in {limits.window_s:g}s, at least '
@@ -204,7 +256,7 @@ class Gate:
                 now = self.clock()
             state.parent.mkdir(parents=True, exist_ok=True)
             state.write_text(json.dumps([*stamps, now]), encoding='utf-8')
-        self._admitted = True
+        return 0.0
 
     @contextlib.contextmanager
     def call(self, bound: float) -> Iterator[None]:

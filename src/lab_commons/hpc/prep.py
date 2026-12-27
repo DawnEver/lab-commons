@@ -56,6 +56,7 @@ from lab_commons.hpc.shell import (
     pack,
 )
 from lab_commons.hpc.slurm import Snapshot
+from lab_commons.hpc.sshgate import poll_after
 
 __all__ = [
     'INSTALLED',
@@ -102,7 +103,7 @@ class JobUnfinished(RuntimeError):
     """A job :func:`in_job` waited for did not finish by itself, or not yet."""
 
 
-#: Seconds between two questions about a job that is waited for: each is one call through the host's shared gate.
+#: The shortest pause between two questions about a waited-for job (:func:`~lab_commons.hpc.sshgate.poll_after`).
 POLL_S: Final = 60.0
 
 #: Seconds a waited-for job may stand in the queue before its caller is told and let go; the job keeps its place.
@@ -376,7 +377,7 @@ def in_job(
         if not job_id.isdigit():
             msg = f'sbatch did not return a job id for {name}: {out!r}'
             raise RuntimeError(msg)
-    waited = 0.0
+    waited, began = 0.0, time.monotonic()
     while (state := _state(run, job_id)) in _LIVE:
         if state == 'PENDING' and waited >= queue_s:
             msg = (
@@ -384,8 +385,9 @@ def in_job(
                 'keeps its place: ask again and the same job is joined'
             )
             raise JobUnfinished(msg)
-        _sleep(POLL_S)
-        waited = waited + POLL_S if state == 'PENDING' else 0.0
+        pause = poll_after(time.monotonic() - began, POLL_S)
+        _sleep(pause)
+        waited = waited + pause if state == 'PENDING' else 0.0
     said = run(f'cat {where}/job.log 2>/dev/null || true', None)
     if state != 'COMPLETED':
         cause = ' / '.join(_cause([line.strip() for line in said.splitlines() if line.strip()])) or '(empty log)'

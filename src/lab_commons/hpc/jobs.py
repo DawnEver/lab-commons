@@ -58,6 +58,7 @@ from lab_commons.hpc.run import ACTIVE
 from lab_commons.hpc.sacct import job_states, shard_states, states_with
 from lab_commons.hpc.slurm import Snapshot
 from lab_commons.hpc.span import Placement, span
+from lab_commons.hpc.sshgate import patient
 from lab_commons.hpc.topology import Lane, architecture
 from lab_commons.hpc.waiting import parse_waiting, pending_reasons, waiting_command, waiting_lines
 
@@ -439,12 +440,16 @@ def submit_job(
     token: str = '',
     journal: Journal | None = None,
 ) -> dict[str, Any]:
-    """Span, ensure, submit *items* (or only the *selected* indices of them) -- the submission record."""
+    """Span, ensure, submit *items* (or only the *selected* indices of them) -- the submission record.
+
+    A host whose session window is full is waited for (:func:`~lab_commons.hpc.sshgate.patient`), never half submitted.
+    """
     batch = selected_items(items, selected)
-    placed = _place(
-        config, batch, 0, machine.grants, machine=machine, reach=reach, ensure=ensure, stamp=stamp,
-        token=token, journal=journal,
-    )  # fmt: skip
+    with patient():
+        placed = _place(
+            config, batch, 0, machine.grants, machine=machine, reach=reach, ensure=ensure, stamp=stamp,
+            token=token, journal=journal,
+        )  # fmt: skip
     return {'stamp': stamp, 'sha': config.job.sha, 'selected': selected, 'placements': placed, 'moved': []}
 
 
