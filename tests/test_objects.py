@@ -49,7 +49,7 @@ import json, os, shutil, sys
 from pathlib import Path
 base = Path(os.environ['FAKE_RCLONE_ROOT'])
 argv = sys.argv[1:]
-at = next(i for i, a in enumerate(argv) if a in {'lsjson', 'copyto', 'deletefile', 'size'})
+at = next(i for i, a in enumerate(argv) if a in {'lsjson', 'copy', 'copyto', 'deletefile', 'size'})
 args = [a for a in argv[at:] if not a.startswith('-')]
 flags = [a for a in argv if a.startswith('--')]
 with open(base / 'calls.jsonl', 'a') as log:
@@ -75,6 +75,16 @@ elif verb == 'size':
         sys.stderr.write('directory not found'); sys.exit(3)
     held = [p.stat().st_size for p in root.rglob('*') if p.is_file()]
     print(json.dumps({'count': len(held), 'bytes': sum(held)}))
+elif verb == 'copy':
+    # rclone 1.76: with --no-traverse each listed name is asked for alone, and a missing one is skipped, exit code 0.
+    if '--no-traverse' not in flags:
+        sys.stderr.write('fake rclone: the whole store would be listed'); sys.exit(4)
+    if os.environ.get('FAKE_RCLONE_UNREACHABLE'):
+        sys.stderr.write('dial tcp: connection refused'); sys.exit(1)
+    listed = next(f.partition('=')[2] for f in flags if f.startswith('--files-from-raw='))
+    for name in Path(listed).read_text().splitlines():
+        if (source := local(args[1]) / name).is_file():
+            Path(args[2]).mkdir(parents=True, exist_ok=True); shutil.copyfile(source, Path(args[2]) / name)
 elif verb == 'copyto':
     src, dst = args[1], args[2]
     if ':' in src[2:]:
@@ -102,6 +112,7 @@ def cloud(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[tuple[str, .
     script.write_text(textwrap.dedent(_FAKE_RCLONE), encoding='utf-8')
     monkeypatch.setenv('FAKE_RCLONE_ROOT', str(root))
     monkeypatch.delenv('FAKE_RCLONE_CORRUPT', raising=False)
+    monkeypatch.delenv('FAKE_RCLONE_UNREACHABLE', raising=False)
     return (sys.executable, str(script)), root
 
 
@@ -290,6 +301,77 @@ def test_fetch_whose_bytes_mismatch_the_locked_sha_leaves_no_file(
     with pytest.raises(ArrivalMismatch, match='arrived hashing'):
         objects.fetch(SHA, dest, lock={SHA})
     assert not dest.parent.exists() or list(dest.parent.iterdir()) == []
+
+
+def _stored(root: Path, *bodies: bytes) -> list[str]:
+    """Each of *bodies* as an object the fake remote holds; their sha256s, in order."""
+    folder = root / 'bucket' / OBJECTS_PREFIX
+    folder.mkdir(parents=True, exist_ok=True)
+    named = [hashlib.sha256(body).hexdigest() for body in bodies]
+    for sha256, body in zip(named, bodies, strict=True):
+        (folder / sha256).write_bytes(body)
+    return named
+
+
+def test_several_objects_arrive_by_one_call_that_never_lists_the_store(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    rclone, root = cloud
+    bodies = (b'one', b'two', BIG)
+    named = _stored(root, *bodies, b'not asked for')[:3]
+    arrived = RcloneObjects('bucket:', rclone, CAP).fetch_all([*named, named[0]], tmp_path / 'in' / 'all', lock=named)
+    assert list(arrived) == named, 'each once, in the order asked'
+    assert [path.read_bytes() for path in arrived.values()] == list(bodies)
+    assert sorted(p.name for p in (tmp_path / 'in' / 'all').iterdir()) == sorted(named), 'nothing else arrives'
+    assert [call[0] for call in _calls(root)] == ['copy'], 'one process for all of them'
+    assert [p.name for p in (tmp_path / 'in').iterdir()] == ['all'], 'no list and no partial file is left beside'
+
+
+def test_an_object_the_store_lacks_is_absent_and_the_single_fetch_says_why(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    rclone, root = cloud
+    (held,) = _stored(root, b'held')
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    arrived = objects.fetch_all([SHA, held], tmp_path / 'all', lock={SHA, held})
+    assert list(arrived) == [held]
+    with pytest.raises(ObjectRefused, match='copyto exited'):
+        objects.fetch(SHA, tmp_path / 'big.bin', lock={SHA})
+    assert objects.fetch_all([SHA], tmp_path / 'none', lock={SHA}) == {}
+
+
+def test_one_object_arriving_with_other_bytes_refuses_the_whole_batch_and_leaves_nothing(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    rclone, root = cloud
+    named = _stored(root, b'one', b'two')
+    (root / 'bucket' / OBJECTS_PREFIX / named[1]).write_bytes(b'tampered')
+    with pytest.raises(ArrivalMismatch, match=named[1][:16]):
+        RcloneObjects('bucket:', rclone, CAP).fetch_all(named, tmp_path / 'in' / 'all', lock=named)
+    assert list((tmp_path / 'in').iterdir()) == []
+
+
+def test_a_batch_naming_one_object_the_lock_does_not_is_refused_before_the_remote_is_asked(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    rclone, root = cloud
+    named = _stored(root, b'one', b'two')
+    objects = RcloneObjects('bucket:', rclone, CAP)
+    with pytest.raises(NotLocked, match=named[1][:16]):
+        objects.fetch_all(named, tmp_path / 'all', lock=named[:1])
+    assert objects.fetch_all([], tmp_path / 'all', lock=named) == {}
+    assert _calls(root) == [], 'neither question reaches the remote'
+
+
+def test_a_batch_the_remote_refuses_is_refused_and_leaves_nothing(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rclone, root = cloud
+    named = _stored(root, b'one')
+    monkeypatch.setenv('FAKE_RCLONE_UNREACHABLE', '1')
+    with pytest.raises(ObjectRefused, match='connection refused'):
+        RcloneObjects('bucket:', rclone, CAP).fetch_all(named, tmp_path / 'in' / 'all', lock=named)
+    assert list((tmp_path / 'in').iterdir()) == []
 
 
 @pytest.mark.parametrize('sha', ['ABC', 'g' * 64, 'a' * 63])
