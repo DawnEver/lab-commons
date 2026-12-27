@@ -13,7 +13,7 @@ only the chosen item indices; an item string holding ``{run_dir}`` is bound to t
 (``<root>/jobs/<sha>/<name>-<stamp>-<n>``), so a re-submission never writes over an earlier one. ``status -c a -c b``
 reads several jobs with ONE ``sacct`` per grant; ``--watch`` polls until any line changes, prints the change and
 exits 0 -- at once when every shard is already settled, and exit :data:`PENDING` after ``--watch-minutes``.
-``gather -c <job> -o <out> --wait`` polls as ``status`` does every ``[policy] poll``, prints each
+``gather -c <job> -o <out> --wait`` polls as ``status`` does from every ``[policy] poll`` on, ever rarer, prints each
 change once (``pending: <why>`` while no login host answers), and gathers once no shard is queued or running.
 ``cancel -c a [-c b] [--pending-only]`` scancels each job's queued or running shards (only the queued ones with
 ``--pending-only``: started ones keep running) through the login host ``status`` reads by, and records them in
@@ -94,6 +94,7 @@ from lab_commons.hpc.restrict import restricted
 from lab_commons.hpc.retired import refusal
 from lab_commons.hpc.run import submit_run
 from lab_commons.hpc.shell import FULL, INCREMENTAL, RunSpec
+from lab_commons.hpc.sshgate import poll_after
 from lab_commons.hpc.tree import NotSubmitted
 from lab_commons.hpc.watch import PENDING, settle
 from lab_commons.log import emit
@@ -214,8 +215,8 @@ def _gather_when_settled(
     A shard ``sacct`` does not list yet (UNKNOWN) is waited on like a queued one; past *minutes* the wait ends in
     the named refusal, never in an empty result.
     """
-    last, polls = None, max(1, int(minutes * 60 // config.policy.poll_seconds))
-    for poll in range(polls + 1):
+    last, waited = None, 0.0
+    while True:
         found = _found(record, machine, reach)
         silent = [f'{g}: {c}' for g, c in found if isinstance(c, Unreachable)]
         summary = f'pending: {"; ".join(silent)}' if silent else '; '.join(status_lines(found))
@@ -224,8 +225,11 @@ def _gather_when_settled(
             last = summary
         if settled(found):
             return _gather(record, machine, reach, output, config.policy.file_budget)
-        if poll < polls:
-            _sleep(config.policy.poll_seconds)
+        if waited >= minutes * 60:
+            break
+        pause = min(poll_after(waited, config.policy.poll_seconds), minutes * 60 - waited)
+        _sleep(pause)
+        waited += pause
     return _not_final(found, f'no terminal state within --watch-minutes {minutes:g}')
 
 
