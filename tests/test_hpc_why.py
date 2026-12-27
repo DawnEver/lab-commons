@@ -23,10 +23,10 @@ def _words(cells: dict[str, dict[str, object]]) -> dict[str, str]:
 
 
 def test_without_a_crash_the_last_non_empty_line_is_the_reason() -> None:
-    line = pytest_item.entry_of(_report('setup', 'failed', 'Traceback\n  x\nE   ' + 'v' * 400 + '\n\n'))
+    line = pytest_item.entry_of(_report('setup', 'failed', 'Traceback\n  x\nE   ' + 'v' * 900 + '\n\n'))
     assert line is not None
     assert line['status'] == 'error'
-    assert line['reason'] == {'kind': 'setup', 'text': ('E   ' + 'v' * 400)[:300]}
+    assert line['reason'] == {'kind': 'setup', 'text': ('E   ' + 'v' * 900)[:800]}
 
 
 def test_a_passing_phase_carries_no_reason() -> None:

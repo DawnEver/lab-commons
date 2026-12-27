@@ -20,7 +20,7 @@ import pytest
 import lab_commons.hpc.config as config_module
 from lab_commons.hpc.cluster import _completed, render_script, submit, throttle
 from lab_commons.hpc.config import Cluster, Config, Cost, JobSpec, Limits, Policy, load_config
-from lab_commons.hpc.plan import Unplaceable, free_slots, make_plan, quota_slots
+from lab_commons.hpc.plan import STALL_MINUTES, Unplaceable, free_slots, make_plan, quota_slots
 from lab_commons.hpc.sacct import job_states, shard_states
 from lab_commons.hpc.slurm import parse_minutes, parse_records, parse_snapshot, parse_tres
 from lab_commons.width import fits
@@ -100,6 +100,7 @@ def test_the_plan_fits_the_shard_window_and_the_quota() -> None:
     assert plan.makespan_minutes == plan.minutes, 'the makespan is the wall, never longer'
     assert plan.shards[-1][1] == 500
     assert plan.minutes == 9
+    assert plan.stall_minutes == STALL_MINUTES, 'a disk that stands for minutes kills no short task'
     assert plan.partitions[0] == 'shortq'
     assert plan.qos == 'free'
     assert plan.throttle == len(plan.shards) <= 96
@@ -126,6 +127,7 @@ def test_an_item_priced_past_every_ceiling_gets_the_longest_wall_never_a_stuck_r
     seconds = [172_840.0] + [60.0] * 9
     plan = make_plan(10, Cost(), snap, cluster=CLUSTER, policy=Policy(), limits=Limits(), seconds=seconds)
     assert (plan.partitions, plan.minutes) == (('defq',), 2 * 24 * 60)
+    assert plan.stall_minutes == 0, 'never past what the partition grants'
     short = make_plan(10, Cost(), snap, cluster=CLUSTER, policy=Policy(), limits=Limits(), seconds=[60.0] * 10)
     assert short.minutes < 2 * 24 * 60
 

@@ -76,6 +76,7 @@ class Unplaceable(ValueError):
 __all__ = [
     'FILES_PER_RUN',
     'MIB',
+    'STALL_MINUTES',
     'SUBMIT_ROOM_SPENT',
     'Plan',
     'Unplaceable',
@@ -103,6 +104,7 @@ class Plan:
     cpus: int
     mem_mb: int
     gpus: int
+    #: The wall its longest shard is expected to need; the time limit asked adds :attr:`stall_minutes`.
     minutes: int
     shards: tuple[tuple[int, int], ...]
     throttle: int
@@ -117,6 +119,9 @@ class Plan:
     #: The longest wall (minutes) any open candidate granted when planned; ``None`` when one is unbounded or unread.
     #: A shard cut at it cannot be given more (:func:`lab_commons.hpc.records.fold`).
     top_minutes: float | None = None
+    #: What the time limit adds to :attr:`minutes`, whatever they are: :data:`STALL_MINUTES`, less where the partitions
+    #: grant less.
+    stall_minutes: int = 0
     #: The task holds its node alone (``--exclusive``); :func:`lab_commons.hpc.jobs.tiered` stamps it.
     exclusive: bool = False
     #: Each lane's CPU ids and NUMA nodes, as cpulists (``[task] lane_domains``, :mod:`lab_commons.hpc.topology`);
@@ -289,6 +294,7 @@ def make_plan(
     _, qos, chosen, minutes, _ = next((o for o in options if free_slots(snapshot, (o[0],), cost) > 0), options[0])
     partitions = tuple(o[0] for o in options if o[1] == qos and (o[4] is None or o[4] >= minutes))
     shards = tuple(chosen)
+    walls = [o[4] for o in options if o[0] in partitions and o[4] is not None]
     max_jobs = snapshot.quota.qos_max_jobs.get(qos)
     now = quota_slots(snapshot, cost, limits, remaining=True)
     throttle = min(len(shards), max(1, now), max_jobs or len(shards))
@@ -308,9 +314,15 @@ def make_plan(
         makespan_minutes=math.ceil(len(shards) / running) * minutes,
         room=now,
         top_minutes=_top(o[3] for o in open_),
+        stall_minutes=math.floor(min([STALL_MINUTES, *(wall - minutes for wall in walls)])),
         exclude_nodes=cluster.exclude_nodes,
     )
 
+
+#: How long a cluster may stand still before a running task is killed for it. The margin on a measured time multiplies
+#: it, so a task of 5 min had 12: 2026-12-26 (Ada) the shared disk stood for about ten minutes and 23 tasks died at
+#: their limit, each in an ordinary test. Asked time costs nothing; a task that ends frees it.
+STALL_MINUTES: Final = 15
 
 #: How much of an account's memory ONE item may ask: half, so an item never needs the account to be empty. Measured
 #: 2026-12-25 (Ada): an ask of 346 of 360 GB waited for every other job of the account to end.
