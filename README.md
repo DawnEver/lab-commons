@@ -82,7 +82,8 @@ The base installation is the standard library alone. Select capabilities explici
   never a silent substitution.
 
 - `lab_commons.proc` (**tier 1**) — what a BOX is doing: `system_memory()` (the one home for
-  `GlobalMemoryStatusEx` / `/proc/meminfo`), `working_set_bytes(pid)`, `pid_alive(pid)`,
+  `GlobalMemoryStatusEx` / `/proc/meminfo`), `working_set_bytes(pid)`,
+  `peak_working_set_bytes(pid)`, `pid_alive(pid)`,
   `process_tree(pid)` and `kill_process_tree(pid)`. stdlib `ctypes` only, never `psutil` — an
   optional dependency makes a ceiling that silently stops being enforced on some machines, which
   is worse than no ceiling because it is believed. Unreadable is always distinct from zero.

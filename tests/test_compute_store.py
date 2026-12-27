@@ -81,6 +81,19 @@ def test_put_then_get_is_the_same_result(tmp_path: Path) -> None:
     assert not any((tmp_path / 'store' / '.staging').iterdir())  # the install was a rename, nothing left behind
 
 
+def test_a_dead_owners_staging_goes_and_every_other_stays(tmp_path: Path) -> None:
+    home = tmp_path / 'store' / '.staging'
+    mine = ResultStore(tmp_path / 'store').staging()
+    host, pid, stamp, _ = mine.name.split('~')
+    dead = home / f'{host}~{pid}~1~of-a-recycled-pid'  # our number, another process's stamp
+    kept = [home / f'another-{host}~{pid}~1~x', home / 'a-name-of-another-form', mine]
+    for one in (dead, *kept[:2]):
+        (one / 'half').mkdir(parents=True)
+    assert stamp.isdigit()  # this box can tell a recycled number
+    fresh = ResultStore(tmp_path / 'store').staging()
+    assert sorted(home.iterdir()) == sorted([*kept, fresh])
+
+
 def test_an_identical_duplicate_is_dropped(tmp_path: Path) -> None:
     store = ResultStore(tmp_path / 'store')
     first = store.put(*staged(store, '42'))
