@@ -104,7 +104,8 @@ def session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]
         # The registry owns its name on the a11y bus (which it asks the session bus for, activating the launcher):
         # owned before any application, it is never activated -- which a dbus-broker a11y bus refuses outside systemd.
         started.append(subprocess.Popen([_registry()], stdout=subprocess.DEVNULL))
-        started.append(subprocess.Popen([_path('openbox'), '--sm-disable'], stdout=subprocess.DEVNULL))
+        manager = subprocess.Popen([_path('openbox'), '--sm-disable'], stdout=subprocess.DEVNULL)
+        started.append(manager)
 
         def managed() -> bool:
             done = subprocess.run(
@@ -112,7 +113,10 @@ def session(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]
             )
             return b'window id' in done.stdout
 
-        assert _until(managed), 'openbox never managed the display (_NET_SUPPORTING_WM_CHECK unset)'
+        # 10 s were too few on a loaded runner twice on 2026-12-27, and the failure did not say whether it still lived.
+        _until(lambda: managed() or manager.poll() is not None, 60.0)
+        state = 'still starting after 60 s' if manager.poll() is None else f'exited {manager.poll()}'
+        assert managed(), f'openbox never managed the display (_NET_SUPPORTING_WM_CHECK unset): {state}'
         yield env
     finally:
         for proc in reversed(started):
