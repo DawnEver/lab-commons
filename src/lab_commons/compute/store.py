@@ -70,10 +70,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import time
-import uuid
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -331,7 +331,8 @@ class ResultStore:
             self._swept = True
             for left in _abandoned(home):
                 shutil.rmtree(left, ignore_errors=True)
-        staged = home / f'{_owner()}{_PART}{uuid.uuid4().hex}'
+        # The owner is one process already; a longer token would only spend the path Windows allows a file.
+        staged = home / f'{_owner()}{_PART}{secrets.token_hex(4)}'
         staged.mkdir(parents=True)
         return staged
 
