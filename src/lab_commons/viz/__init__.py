@@ -491,6 +491,8 @@ class Label:
         value: the number the label states after its name, in *unit*, or ``None`` for a name alone; a
             client with *label_id* shows ``<its name> = <value in its reader's number format> <unit>``.
         unit: the unit *value* is stated in (``'mm'``, ``'deg'``), or ``None`` for a pure number.
+        rotation: how far the text is turned about its anchor, in degrees counterclockwise; the anchor is that of
+            the text as written, so a left anchor at 60 degrees leaves the point upward to the right.
 
     THE ANCHORS ARE SPELLED OUT rather than left at matplotlib's ``ha``/``va``: a two-letter name is
     one unit symbol away from a quantity, and this vocabulary is data a producer reads without the
@@ -514,6 +516,7 @@ class Label:
     label_id: str | None = None
     value: float | None = None
     unit: str | None = None
+    rotation: float = 0.0
 
 
 @dataclass(frozen=True)

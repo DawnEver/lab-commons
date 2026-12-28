@@ -197,6 +197,7 @@ def test_the_primitives_default_to_the_neutral_choice() -> None:
     assert Circle(x=0.0, y=0.0, radius=1.0).edgecolor is None
     assert Segment(x0=0.0, y0=0.0, x1=1.0, y1=1.0).arrow is False
     assert Label(x=0.0, y=0.0, text='A').halign == 'center'
+    assert Label(x=0.0, y=0.0, text='A').rotation == 0.0
     assert Label(x=0.0, y=0.0, text='A').box is False, 'a chip nobody asked for is a box on every label'
     assert Field(x=[0.0], y=[0.0], values=[1.0]).scale is None
     assert Grid(values=[[1.0]]).extent is None, 'an unstated extent means the indices are the axes'
