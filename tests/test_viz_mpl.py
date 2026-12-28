@@ -40,6 +40,7 @@ from _viz_figure import (
 from lab_commons.viz import (
     Colorbar,
     Contours,
+    DisplayArray,
     Figure,
     Frame,
     Frame3D,
@@ -560,6 +561,15 @@ def test_a_constant_carrying_round_off_is_drawn_as_a_constant(tmp_path: Path) ->
     low, high = moving.axes.get_ylim()
     assert high - low < 1e-5
     assert stated.axes.get_ylim() == (0.0, 12.0)
+
+
+def test_a_mesh_field_takes_its_triangles_as_a_display_array() -> None:
+    """An array and how a scene sends it draws as the array it holds, and it has no length of its own."""
+    renderer = viz_mpl.MplRenderer()
+    triangles = DisplayArray(np.array([[0, 1, 2], [0, 2, 3]]))
+    field = MeshField(x=[0.0, 1.0, 1.0, 0.0], y=[0.0, 0.0, 1.0, 1.0], triangles=triangles, values=np.arange(4.0))
+    renderer.frame().draw_mesh_field(field)
+    renderer.close()
 
 
 def _bar_ends(drawn: list[str], monkeypatch: pytest.MonkeyPatch) -> None:

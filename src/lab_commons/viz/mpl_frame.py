@@ -541,10 +541,11 @@ class MplFrame:
         triangle flat; a per-frame value steps the same artist's array through the frames.
         """
         scale = Scale() if field.scale is None else field.scale
+        triangles = np.asarray(field.triangles, dtype=int)
         artist = self.axes.tripcolor(
             np.asarray(field.x, dtype=float),
             np.asarray(field.y, dtype=float),
-            np.asarray(field.triangles, dtype=int),
+            triangles,
             *([field.values_at(0)] if field.at == 'node' else []),
             **({} if field.at == 'node' else {'facecolors': field.values_at(0)}),
             shading='gouraud' if field.at == 'node' else 'flat',
@@ -552,7 +553,7 @@ class MplFrame:
             vmin=scale.vmin,
             vmax=scale.vmax,
             edgecolors='none' if field.edgecolor is None else field.edgecolor,
-            rasterized=len(field.triangles) > _VECTOR_TRIANGLES,
+            rasterized=len(triangles) > _VECTOR_TRIANGLES,
         )
         count = frame_count(field.values)
         every = np.concatenate([np.ravel(field.values_at(k)) for k in range(count or 1)])
