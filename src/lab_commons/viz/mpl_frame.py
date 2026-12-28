@@ -407,6 +407,8 @@ class MplFrame:
                 fontsize=label.size,
                 ha=label.halign,
                 va=label.valign,
+                rotation=label.rotation,
+                rotation_mode='anchor',
                 bbox={'boxstyle': 'round,pad=0.3', 'facecolor': 'white', 'alpha': 0.7} if label.box else None,
             )
 

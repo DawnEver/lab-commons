@@ -292,6 +292,13 @@ def test_a_label_carries_the_id_of_its_name_and_its_value_with_unit_into_the_sce
     assert (second['label_id'], second['value'], second['unit']) == (None, None, None)
 
 
+def test_a_turned_label_carries_its_rotation_into_the_scene() -> None:
+    renderer = SceneRenderer()
+    renderer.frame().draw_labels([Label(x=0.0, y=0.0, text='along', halign='left', rotation=60.0)])
+    (verb,) = json.loads(json.dumps(scene(renderer), allow_nan=False))['frames'][0]['verbs']
+    assert verb['arguments']['labels'][0]['rotation'] == 60.0
+
+
 def test_a_scene_carries_the_page_a_figure_states_and_null_when_it_states_none() -> None:
     canvas = SceneRenderer()
     assert scene(canvas)['page'] is None
