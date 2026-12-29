@@ -179,6 +179,25 @@ def test_a_red_raises_what_a_test_is_known_to_take_and_never_lowers_it() -> None
     assert after('ok', 47.0).floors == {}
 
 
+def test_a_red_raises_the_memory_a_test_is_known_to_need_and_never_lowers_it() -> None:
+    """2026-12-29: a round of refusals taught 1 GB to a test of 5 GB, and the next round climbed back kill by kill."""
+
+    def after(status: str, peak: float) -> Measured:
+        known = Measured(part_peaks_mb={_SDM: 5200.0}, id_peaks_mb={_SDM: 9000.0})
+        stream = _stream({'id': _SDM, 'status': status, 's': 5.0}, {'done': 0, 'wall': 5.0, 'peak_mb': peak})
+        known.learn([_SDM], read_stream(stream, [_SDM]))
+        return known
+
+    assert after('rejected', 1000.0).part_peaks_mb == {_SDM: 5200.0}
+    assert after('rejected', 1000.0).id_peaks_mb == {_SDM: 9000.0}, 'it failed before it reached what killed it'
+    assert after('rejected', 6000.0).part_peaks_mb == {_SDM: 6000.0}
+    assert after('rejected', 6000.0).id_peaks_mb == {}, 'it ran in more than the 4500 MB that kill was read at'
+    assert after('ok', 1000.0).part_peaks_mb == {_SDM: 1000.0}, (
+        'PLANTED CONTROL: a pass is measured, the newer one wins'
+    )
+    assert after('ok', 1000.0).id_peaks_mb == {}
+
+
 def test_a_heavy_id_in_a_light_parametrized_file_is_priced_by_its_own_peak_floor() -> None:
     """Run 4fb97faa904f: the sdm cases of ``test_back_emf_full_matrix.py`` need 2.1-6.4 GB; the file is 1351 MB.
 
