@@ -4,7 +4,7 @@ THE ONE NARROW DOOR for cancelling Slurm jobs: a bare ``ssh`` to a login host is
 (HPC-THROUGH-THE-DOOR), so a job that must go -- a large pending ask blocking a shared account, say -- needs
 an auditable verb, not a shell.
 
-- ONE ``squeue -u <user>`` read lists that user's jobs (id, state, memory, owner, name); a row whose owner is
+- ONE ``squeue -u <user> -r`` read lists that user's jobs (id, state, memory, owner, name); a row whose owner is
   not the user is dropped again, so a foreign job is never selected.
 - ``--job`` selects by id (an array's base id selects its rows); ``--pending-over-mem`` selects only PENDING
   jobs whose memory ask (Slurm's ``%m``) exceeds that many GiB. A running or small job is never selected by
@@ -154,7 +154,8 @@ def main(
     except (_Refused, AccessRefused) as refused:
         emit(f'cancel refused: {refused}', err=True)
         return 2
-    jobs = parse(run(f'squeue -u {shlex.quote(user)} -h -o {shlex.quote(FORMAT)}', None), user)
+    # ``-r``, a row per array task: folded, a throttled array reads ``9_[61-81%1]``, which scancel refuses (2026-12-29).
+    jobs = parse(run(f'squeue -u {shlex.quote(user)} -r -h -o {shlex.quote(FORMAT)}', None), user)
     chosen = select(jobs, args.job, args.pending_over_mem)
     found = {j.id for j in chosen} | {j.id.partition('_')[0] for j in chosen}
     missing = [j for j in args.job if j not in found]
