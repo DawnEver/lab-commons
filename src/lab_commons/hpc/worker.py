@@ -37,7 +37,8 @@ Slurm (time, memory) leaves its finished items and no such line, and is re-run w
 ``{run_dir}`` IS BOUND HERE, ON THE NODE (:func:`bind`, issue #1739). The manifest keeps an item's :data:`RUN_DIR`
 token as written; the worker binds it to the manifest's own ABSOLUTE directory before the entry sees the item. A
 submit-side binding is a SHELL string (``"$LAB_ROOT"/jobs/...``) no Python entry expands: a ``Path`` of it is
-relative, so 'persistent' state landed in the node-local working directory and was lost with it.
+relative, so 'persistent' state landed in the node-local working directory and was lost with it. A test's id
+(:data:`IDS`) is a name, never a path, and is carried as written.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from lab_commons.outcomes.jsonl import append_line
 from lab_commons.outcomes.record import OUTCOME, Event
 
 __all__ = [
+    'IDS',
     'ITEM',
     'RESULTS',
     'RUN_DIR',
@@ -81,15 +83,19 @@ __all__ = [
 #: a re-submission writes under its own directory, so no ``out`` is edited by hand to keep an earlier run.
 RUN_DIR: Final = '{run_dir}'
 
+#: The key of an item's test ids, which :func:`bind` leaves alone: a parameter may BE the token, and the runner then
+#: asked for a test of another name, which ended 'the item exited 1 without reporting it' (2026-12-29).
+IDS: Final = 'ids'
+
 
 def bind(value: Any, run_dir: str) -> Any:  # noqa: ANN401 -- an item is any JSON value
-    """*value* with every :data:`RUN_DIR` in its strings replaced by *run_dir*, at any depth."""
+    """*value* with every :data:`RUN_DIR` in its strings replaced by *run_dir*, at any depth, :data:`IDS` apart."""
     if isinstance(value, str):
         return value.replace(RUN_DIR, run_dir)
     if isinstance(value, list):
         return [bind(v, run_dir) for v in value]
     if isinstance(value, dict):
-        return {k: bind(v, run_dir) for k, v in value.items()}
+        return {k: v if k == IDS else bind(v, run_dir) for k, v in value.items()}
     return value
 
 

@@ -88,3 +88,8 @@ def test_the_worker_binds_run_dir_to_the_manifests_absolute_directory(
     home = run.resolve().as_posix()
     assert seen == [{'out': f'{home}/0', 'args': [home, 3]}, {'out': '/fixed/1'}]
     assert Path(home).is_absolute()
+
+
+def test_a_test_id_that_holds_the_token_is_asked_for_under_its_own_name() -> None:
+    item = {'ids': ['t.py::test_x[{run_dir}]'], 'stream': '{run_dir}/0.jsonl'}
+    assert worker.bind(item, '/runs/1') == {'ids': item['ids'], 'stream': '/runs/1/0.jsonl'}
