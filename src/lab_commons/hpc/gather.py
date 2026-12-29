@@ -272,6 +272,7 @@ def _folded_round(
         timed_out={m for m, n in here.items() if ended.get(n) == 'TIMEOUT'},
         tops={m: band_of[n]['top_minutes'] * 60 for m, n in here.items() if band_of[n].get('top_minutes')},
         limit_mb=limits,
+        wall_ceiling_s=float(state['item_wall']['ceiling_s']),
     )
     numbered = {m: ended[n] for m, n in here.items() if n in ended}
     planned['lost'] = planned.get('lost', []) + round_losses(

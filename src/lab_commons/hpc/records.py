@@ -24,7 +24,7 @@ from typing import Any, Final
 
 from lab_commons.compute.durable import durable_write
 from lab_commons.compute.learned import Run
-from lab_commons.compute.measured import Measured
+from lab_commons.compute.measured import TIMEOUT_GROWTH, Measured
 from lab_commons.hpc.builds import ItemWall
 from lab_commons.hpc.cluster import Runner, Unreachable
 from lab_commons.hpc.grants import Machine
@@ -166,6 +166,23 @@ def _low_peak_kill(folded: dict[str, Any], limit_mb: float | None) -> tuple[int,
     return (-int(done['done']), peak) if peak < _OOM_PEAK_SHARE * limit_mb else None
 
 
+def _cut_at_wall(
+    folded: dict[str, Any], cells: dict[str, dict[str, Any]], measured: Measured, ceiling_s: float
+) -> list[list[str]]:
+    """Price each id the item runner cut at its own wall by that wall; those cut below *ceiling_s* lose their cell.
+
+    Returned alone each, to run again (:func:`fold`).
+    """
+    again: list[list[str]] = []
+    for node, line in folded['cells'].items():
+        if bound := float(line.get('bound_s') or 0.0):
+            measured.floors[node] = max(measured.floors.get(node, 0.0), bound * TIMEOUT_GROWTH)
+            if bound < ceiling_s:
+                del cells[node]
+                again.append([node])
+    return again
+
+
 def _child_killed(folded: dict[str, Any]) -> dict[str, Any]:
     """*folded* of an item that closed although Slurm killed its shard for memory: its reds are owed a run.
 
@@ -217,6 +234,7 @@ def fold(
     timed_out: Collection[int] = (),
     tops: Mapping[int, float] | None = None,
     limit_mb: Mapping[int, float] | None = None,
+    wall_ceiling_s: float = 0.0,
 ) -> tuple[list[list[str]], bool, float]:
     """Record one round's streams; return the unfinished ids, halved, whether an item was KILLED, and busy seconds.
 
@@ -260,6 +278,12 @@ def fold(
     and is never re-queued -- and a cut below it learns its floor held to that wall, never 2x past it.
     Ada 2026-10-26: two ids cut after ~1 day each learned 48 h floors, to hold defq 48 h and then retry.
 
+    A TEST CUT AT ITS OWN WALL IS PRICED BY IT AND RUNS AGAIN. The item runner's wall is a multiple of what the id was
+    measured to take, so a case made dearer is cut by the price of its older settings. The bound it passed, grown as
+    for a TIMEOUT, becomes its floor; below *wall_ceiling_s* it is no verdict yet and re-runs alone under the wall
+    that floor gives. At the ceiling it is ``TIMEOUT``. Measured 2026-12-28: nine cells of one case, of four times as
+    many steps, were cut at 441 to 825 s on two heads, learned nothing and stood unanswered.
+
     A LOW-PEAK SIGNAL IS THE TEST'S OWN CRASH. *limit_mb* maps an item to its memory limit (MB); an item a
     signal closed outside a TIMEOUT shard, that Slurm did not call OUT_OF_MEMORY, at a peak under
     ``_OOM_PEAK_SHARE`` of that limit is a decided ``REJECTED`` cell of kind ``killed`` (signal and peak) for
@@ -267,8 +291,7 @@ def fold(
     A red of an item whose CHILD the OOM killer took is no red, and re-runs with more memory (:func:`_folded`).
     """
     pending: list[list[str]] = []
-    limits = oom_mb or {}
-    hogs = alone or {}
+    limits, hogs = oom_mb or {}, alone or {}
     killed = False
     folds = _folded(items, streams, shards, limits)
     spent = _killed_after(folds, shards, walls)
@@ -278,6 +301,7 @@ def fold(
         group = item['ids']
         cells.update({node: _plain(line) for node, line in folded['cells'].items()})
         measured.learn(group, folded, allowed_mb=limits.get(index))
+        pending += _cut_at_wall(folded, cells, measured, wall_ceiling_s)
         rest = [n for n in group if n not in folded['cells']]
         signaled = folded['done'] is not None and int(folded['done'].get('done', 0)) < 0
         if folded['done'] is not None and not signaled:

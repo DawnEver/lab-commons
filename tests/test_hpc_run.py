@@ -22,7 +22,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import ClassVar, Final
+from typing import Any, ClassVar, Final
 
 import pytest
 
@@ -31,7 +31,7 @@ from lab_commons.compute.measured import MEASURED_GROWTH, OOM_GROWTH, Measured, 
 from lab_commons.config import CONFIG_ENV
 from lab_commons.envkey import env_key
 from lab_commons.hpc import __main__ as cli
-from lab_commons.hpc import artifact, shell, watch
+from lab_commons.hpc import artifact, pytest_item, shell, watch
 from lab_commons.hpc import cluster as cluster_module
 from lab_commons.hpc import records as record_module
 from lab_commons.hpc import run as run_module
@@ -1847,6 +1847,34 @@ def test_a_timeout_at_the_longest_ceiling_is_final_and_names_the_wall() -> None:
     assert pending == [['h.py::hung'], ['h.py::after']], 'a shortq cut gets its retry at a longer wall'
     assert 'h.py::hung' not in cells
     assert measured.floors == {'h.py::hung': 1440 * 60.0}
+
+
+def test_a_test_cut_at_its_own_wall_is_priced_by_it_and_runs_again_until_the_ceiling(tmp_path: Path) -> None:
+    """2026-12-28: cells priced by a case's older settings were cut at 441 s on two heads and never answered."""
+    node, wall = 'h.py::dear', ItemWall()
+
+    def cut(bound: float, measured: Measured) -> tuple[list[list[str]], dict[str, dict[str, Any]]]:
+        stream = tmp_path / 's.jsonl'
+        stream.unlink(missing_ok=True)
+        pytest_item._timed_out(str(stream), 0, node, bound)
+        with stream.open('a', encoding='utf-8') as out:
+            out.write(json.dumps({'item': 0, 'done': 1, 'wall': bound, 'peak_mb': 100.0}) + '\n')
+        cells: dict[str, dict[str, Any]] = {}
+        pending, killed, _ = fold(
+            [{'ids': [node, 'h.py::ok']}], {0: stream.read_text(encoding='utf-8')}, cells, measured, shards=[(0, 1)],
+            walls=[bound], wall_ceiling_s=wall.ceiling_s,
+        )  # fmt: skip
+        assert not killed
+        return pending, cells
+
+    measured = Measured(durations={node: 44.1})
+    pending, cells = cut(441.0, measured)  # the ids after it of the item are PENDING cells of their own
+    assert pending == [[node]]
+    assert node not in cells, 'no verdict yet'
+    assert wall.bound(max(measured.durations[node], measured.floors[node])) == wall.ceiling_s
+    pending, cells = cut(wall.ceiling_s, measured)
+    assert pending == []
+    assert cells[node]['status'] == 'timeout'
 
 
 def test_a_timeout_below_the_top_learns_a_floor_held_to_the_top() -> None:
