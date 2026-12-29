@@ -604,9 +604,13 @@ class _Watch:
 
 
 def _timed_out(target: str, index: int, node: str, bound: float) -> None:
-    """Record *node* as a TIMEOUT cell, its reason naming the bound -- and no seconds (:func:`read_stream`)."""
+    """Record *node* as a TIMEOUT cell, its reason naming the bound -- and no seconds (:func:`read_stream`).
+
+    ``bound_s`` is what the test is now known to take at least (:func:`lab_commons.hpc.records.fold`).
+    """
     reason = f'timeout after {bound:g}s (per-test wall; process tree killed)'
-    _write(target, index, {'id': node, 'status': 'timeout', 'reason': {'kind': 'timeout', 'text': reason}})
+    cell = {'id': node, 'status': 'timeout', 'reason': {'kind': 'timeout', 'text': reason}, 'bound_s': bound}
+    _write(target, index, cell)
 
 
 def _supervise(
