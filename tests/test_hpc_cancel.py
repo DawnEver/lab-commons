@@ -93,15 +93,16 @@ def test_a_non_numeric_job_id_is_refused() -> None:
 
 
 def test_an_array_job_is_selected_by_its_base_id() -> None:
-    queue = FakeQueue('200_[1-8]|PENDING|300G|me|arr\n301_3|RUNNING|300G|me|arr\n')
+    queue = FakeQueue('200_7|PENDING|300G|me|arr\n200_8|PENDING|300G|me|arr\n301_3|RUNNING|300G|me|arr\n')
     assert _cancel(['--job', '200'], queue) == 0
-    assert queue.cancelled() == ["scancel -u me '200_[1-8]'"]
+    assert queue.cancelled() == ['scancel -u me 200_7 200_8']
+    assert ' -r ' in queue.commands[0], 'a folded row of a throttled array is no id scancel takes'
 
 
 def test_the_queue_is_read_for_that_user_only() -> None:
     queue = FakeQueue()
     _cancel(['--job', '101', '--dry-run'], queue)
-    assert queue.commands == ["squeue -u me -h -o '%i|%T|%m|%u|%j'"]
+    assert queue.commands == ["squeue -u me -r -h -o '%i|%T|%m|%u|%j'"]
 
 
 def test_the_verb_is_a_door_of_the_hpc_entry_point() -> None:
