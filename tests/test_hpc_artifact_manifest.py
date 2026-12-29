@@ -88,6 +88,20 @@ def test_an_artifact_that_does_not_unpack_says_why_and_what_is_free_where_a_full
         assert '-- that volume: ' in said
 
 
+def test_an_unpack_that_fails_at_length_still_says_why(tmp_path: Path) -> None:
+    """2026-12-29: tar named every file a full volume refused, and the script ended in its own message, exit 141."""
+    _artifact(tmp_path, tamper=False)
+    slurm = tmp_path / 'slurm-0.log'
+    head = [f'export LAB_ROOT={_msys(tmp_path / "root")} TMPDIR={_msys(tmp_path)} SLURM_JOB_ID=7']
+    full = 'tar() { seq -f "tar: ./file-%.0f: Cannot write: No space left on device" 1 20000; return 2; }'
+    died = _sh(tmp_path, ['set -eo pipefail', *head, f'SLURM_LOG={_msys(slurm)}', 'LAB_EXIT_CLEANUP=:', full,
+                          *enter_lines(SHA), 'echo entered'])  # fmt: skip
+    assert (died.returncode, died.stdout) == (3, '')
+    said = slurm.read_text(encoding='utf-8')
+    assert 'file-1: Cannot write: No space left on device' in said
+    assert 'file-3:' not in said, 'its first words, not all of them'
+
+
 def test_a_build_reuses_a_matching_artifact_and_removes_a_tampered_one(tmp_path: Path) -> None:
     good = _artifact(tmp_path / 'good', tamper=False)
     kept = _sh(tmp_path, [f'A={_msys(good)}', *reuse_lines()])
