@@ -15,6 +15,11 @@ most files a file may share a process with since a process of several was killed
 A newer measurement replaces an older one; nothing is averaged, because the code under test changed between
 the two. A finished id drops its floors: its duration and peak are now known.
 
+A RED TEACHES NO SHORTER TEST. A test that failed ended where it failed, so its seconds are a lower bound of what it
+takes: they raise its duration and never lower it, and leave a floor above them standing. Measured 2026-12-29 (Ada): a
+round in which every case refused at its first step taught 47 s to a test that takes 857 s, and the next round's wall,
+ten times that, killed it at 473 s.
+
 A KILLED WALL IS NO OVERHEAD. Measured 2026-10-30 (run 4fb97faa904f): an item OOM-killed 498 s into one id booked
 the 498 s as its file's overhead, which :meth:`Measured.killed` then subtracted as explained, so the id learned a
 38.3 s floor; its retry was sized at minutes and 7 of the round's 8 failures were TIMEOUTs. Only an item that
@@ -194,10 +199,8 @@ class Measured:
         allowed (the limit over the safety) when Slurm said OUT_OF_MEMORY: its need exceeds it, so the floor grows
         from the larger of the read and that peak.
         """
-        self.durations.update(folded['seconds'])
-        for node in folded['seconds']:
-            self.floors.pop(node, None)
-            self.id_peaks_mb.pop(node, None)
+        for node, took in folded['seconds'].items():
+            self._timed(node, took, passed=folded.get('cells', {}).get(node, {}).get('status', 'ok') == 'ok')
         done = folded['done']
         if done is None or not ids:
             return
@@ -223,6 +226,13 @@ class Measured:
         # a process of several files measures no part: it only replaces what an older one said
         parts = ids if len(files) == 1 else [node for node in ids if node in self.part_peaks_mb]
         self.part_peaks_mb.update(dict.fromkeys(parts, float(peak)))
+
+    def _timed(self, node: str, took: float, *, passed: bool) -> None:
+        """*node* ended after *took* seconds: its duration when it *passed*, a lower bound when it failed there."""
+        self.durations[node] = took if passed else max(took, self.durations.get(node, 0.0))
+        if passed or self.floors.get(node, 0.0) <= took:
+            self.floors.pop(node, None)
+        self.id_peaks_mb.pop(node, None)
 
     def _killed_peak(self, node: str, need: float) -> None:
         """Floor a LONE killed id's *need* (MB) on itself alone; never lower a floor.

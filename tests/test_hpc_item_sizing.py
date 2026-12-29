@@ -161,6 +161,24 @@ def test_a_finished_item_still_learns_its_true_overhead() -> None:
     assert measured.overheads == {file_of(_SDM): pytest.approx(498.0 - 453.1, rel=1e-12, abs=1e-9)}
 
 
+def test_a_red_raises_what_a_test_is_known_to_take_and_never_lowers_it() -> None:
+    """2026-12-29: a round that refused at once taught 47 s to a test of 857 s; its next wall killed it at 473 s."""
+
+    def after(status: str, seconds: float) -> Measured:
+        known = Measured(durations={_SDM: 857.0}, floors={_SDM: 473.0})
+        stream = _stream({'id': _SDM, 'status': status, 's': seconds}, {'done': 0, 'wall': seconds, 'peak_mb': 9.0})
+        known.learn([_SDM], read_stream(stream, [_SDM]))
+        return known
+
+    for red in ('rejected', 'error'):
+        assert after(red, 47.0).durations == {_SDM: 857.0}
+        assert after(red, 47.0).floors == {_SDM: 473.0}, 'a kill said it takes longer than this red ran'
+        assert after(red, 900.0).durations == {_SDM: 900.0}
+        assert after(red, 900.0).floors == {}
+    assert after('ok', 47.0).durations == {_SDM: 47.0}, 'PLANTED CONTROL: a pass is measured, the newer one wins'
+    assert after('ok', 47.0).floors == {}
+
+
 def test_a_heavy_id_in_a_light_parametrized_file_is_priced_by_its_own_peak_floor() -> None:
     """Run 4fb97faa904f: the sdm cases of ``test_back_emf_full_matrix.py`` need 2.1-6.4 GB; the file is 1351 MB.
 
