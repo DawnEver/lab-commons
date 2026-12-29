@@ -259,6 +259,8 @@ def enter_lines(sha: str, fmt: str = TARBALL, python: str = 'python') -> tuple[s
 
     An artifact that does not unpack is said with tar's first words and what its volume has free, in Slurm's own log
     too: the task's log lies on that same volume, and on a full one only tar's last line got through (2026-12-27).
+    Its words are read to their end: a reader that stops after two lines ends the script itself under ``pipefail``,
+    before it says anything (measured 2026-12-29: 14 of 14 tasks of one node ended within 7 s, every log empty).
 
     The scratch's removal JOINS the task script's exit cleanup (:data:`~lab_commons.hpc.cluster.EXIT_CLEANUP`)
     instead of setting a trap: a trap here would replace the one that keeps a failed task's tail.
@@ -267,7 +269,7 @@ def enter_lines(sha: str, fmt: str = TARBALL, python: str = 'python') -> tuple[s
         'ART="${TMPDIR:-/tmp}/lab-artifact-${SLURM_JOB_ID}"',
         f'{EXIT_CLEANUP}="${{{EXIT_CLEANUP}:-:}}; rm -rf \\"\\$ART\\""',
         f'bad=$(mkdir -p "$ART" 2>&1 && tar -xzf {artifact_path(sha, fmt)} -C "$ART" 2>&1) || {{',
-        f'  said="artifact {sha} did not unpack into $ART: $(printf %s "$bad" | head -n 2 | tr "\\n" " ")"',
+        f'  said="artifact {sha} did not unpack into $ART: $(printf %s "$bad" | sed -n 1,2p | tr "\\n" " ")"',
         '  free() { df "$1" "${ART%/*}" 2>&1 | tail -n 1 || true; }',
         '  said="$said-- that volume: $(free -hP); its inodes: $(free -iP)"',
         '  echo "$said" >> "${SLURM_LOG:-/dev/null}"; echo "$said" >&2 || true; exit 3',
