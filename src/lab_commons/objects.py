@@ -25,6 +25,11 @@ Every byte is re-hashed where it arrives, both ways: an upload is read back and 
 :meth:`RcloneObjects.fetch_all` is that for many objects in ONE rclone process: a process per object costs about a
 second each, whatever the object weighs.
 
+WHAT ARRIVED ONCE IS ASKED ONCE. The store bills by the request and a download is three of them, so the declared store
+keeps a copy of each object it fetched in the machine home (:data:`HELD`), for every process of the account, and
+serves the next fetch from it, re-hashed like an arrival; a copy that hashes otherwise is dropped and fetched anew.
+:meth:`RcloneObjects.verify` always reads the store itself.
+
 WHICH store is the family's fact (``[storage] objects``): :func:`declared_objects` derives it, with the machine's
 pinned rclone (:func:`rclone_exe`, under :func:`lab_commons.home.pinned_bin`) and the config dev-lab renders
 (:data:`RCLONE_CONFIG`) -- so a product needs no dev-lab import. Either absent is refused by name with its door
@@ -38,10 +43,12 @@ stored ONCE under ``objects/<sha[:2]>/<sha>``; :func:`unpack` re-hashes every by
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -60,6 +67,7 @@ from lab_commons.temp import TEMP_PREFIX
 
 __all__ = [
     'CAPACITY',
+    'HELD',
     'LOCK_PATHS',
     'MANIFEST',
     'OBJECTS_PREFIX',
@@ -105,6 +113,8 @@ OBJECTS_PREFIX: Final = 'sha256'
 SCRATCH_PREFIX: Final = 'scratch'
 #: Where dev-lab's ``storage render`` writes this machine's rclone remotes (owner-only, outside every repo).
 RCLONE_CONFIG: Final = Path('~/.config/lab-commons/rclone.conf')
+#: Where the machine home's ``cache`` keeps the objects that arrived, each under its sha256: disposable.
+HELD: Final = 'objects'
 #: The lock files that name objects by sha256, as git pathspecs of a checkout (the first at any depth).
 LOCK_PATHS: Final = (':(glob)**/references.lock', 'tests/baselines.lock', 'migration/baselines.lock')
 #: A case's slimmed vendor reference files and their conversion into the family's format: stored first.
@@ -224,12 +234,14 @@ class RcloneObjects:
     """The store of lock-named objects on an rclone remote, content-addressed, capped and re-hashed.
 
     *remote* is the family's ``<remote>:<path>``; *rclone* the argv of the pinned rclone plus its ``--config=``
-    (:func:`declared_objects` builds both); *cap* the bytes *remote* may hold in total (``[storage] objects_cap``).
+    (:func:`declared_objects` builds both); *cap* the bytes *remote* may hold in total (``[storage] objects_cap``);
+    *held* the folder a fetched object is kept in and served from, none for a store asked at every fetch.
     """
 
     remote: str
     rclone: Sequence[str]
     cap: int | None
+    held: Path | None = None
 
     def __post_init__(self) -> None:
         """Refuse an unnamed rclone and a cap that is not a positive size."""
@@ -298,6 +310,40 @@ class RcloneObjects:
         finally:
             partial.unlink(missing_ok=True)
         return dest
+
+    def _from_held(self, sha256: str, dest: Path) -> bool:
+        """Whether *dest* now holds the kept copy of *sha256*; one that hashes otherwise is dropped, never served."""
+        if self.held is None or not (kept := self.held / sha256).is_file():
+            return False
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=f'.{dest.name}.', suffix='.part', dir=dest.parent)
+        os.close(fd)
+        partial = Path(name)
+        try:
+            with contextlib.suppress(OSError):  # another process dropped it: the store is asked
+                shutil.copyfile(kept, partial)
+            if file_sha256(partial) != sha256:
+                with contextlib.suppress(OSError):
+                    kept.unlink()
+                return False
+            partial.replace(dest)
+        finally:
+            partial.unlink(missing_ok=True)
+        return True
+
+    def _keep(self, sha256: str, arrived: Path) -> None:
+        """Keep a copy of the verified file *arrived*; a full or read-only disk costs the copy, never the fetch."""
+        if self.held is None:
+            return
+        with contextlib.suppress(OSError):
+            self.held.mkdir(parents=True, exist_ok=True)
+            fd, name = tempfile.mkstemp(prefix=f'.{sha256[:16]}.', suffix='.part', dir=self.held)
+            os.close(fd)
+            try:
+                shutil.copyfile(arrived, name)
+                Path(name).replace(self.held / sha256)
+            finally:
+                Path(name).unlink(missing_ok=True)
 
     def measured(self) -> int:
         """The bytes *remote* holds NOW, every key under it counted (whatever its prefix or storage tier)."""
@@ -384,14 +430,17 @@ class RcloneObjects:
             self._arrived(self.key(sha256), sha256, Path(scratch) / 'object')
 
     def fetch(self, sha256: str, dest: Path, *, lock: Collection[str]) -> Path:
-        """Download the object a lock names by *sha256* to the file *dest*, re-hashed.
+        """Bring the object a lock names by *sha256* to the file *dest*, re-hashed; from :attr:`held` once it arrived.
 
         Raises:
             NotLocked: *lock* (the sha256s the caller's lock names) does not name *sha256*; the remote is not asked.
             ArrivalMismatch: the bytes that arrived do not hash to *sha256*; no file is left.
 
         """
-        return self._arrived(self._locked(sha256, lock), sha256, dest)
+        key = self._locked(sha256, lock)
+        if not self._from_held(sha256, dest):
+            self._keep(sha256, self._arrived(key, sha256, dest))
+        return dest
 
     def fetch_all(self, sha256s: Collection[str], folder: Path, *, lock: Collection[str]) -> dict[str, Path]:
         """Download the objects a lock names by *sha256s* into *folder*, each as ``<hex>`` and re-hashed, by one rclone.
@@ -414,14 +463,18 @@ class RcloneObjects:
         folder.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=f'.{folder.name}.', dir=folder.parent) as staging:
             listed, landed = Path(staging) / 'asked.txt', Path(staging) / OBJECTS_PREFIX
-            listed.write_text(''.join(f'{sha256}\n' for sha256 in asked), encoding='utf-8', newline='\n')
-            # --no-traverse asks for each listed name alone: without it rclone lists every object the store holds.
-            self._run(
-                'copy', '--no-traverse', *_BATCH, f'--files-from-raw={listed}', self.at(OBJECTS_PREFIX), str(landed)
-            )
+            wanted = [sha256 for sha256 in asked if not self._from_held(sha256, landed / sha256)]
+            listed.write_text(''.join(f'{sha256}\n' for sha256 in wanted), encoding='utf-8', newline='\n')
+            if wanted:
+                # --no-traverse asks for each listed name alone: without it rclone lists every object the store holds.
+                self._run(
+                    'copy', '--no-traverse', *_BATCH, f'--files-from-raw={listed}', self.at(OBJECTS_PREFIX), str(landed)
+                )
             arrived = [sha256 for sha256 in asked if (landed / sha256).is_file()]
             for sha256 in arrived:
                 self._rehash(landed / sha256, self.key(sha256), sha256)
+            for sha256 in set(wanted) & set(arrived):
+                self._keep(sha256, landed / sha256)
             folder.mkdir(exist_ok=True)
             return {sha256: (landed / sha256).replace(folder / sha256) for sha256 in arrived}
 
@@ -433,7 +486,8 @@ def declared_objects(
 
     A product passes nothing: the pinned :func:`rclone_exe` and the rendered :data:`RCLONE_CONFIG` are resolved
     here. dev-lab's reach door passes the *rclone* it names and the *config* it just rendered (its ``--to``).
-    Reach is not proven here: ``python -m dev_lab.dev.storage check <remote>`` lists the remote.
+    Reach is not proven here: ``python -m dev_lab.dev.storage check <remote>`` lists the remote. The store resolved
+    here keeps what it fetched under :data:`HELD`; one given its *rclone* or *config* is the caller's and keeps nothing.
 
     Raises:
         RcloneAbsent: no *rclone* given and the pinned one is not placed.
@@ -443,6 +497,7 @@ def declared_objects(
     declared = _storage.declared() if declared is None else declared
     if declared.objects is None:
         return None
+    held = _home.part('cache') / HELD if rclone is None and config is None else None
     argv = (str(rclone_exe()),) if rclone is None else tuple(rclone)
     if config is None:
         config = RCLONE_CONFIG.expanduser()
@@ -452,7 +507,7 @@ def declared_objects(
                 f'(then `python -m dev_lab.dev.storage check {declared.objects_remote}`)'
             )
             raise ConfigUnrendered(msg)
-    return RcloneObjects(declared.objects, (*argv, f'--config={config.expanduser()}'), declared.objects_cap)
+    return RcloneObjects(declared.objects, (*argv, f'--config={config.expanduser()}'), declared.objects_cap, held)
 
 
 # --- PACK AND UNPACK (v1 ruling D125 F7) -------------------------------------------------------------------------

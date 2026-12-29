@@ -16,6 +16,7 @@ from lab_commons import home, hostenv
 from lab_commons.compute.store import ArrivalMismatch
 from lab_commons.objects import (
     CAPACITY,
+    HELD,
     OBJECTS_PREFIX,
     RAW_INPUT,
     RCLONE_CONFIG,
@@ -303,6 +304,51 @@ def test_fetch_whose_bytes_mismatch_the_locked_sha_leaves_no_file(
     assert not dest.parent.exists() or list(dest.parent.iterdir()) == []
 
 
+def _downloads(root: Path) -> int:
+    return sum(1 for call in _calls(root) if call[0] in {'copy', 'copyto'} and '--immutable' not in call)
+
+
+def test_what_arrived_once_is_served_from_the_kept_copy_and_the_store_is_not_asked_again(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    """Another process of the account is another store object over the same folder; a batch asks for the rest alone."""
+    rclone, root = cloud
+    named = _stored(root, b'one', b'two')
+    first = RcloneObjects('bucket:', rclone, CAP, tmp_path / 'held').fetch(named[0], tmp_path / 'a', lock=named)
+    again = RcloneObjects('bucket:', rclone, CAP, tmp_path / 'held')
+    assert again.fetch(named[0], tmp_path / 'deep' / 'b', lock=named).read_bytes() == first.read_bytes() == b'one'
+    assert _downloads(root) == 1
+    assert sorted(again.fetch_all(named, tmp_path / 'all', lock=named)) == sorted(named)
+    assert _downloads(root) == 2, 'the batch asked for the object no copy is kept of'
+    again.fetch_all(named, tmp_path / 'all2', lock=named)
+    assert _downloads(root) == 2, 'nothing is left to ask'
+    again.verify(named[0])
+    assert _downloads(root) == 3, 'verify reads the store itself'
+    assert sorted(p.name for p in (tmp_path / 'held').iterdir()) == sorted(named), 'no partial file stays'
+
+
+def test_a_kept_copy_that_hashes_otherwise_is_fetched_anew_and_the_lock_still_rules(
+    tmp_path: Path, cloud: tuple[tuple[str, ...], Path]
+) -> None:
+    rclone, root = cloud
+    (sha256,) = _stored(root, b'one')
+    objects = RcloneObjects('bucket:', rclone, CAP, tmp_path / 'held')
+    objects.fetch(sha256, tmp_path / 'a', lock={sha256})
+    (tmp_path / 'held' / sha256).write_bytes(b'torn')
+    assert objects.fetch(sha256, tmp_path / 'b', lock={sha256}).read_bytes() == b'one'
+    assert (tmp_path / 'held' / sha256).read_bytes() == b'one'
+    with pytest.raises(NotLocked):
+        objects.fetch(sha256, tmp_path / 'c', lock={'0' * 64})
+
+
+def test_a_copy_that_cannot_be_kept_costs_no_fetch(tmp_path: Path, cloud: tuple[tuple[str, ...], Path]) -> None:
+    rclone, root = cloud
+    (sha256,) = _stored(root, b'one')
+    (tmp_path / 'held').write_bytes(b'a file where the folder belongs')
+    objects = RcloneObjects('bucket:', rclone, CAP, tmp_path / 'held')
+    assert objects.fetch(sha256, tmp_path / 'a', lock={sha256}).read_bytes() == b'one'
+
+
 def _stored(root: Path, *bodies: bytes) -> list[str]:
     """Each of *bodies* as an object the fake remote holds; their sha256s, in order."""
     folder = root / 'bucket' / OBJECTS_PREFIX
@@ -467,6 +513,7 @@ def test_the_declared_store_carries_the_family_cap_the_pinned_rclone_and_the_ren
     assert (objects.remote, objects.cap) == ('bucket:vault', 20 * 1024**3)
     assert objects.rclone == (str(exe), f'--config={conf}'), 'every call reads the rendered config, never a default'
     assert conf.is_relative_to(machine)
+    assert objects.held == home.part('cache') / HELD, 'one folder for every process of the account'
 
 
 def test_an_absent_pinned_rclone_is_refused_with_its_door_even_on_path(
@@ -498,6 +545,7 @@ def test_explicit_rclone_and_config_are_the_caller_s(tmp_path: Path) -> None:
     objects = declared_objects(_family(), rclone=('fake',), config=conf)
     assert objects is not None
     assert objects.rclone == ('fake', f'--config={conf}')
+    assert objects.held is None, 'a store the caller names keeps nothing in the machine home'
 
 
 def test_an_undeclared_store_is_none_and_resolves_nothing(machine: Path) -> None:
