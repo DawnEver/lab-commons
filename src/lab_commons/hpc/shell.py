@@ -141,7 +141,7 @@ TASK_CARGO_DEBUG: Final = (
     'CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"'
 )
 
-#: The per-file collector's name on the cluster (:mod:`lab_commons.hpc.collect`).
+#: The collector's name on the cluster (:mod:`lab_commons.hpc.collect`).
 COLLECT_MODULE: Final = 'lab_ci_collect'
 
 
@@ -169,6 +169,9 @@ class RunSpec:
     #: in the prep. Empty: pytest.
     entry: str = ''
     items: str = ''
+    #: ``(marker, seconds)``: an id carrying *marker* whose learned time is over *seconds* is set aside, not run, and
+    #: named in the record's ``awaiting`` (:func:`lab_commons.hpc.run.set_aside`). ``None`` sets nothing aside.
+    awaiting: tuple[str, float] | None = None
 
     def __post_init__(self) -> None:
         """A run is bound to a full commit id, never to a branch name that moves under it."""
@@ -526,8 +529,8 @@ def collect_command(spec: RunSpec, *, also: str = '') -> str:
     (:mod:`lab_commons.hpc.entry_item`).
 
     One expression, because pytest keeps only the last ``-m`` -- a second one would silently drop the first.
-    When ``collect`` is paths only, the per-file cache (:mod:`lab_commons.hpc.collect`) recollects only the
-    files whose content changed; any option in it falls back to one plain ``pytest --collect-only``.
+    When ``collect`` is paths only, a tree collected before answers from its cache
+    (:mod:`lab_commons.hpc.collect`); any option in it falls back to one plain ``pytest --collect-only``.
     """
     head = f'cd {run_tree(spec.sha)} && {ENV} && '
     if spec.entry:

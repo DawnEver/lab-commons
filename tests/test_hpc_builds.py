@@ -1,4 +1,4 @@
-"""Cluster build reuse keyed by declared inputs, and the per-file collection cache.
+"""Cluster build reuse keyed by declared inputs, and the collection cache.
 
 The collector is exercised by REALLY running it (git + pytest in a temporary repository), because what it
 saves is a pytest call: a fake could not show which files it collected again.
@@ -155,33 +155,43 @@ def _collect(repo: Path, cache: Path) -> list[str]:
     return out.read_text(encoding='utf-8').splitlines()
 
 
-def test_only_files_whose_content_changed_are_collected_again(repo: Path, tmp_path: Path) -> None:
+def test_one_tree_is_collected_once_and_any_change_of_it_collects_again(repo: Path, tmp_path: Path) -> None:
     _commit(
         repo,
         {
-            'tests/test_a.py': 'def test_one():\n    pass\n',
-            'tests/test_b.py': 'def test_two():\n    pass\n',
-            'tests/test_broken.py': 'import nowhere_at_all\n',
+            'tests/a/test_rule.py': RULES,
+            'tests/a/rules.txt': 'A',
+            'tests/b/test_rule.py': RULES,
+            'tests/b/rules.txt': 'B',
             # its own [tool.pytest.ini_options] anchors the inner rootdir: the test's tmp may lie inside a checkout
-            'pyproject.toml': '[project]\nname = "x"\n[tool.pytest.ini_options]\n',
+            'pyproject.toml': '[project]\nname = "x"\n[tool.pytest.ini_options]\naddopts = "--import-mode=importlib"\n',
         },
     )
     cache = tmp_path / 'cache'
-    first = _collect(repo, cache)
-    assert 'tests/test_a.py::test_one' in first
-    assert 'tests/test_b.py::test_two' in first
-    assert any(line.startswith('ERROR tests/test_broken.py') for line in first)
-    [store] = cache.iterdir()  # ONE file per key: {blob id: ids}
-    entries = json.loads(store.read_text(encoding='utf-8'))
-    assert len(entries) == 2, 'a file that failed to collect is never cached'
-    entries[_git(repo, 'rev-parse', 'HEAD:tests/test_a.py')] = ['tests/test_a.py::from_the_cache']
-    store.write_text(json.dumps(entries), encoding='utf-8')
-    _commit(repo, {'tests/test_b.py': 'def test_three():\n    pass\n'})
-    second = _collect(repo, cache)
-    assert 'tests/test_a.py::from_the_cache' in second, 'an unchanged file is answered from the cache'
-    assert 'tests/test_b.py::test_three' in second, 'a changed file is collected again'
-    _commit(repo, {'tests/conftest.py': ''})
-    assert 'tests/test_a.py::test_one' in _collect(repo, cache), 'a conftest change re-keys every file'
+    both = ['tests/a/test_rule.py::test_rule[A]', 'tests/b/test_rule.py::test_rule[B]']
+    assert _collect(repo, cache) == both
+    [store] = cache.iterdir()  # ONE file per tree
+    assert _collect(repo, cache) == both, 'two directories holding one same test file keep their own ids'
+    store.write_text(json.dumps(['tests/a/test_rule.py::from_the_cache']), encoding='utf-8')
+    assert _collect(repo, cache) == ['tests/a/test_rule.py::from_the_cache'], 'the same tree is answered from the cache'
+    _commit(repo, {'tests/b/rules.txt': 'B C'})
+    assert _collect(repo, cache) == [*both, 'tests/b/test_rule.py::test_rule[C]'], 'the data an id comes from moved'
+    kept = len(list(cache.iterdir()))
+    _commit(repo, {'tests/test_broken.py': 'import nowhere_at_all\n'})
+    assert _collect(repo, cache)[-1].startswith('ERROR tests/test_broken.py')
+    assert len(list(cache.iterdir())) == kept, 'a tree that failed to collect is never cached'
+
+
+#: A test file whose parameters are its directory's data, as two directories may hold it word for word.
+RULES: Final = """from pathlib import Path
+
+import pytest
+
+
+@pytest.mark.parametrize('rule', Path(__file__).with_name('rules.txt').read_text().split())
+def test_rule(rule):
+    pass
+"""
 
 
 GIT_DEPENDENT: Final = PYPROJECT.replace(

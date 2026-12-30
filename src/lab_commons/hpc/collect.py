@@ -1,16 +1,18 @@
-"""Collect node ids PER TEST FILE, reusing what an earlier commit collected for a file with the same content.
+"""Collect the node ids of a tree, reusing what an earlier run collected from the SAME tree.
 
 Shipped to the cluster as ``<root>/serve/bin/lab_ci_collect.py`` and run there with the tree's venv, in the
 tree. STANDARD LIBRARY ONLY: it must run under whatever ``lab_commons`` the tested project pins.
 
-A key's ids live in ONE file, ``<cache>/<global key>.json`` (``{blob id: ids}``, replaced atomically): a
-file is an HPC resource, and one file per test file per key measured ~1 M files on one account. The
-GLOBAL key hashes the caller's seed (the build keys, the marker expression), ``pyproject.toml`` and every
-``conftest.py`` -- what can change the ids of a file whose own content did not change. Only files without
-a cached entry are collected, in ONE pytest call; a file that failed to collect is reported and never
-cached. Which keys stay is retention's (``collect-over-budget``, :mod:`dev_lab.dev.retentionplan`). The output is
-``pytest --collect-only -q``'s own shape (ids, then ``ERROR <file>`` lines), written to ``--out`` -- the
-caller ``cat``s it -- so the reader is unchanged.
+THE KEY IS THE WHOLE TREE: every tracked path with its content, the paths asked for, the marker expression and the
+caller's seed (the build keys). A test's ids come from its parameters, which are read from data, rule tables and the
+source as much as from the test file. INCIDENT 2026-12-29: ids were kept per test file under its content alone, and
+six directories holding one same ``test_*.py`` over their own rule tables shared one entry, so the last one's ids
+answered for all: 60 rules were not run and no round said so. A tree nobody collected yet costs a few minutes.
+
+A key's ids live in ONE file, ``<cache>/<key>.json``, replaced atomically: a file is an HPC resource. A collection
+with an error is reported and never cached. Which keys stay is retention's (``collect-over-budget``,
+:mod:`dev_lab.dev.retentionplan`). The output is ``pytest --collect-only -q``'s own shape (ids, then
+``ERROR <file>`` lines), written to ``--out`` -- the caller ``cat``s it -- so the reader is unchanged.
 
 Test files are the tracked ``test_*.py`` / ``*_test.py`` under the given paths (all when none given).
 """
@@ -28,8 +30,6 @@ from pathlib import Path, PurePosixPath
 import lab_commons.launch as _door
 
 __all__ = ['main']
-
-_GLOBAL = ('pyproject.toml',)
 
 
 def _tracked() -> dict[str, str]:
@@ -60,10 +60,10 @@ class RunFailed(Exception):
     """The collection run failed as a whole; carries pytest's last stderr line."""
 
 
-def _collect(stale: list[str], marker: list[str]) -> tuple[dict[str, list[str]], list[str]]:
-    """One ``pytest --collect-only`` over *stale*: ids per file (every stale file present) and ERROR lines."""
+def _collect(tests: list[str], marker: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """One ``pytest --collect-only`` over *tests*: ids per file (every file present) and ERROR lines."""
     argv = [sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'no:cacheprovider', '--color=no']
-    argv += ['-rE', '--continue-on-collection-errors', *marker, *stale]
+    argv += ['-rE', '--continue-on-collection-errors', *marker, *tests]
     env = {k: v for k, v in os.environ.items() if k != 'PYTEST_ADDOPTS'}  # the ERROR summary is the protocol
     done = _door.run(argv, capture_output=True, text=True, encoding='utf-8', check=False, env=env)
     if done.returncode in _RUN_FAILED:
@@ -71,7 +71,7 @@ def _collect(stale: list[str], marker: list[str]) -> tuple[dict[str, list[str]],
         msg = f'pytest exit {done.returncode}: {tail[-1] if tail else "no output"}'
         raise RunFailed(msg)
     text = done.stdout
-    fresh: dict[str, list[str]] = {path: [] for path in stale}
+    fresh: dict[str, list[str]] = {path: [] for path in tests}
     # Both shapes pytest prints for a file that failed to import: the summary line and the section header.
     named = [m.group(1) for m in re.finditer(r'(?m)^(?:ERROR |_+ ERROR collecting )(\S+)', text)]
     errors = [f'ERROR {path}' for path in dict.fromkeys(named)]
@@ -88,35 +88,26 @@ def main(argv: list[str]) -> int:
     cache, seed = Path(opts[opts.index('--cache') + 1]), opts[opts.index('--key') + 1]
     marker = ['-m', opts[opts.index('-m') + 1]] if '-m' in opts else []
     files = _tracked()
-    shared = sorted(f'{p} {o}' for p, o in files.items() if p in _GLOBAL or PurePosixPath(p).name == 'conftest.py')
-    key = hashlib.sha256('\n'.join([seed, *marker, *shared]).encode('utf-8')).hexdigest()[:24]
+    tree = sorted(f'{path} {blob}' for path, blob in files.items())
+    key = hashlib.sha256('\n'.join([seed, *marker, *roots, '', *tree]).encode('utf-8')).hexdigest()[:24]
     store = cache / f'{key}.json'
     try:
-        known: dict[str, list[str]] = json.loads(store.read_text(encoding='utf-8'))
+        lines: list[str] = json.loads(store.read_text(encoding='utf-8'))
     except OSError, ValueError:
-        known = {}
-    tests = [p for p in files if _is_test(p) and _under(p, roots)]
-    found = {path: known[files[path]] for path in tests if files[path] in known}
-    stale = [path for path in tests if path not in found]
-    errors: list[str] = []
-    if stale:
+        tests = [path for path in files if _is_test(path) and _under(path, roots)]
         try:
-            fresh, errors = _collect(stale, marker)
+            found, errors = _collect(tests, marker) if tests else ({}, [])
         except RunFailed as exc:
             Path(opts[opts.index('--out') + 1]).write_text(
                 f'ERROR collection run failed -- {exc}' + chr(10), encoding='utf-8'
             )
             return 1
-        failed = {line[len('ERROR ') :].split(' - ', 1)[0].strip() for line in errors}
-        for path, ids in fresh.items():
-            found[path] = ids
-            if path not in failed and path in files:
-                known[files[path]] = ids
-        cache.mkdir(parents=True, exist_ok=True)
-        part = store.with_name(f'{store.name}.{os.getpid()}.tmp')
-        part.write_text(json.dumps(known), encoding='utf-8')
-        part.replace(store)  # a concurrent collector of the same key loses at most its own additions
-    lines = [node for path in tests for node in found.get(path, ())] + errors
+        lines = [node for path in tests for node in found[path]] + errors
+        if not errors:
+            cache.mkdir(parents=True, exist_ok=True)
+            part = store.with_name(f'{store.name}.{os.getpid()}.tmp')
+            part.write_text(json.dumps(lines), encoding='utf-8')
+            part.replace(store)
     Path(opts[opts.index('--out') + 1]).write_text(''.join(f'{line}\n' for line in lines), encoding='utf-8')
     return 0
 
