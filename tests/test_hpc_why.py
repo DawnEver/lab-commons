@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -138,7 +137,7 @@ def test_a_failure_without_a_message_carries_only_its_crash_line_and_a_long_one_
     assert len(long['reason']['text'].splitlines()[1]) == 800
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux sets the memory mark of a process back')
+@pytest.mark.linux
 def test_a_small_test_after_a_large_one_says_its_own_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     inner = tmp_path / 'test_inner.py'
     inner.write_text(
