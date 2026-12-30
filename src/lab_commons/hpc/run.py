@@ -128,6 +128,7 @@ __all__ = [
     'prep_active',
     'save_state',
     'selected',
+    'set_aside',
     'shares_home',
     'submit_round',
     'submit_run',
@@ -452,8 +453,10 @@ def submit_run(
             'only': None if spec.only is None else sorted(spec.only),
             'resources': list(spec.vocabulary.resources),
             'entry': spec.entry,
+            'awaiting_over_s': spec.awaiting[1] if spec.awaiting else None,
         },
         'handed': {},
+        'awaiting': {},
         'cells': {},
         'measured': Measured.of(history or {}).record(),
         'priced': spec.builds.priced_floors,  # the commit's declared floors; only a plan reads them (planned)
@@ -515,6 +518,26 @@ def selected(ids: list[str], errored: list[str], only: Iterable[str] | None) -> 
     return [n for n in ids if n in named or n.split('::', 1)[0] in named], [p for p in errored if p in files]
 
 
+def set_aside(state: Mapping[str, Any], marked: Iterable[str]) -> dict[str, float]:
+    """``{id: learned seconds}`` of the *marked* ids this run does not run: each awaits its reference and is long.
+
+    A result nothing judges yet is worth its time only when somebody asks for it: an id is set aside when its learned
+    time -- what it took, or the least a cut run of it held -- is over the run's bound (``RunSpec.awaiting``). One
+    without a learned time runs, and so learns it; one the run names itself (``RunSpec.only``) runs. The marker is the
+    tested repo's and is read at every collection, so an id whose reference arrived is back by itself.
+    """
+    over = state['prep_job'].get('awaiting_over_s')
+    if over is None:
+        return {}
+    learned, named = state['measured'], set(state['prep_job']['only'] or ())
+    took = {
+        node: max(learned['durations'].get(node, 0.0), learned['floors'].get(node, 0.0))
+        for node in marked
+        if node not in named
+    }
+    return {node: seconds for node, seconds in sorted(took.items()) if seconds > over}
+
+
 def plan_first_round(
     state: dict[str, Any],
     runners: dict[tuple[str, ...], Runner],
@@ -530,7 +553,8 @@ def plan_first_round(
     that names no hash, or an empty collection. *carry*, given the env key the build reported, names the cells
     earlier runs of THAT env hold for ids whose cell cannot have changed (``{node: (plain cell, origin sha, run
     sha)}``, :func:`dev_lab.dev.forgecarry.carry_from`). Those of the ids collected here are recorded with their
-    origin in ``carried`` and never submitted. The caller saves the state.
+    origin in ``carried`` and never submitted; nor is an id :func:`set_aside`, named in ``awaiting``. The caller
+    saves the state.
     """
     prep = state['prep_job']
     account = tuple(prep['account'])
@@ -570,6 +594,8 @@ def plan_first_round(
         node: held for node, held in offered.items() if node in present and node not in cells and node not in handed
     }
     cells.update({node: held[0] for node, held in taken.items()})
+    marked = present.intersection(parse_ids(said.get('awaiting', ''))).difference(cells, handed)
+    awaiting = set_aside(state, marked)
     state.update(
         {
             'system': told.get('platform', ''),
@@ -578,11 +604,12 @@ def plan_first_round(
             'python': told.get('python', ''),
             'prep': {**state['prep'], **parse_times(said['built']), **parse_times(collected)},
             'handed': handed,
+            'awaiting': awaiting,
             'cells': cells,
             'carried': {node: held[1] for node, held in taken.items()},
         }
     )
-    files = group_items([node for node in ids if node not in handed and node not in taken])
+    files = group_items([node for node in ids if not (node in handed or node in taken or node in awaiting)])
     measured = planned(state)
 
     def band(ids: list[str]) -> int:
@@ -595,7 +622,7 @@ def plan_first_round(
         # the bar, so a file that crosses it DURING the run is left out of that peak too (job_measured)
         state['heavy_bar_gb'] = None if ceiling_gb is None else ceiling_gb * HEAVY_SHARE
         pending = measured.pack(files, cost, item_seconds(policy), band, alone=heavy)
-        if not pending:  # every id was carried or handed: the record needs no job
+        if not pending:  # every id was carried, handed or set aside: the record needs no job
             state['record'] = record_of(state, grant.slurm_account)
             return
         submit_round(state, pending, runners=runners, snapshots=same_cluster, machine=machine, cost=cost, policy=policy)

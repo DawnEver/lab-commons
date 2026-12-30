@@ -82,7 +82,8 @@ __all__ = [
 #: The stamp a finished keyed build leaves in its directory (:func:`lab_commons.hpc.shell.keyed_build`).
 INSTALLED: Final = '.lab-ci-installed'
 
-#: The prep's steps, in order: each one's output is ``<prep_dir>/<step>.txt``; ``also-<i>`` follow ``collected``.
+#: The prep's steps, in order: each one's output is ``<prep_dir>/<step>.txt``; ``also-<i>``, then ``awaiting``, follow
+#: ``collected``.
 STEPS: Final = ('needs', 'fetch', 'built', 'collected')
 
 #: Whose ``.prep`` record names the account's last prep that had an env to build, whatever its key.
@@ -195,6 +196,8 @@ def prep_script(spec: RunSpec, plan: Plan, *, name: str) -> str:
     lines += _step('collected', collect_command(spec))
     for index, marker in enumerate(() if spec.entry else spec.vocabulary.resources):
         lines += _step(f'also-{index}', collect_command(spec, also=marker))
+    if spec.awaiting and not spec.entry:
+        lines += _step('awaiting', collect_command(spec, also=spec.awaiting[0]))
     lines += ['echo ok > "$P/done.txt"']
     return '\n'.join(lines) + '\n'
 

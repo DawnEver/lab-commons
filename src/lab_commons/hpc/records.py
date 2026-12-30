@@ -73,6 +73,7 @@ _STATE_KEYS: Final = (
     'rounds',
     'cells',
     'handed',
+    'awaiting',
     'carried',
 )
 

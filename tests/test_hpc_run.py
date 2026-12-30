@@ -58,7 +58,7 @@ from lab_commons.hpc.records import (
     stream_sources,
     write_record,
 )
-from lab_commons.hpc.run import OOM_ROUNDS, RETRIES, NoRoom, load_state, submit_run
+from lab_commons.hpc.run import OOM_ROUNDS, RETRIES, NoRoom, load_state, set_aside, submit_run
 from lab_commons.hpc.shards import balance
 from lab_commons.hpc.shell import (
     BUILD_FAILED,
@@ -626,6 +626,7 @@ class FakeRunCluster:
         self.prep = ''  # the prep job's script, as shipped
         self.packed = False  # a pack of the commit was shipped
         self.steps: list[str] = []  # the prep steps that ran
+        self.awaiting: tuple[str, ...] = ()  # the ids carrying the marker of an awaited reference
         self.queue_prep = ''  # what squeue says of the prep job ('' once it left Slurm)
 
     def __call__(self, command: str, stdin: str | None = None) -> str:
@@ -693,6 +694,8 @@ class FakeRunCluster:
                 f'resolved={RESOLVED}\n'
             )
         if '--collect-only' in command or 'lab_ci_collect.py --cache' in command:
+            if '(awaits)' in command:
+                return ''.join(f'{node}\n' for node in self.awaiting)
             if '(win)' in command:
                 return 'tests/w.py::t\n'
             if self.collected is not None:
@@ -766,13 +769,20 @@ def _launch(
     return load_state(spec.sha, spec.part, machine, {g.account: connect(g) for g in machine.grants})[0]
 
 
-def _submit(fake: FakeRunCluster, prep: PrepAsk | None = None, **kw: object) -> dict:
+def _submit(
+    fake: FakeRunCluster,
+    prep: PrepAsk | None = None,
+    *,
+    awaiting: tuple[str, float] | None = None,
+    **kw: object,
+) -> dict:
     """*prep*: the declared prep ask, the family default unless the test's grant can only hold a smaller one."""
     spec = RunSpec(
         sha=SHA,
         repo_url='https://g/r.git',
         builds=Builds(install='true', env_key='k1', prep=prep or PrepAsk()),
         vocabulary=Vocabulary(('win',)),
+        awaiting=awaiting,
     )
     return _launch(spec, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, stamp='t0', **kw)
 
@@ -2360,6 +2370,32 @@ def test_a_run_whose_every_id_is_carried_writes_its_record_without_a_job() -> No
     assert not fake.manifests, 'nothing was submitted'
     assert state['rounds'] == []
     assert _gather(fake) == state['record']
+
+
+def _awaiting(learned: dict[str, float], *, only: list[str] | None = None, over: float | None = 300.0) -> dict:
+    state = {'prep_job': {'awaiting_over_s': over, 'only': only}, 'measured': {'durations': learned, 'floors': {}}}
+    return set_aside(state, ['t::long', 't::short', 't::new'])
+
+
+def test_a_long_id_awaiting_its_reference_is_set_aside_and_any_other_runs() -> None:
+    learned = {'t::long': 900.0, 't::short': 20.0, 't::judged': 5000.0}
+    assert _awaiting(learned) == {'t::long': 900.0}, 'a short one runs, and one never timed runs to learn its time'
+    assert _awaiting(learned, only=['t::long']) == {}, 'named, it runs'
+    assert _awaiting(learned, only=['t']) == {'t::long': 900.0}, 'its file named is not the id named'
+    assert _awaiting(learned, over=None) == {}, 'a run that sets nothing aside runs all'
+
+
+def test_a_set_aside_id_is_never_submitted_and_the_record_counts_it_apart() -> None:
+    fake = FakeRunCluster()
+    fake.awaiting = ('tests/a.py::t1', 'tests/a.py::t2', 'tests/b.py::t3')
+    history = {'durations': {'tests/a.py::t1': 900.0, 'tests/a.py::t2': 900.0}}
+    carry = {'tests/a.py::t2': (OK_CELL, A_SHA, A_SHA)}
+    record = _run(fake, awaiting=('awaits', 300.0), history=history, carry=lambda _env: carry)
+    submitted = {node for item in fake.manifests[0]['items'] for node in item['ids']}
+    assert submitted == {'tests/b.py::t3', 'tests/b.py::t4', 'tests/b.py::t5'}
+    assert record['awaiting'] == {'tests/a.py::t1': 900.0}
+    assert 'tests/a.py::t1' not in record['cells'], 'not run is never an answer'
+    assert record['carried'] == {'tests/a.py::t2': A_SHA}, 'an answer an earlier run holds still stands'
 
 
 def test_the_writer_writes_every_key_the_reader_requires() -> None:
