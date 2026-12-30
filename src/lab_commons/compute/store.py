@@ -106,6 +106,9 @@ __all__ = [
 
 #: The lookup log's file name under the store root: one JSONL line per :meth:`ResultStore.lookup`.
 LOOKUPS: Final = 'lookups.jsonl'
+#: How often :meth:`ResultStore.facts` reads a file another thread is installing, and the wait between reads (s).
+_FACTS_READS: Final = 5
+_FACTS_READ_WAIT = 0.05
 #: Where the store keeps each looked-up unit's facts, by engine-and-entry lineage, to name what a miss changed.
 _FACTS: Final = '.facts'
 #: Each lineage directory's facts as last read in this process, with the directory mtime they were read at: a
@@ -434,11 +437,18 @@ class ResultStore:
     def facts(self, unit_hash: str) -> bytes | None:
         """The facts of the unit keyed *unit_hash* as this store keeps them: the canonical bytes its key hashes.
 
-        Kept by :meth:`lookup` (``<root>/.facts/``); ``None`` when no lookup of that unit happened here or the bytes no
-        longer hash to *unit_hash*. A caller proving what a unit declared (its inputs, a citation) reads them here.
+        Kept by :meth:`lookup` (``<root>/.facts/``); ``None`` when no lookup of that unit happened here, or the bytes no
+        longer hash to *unit_hash*. They are written without fsync, so a power loss can leave ``None`` for a unit
+        looked up before it: a caller proving what a unit declared (its inputs, a citation) looks the unit up again or
+        refuses, and never sends a result onward without them. A file another thread is installing refuses a Windows
+        reader for a moment: it is read again (:data:`_FACTS_READS`), never answered ``None``.
+
+        Raises:
+            PermissionError: the file stayed unreadable over every read.
+
         """
         for held in (self.root / _FACTS).glob(f'*/{unit_hash}.json'):
-            data = held.read_bytes()
+            data = _read_installed(held)
             if hashlib.sha256(data).hexdigest() == unit_hash:
                 return data
         return None
@@ -472,9 +482,10 @@ class ResultStore:
         return seen, whole
 
     def _remember(self, unit_hash: str, facts: Mapping[str, object]) -> None:
-        """Keep *unit_hash*'s facts for a later miss to compare against.
+        """Keep *unit_hash*'s facts for a later miss to compare against, and for :meth:`facts` to read back.
 
-        A regenerable diagnostic, never a result: written whole but not fsynced (a power loss costs one miss reason).
+        Written whole but not fsynced: a power loss costs one miss reason, and :meth:`facts` then answers ``None``,
+        which its caller meets by looking the unit up again or refusing -- never by sending a result without them.
         """
         lineage = self._lineage(facts)
         seen, whole = self._seen(lineage)
@@ -709,6 +720,16 @@ def _writable_then_retry(remove: Any, path: str, _: BaseException) -> None:  # n
     """Clear a read-only file's attribute (Windows refuses its removal with WinError 5) and remove it again."""
     Path(path).chmod(0o700)
     remove(path)
+
+
+def _read_installed(held: Path) -> bytes:
+    """*held*'s bytes, read again while another thread's install refuses a Windows reader (:data:`_FACTS_READS`)."""
+    for _ in range(_FACTS_READS - 1):
+        try:
+            return held.read_bytes()
+        except PermissionError:
+            time.sleep(_FACTS_READ_WAIT)
+    return held.read_bytes()
 
 
 def _changed(facts: Mapping[str, Any], other: Mapping[str, Any]) -> list[str]:

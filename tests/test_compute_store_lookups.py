@@ -202,3 +202,27 @@ def test_a_looked_up_units_facts_are_read_back_as_the_bytes_its_key_hashes(tmp_p
     assert held is not None
     assert hashlib.sha256(held).hexdigest() == identity.key
     assert store.facts('0' * 64) is None
+
+
+def test_a_facts_file_being_installed_is_read_once_the_installer_lets_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses reading a file another thread is installing: facts() retries, never answers None for it."""
+    store = ResultStore(tmp_path / 'store')
+    unit = _unit()
+    store.lookup(unit, {})
+    key = unit.identity({}).key
+    refusals = [PermissionError(13, 'being installed', key)] * 2
+    real = Path.read_bytes
+
+    def installing(self: Path) -> bytes:
+        if self.name == f'{key}.json' and refusals:
+            raise refusals.pop()
+        return real(self)
+
+    monkeypatch.setattr(Path, 'read_bytes', installing)
+    monkeypatch.setattr(store_module, '_FACTS_READ_WAIT', 0.0)
+    held = store.facts(key)
+    assert held is not None
+    assert hashlib.sha256(held).hexdigest() == key
+    assert not refusals
