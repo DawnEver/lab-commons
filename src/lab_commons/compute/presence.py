@@ -244,8 +244,12 @@ def _find(tool: str, check: Check, home: Path | None, at: str) -> tuple[str, Pat
     if home is not None and check.within is not None:
         found = check.within(home)
         if found is None:
-            door = f'correct [dev.vendors] home for {tool} in hosts-config, then re-render the machine file'
-            return Evidence('find: declared home', f'nothing under the declared home {home}: {door}', at)
+            looked = f' (looked for {" or ".join(check.home_layout)})' if check.home_layout else ''
+            door = (
+                f'correct [dev.vendors] home for {tool} in hosts-config to a directory holding '
+                f'{"one of them" if looked else "it"}, then re-render the machine file'
+            )
+            return Evidence('find: declared home', f'nothing under the declared home {home}{looked}: {door}', at)
         return found
     try:
         found = check.find()

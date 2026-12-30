@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final
 
 import pytest
 
-from lab_commons.compute import toolchecks
+from lab_commons.compute import presence, toolchecks
 from lab_commons.compute.toolchecks import ANSYS_ENGINES, CHECKS, ansys_find, ansys_release
 
 ADA = 'ANSYS/2025R1/v251'
+NOW: Final = datetime(2026, 12, 30, 12, tzinfo=UTC)
 
 #: (engine, the file a Linux cluster module puts on PATH, relative to its release root).
 LINUX_MODULE = [
@@ -41,9 +45,7 @@ def _plant(root: Path, rel: str) -> Path:
 def _no_standard_installs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(toolchecks, 'ANSYS_INSTALLS', {'linux': (str(tmp_path / 'none'),), 'windows': ()})
     engine = toolchecks.ANSYS_ENGINES['lsdyna']  # this host's own LS-DYNA Suite is not a planted install
-    monkeypatch.setitem(
-        toolchecks.ANSYS_ENGINES, 'lsdyna', toolchecks.AnsysEngine(engine.on_path, engine.in_release, {}, engine.env)
-    )
+    monkeypatch.setitem(toolchecks.ANSYS_ENGINES, 'lsdyna', replace(engine, elsewhere={}))
 
 
 def test_each_engine_is_checked_under_the_serving_repos_resource_name() -> None:
@@ -152,11 +154,9 @@ def test_lsdyna_smoke_fails_when_the_solver_binary_is_not_executable(
 
 
 def test_windows_finds_the_ls_dyna_suite_and_reads_its_release(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    suites = {'windows': ((str(tmp_path), 'LS-DYNA Suite*/lsdyna/lsdyna_[sd]p.e'),)}
+    suites = {'windows': ((str(tmp_path), toolchecks.LSDYNA_SUITE_DIRS),)}
     engine = toolchecks.ANSYS_ENGINES['lsdyna']
-    monkeypatch.setitem(
-        toolchecks.ANSYS_ENGINES, 'lsdyna', toolchecks.AnsysEngine(engine.on_path, engine.in_release, suites)
-    )
+    monkeypatch.setitem(toolchecks.ANSYS_ENGINES, 'lsdyna', replace(engine, elsewhere=suites, env=()))
     exe = _plant(tmp_path / 'LS-DYNA Suite R16.1', 'lsdyna/lsdyna_dp.e')
     assert ansys_find('lsdyna', platform='win32', environ={'PATH': ''})() == ('install dir', exe)
     assert ansys_release(exe) == ('install path', 'R16.1')
@@ -188,12 +188,51 @@ def test_a_variable_naming_no_file_is_not_a_find(monkeypatch: pytest.MonkeyPatch
 
 def test_the_student_suite_dir_is_found_without_the_variable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     engine = toolchecks.ANSYS_ENGINES['lsdyna']
-    suites = {'windows': tuple((str(tmp_path), glob) for glob in toolchecks.LSDYNA_SUITE_GLOBS)}
-    student = toolchecks.AnsysEngine(engine.on_path, engine.in_release, suites, engine.env)
-    monkeypatch.setitem(toolchecks.ANSYS_ENGINES, 'lsdyna', student)
+    suites = {'windows': ((str(tmp_path), toolchecks.LSDYNA_SUITE_DIRS),)}
+    monkeypatch.setitem(toolchecks.ANSYS_ENGINES, 'lsdyna', replace(engine, elsewhere=suites))
     _plant(tmp_path, 'LS-DYNA Suite R16.1 Student/lsdyna/ls-dyna_smp_d_R14.1.1s_1-gef50e1efb1_winx64_ifort190.exe')
     exe = _plant(tmp_path, STUDENT_SUITE)
     assert ansys_find('lsdyna', platform='win32', environ={'PATH': ''})() == ('install dir', exe)
+
+
+def test_a_declared_suite_home_is_found_by_the_home_probe(tmp_path: Path) -> None:
+    """A declared home that IS a standalone LS-DYNA Suite holds no ``v<NNN>``: its own layout is searched there.
+
+    MEASURED on a consumer host: the probe searched only ``v<NNN>/ansys/bin/winx64/lsdyna*.exe`` under the
+    Suite home and refused an installed solver.
+    """
+    home = tmp_path / 'LS-DYNA Suite R16.1 Student'
+    exe = _plant(home, 'lsdyna/ls-dyna_smp_d_R16.1_winx64.exe')
+    check = replace(CHECKS['lsdyna'], within=toolchecks.ansys_within('lsdyna', platform='win32'))
+    one = presence.probe('lsdyna', check, None, now=NOW, home=home)
+    assert one.present, one.evidence
+    assert (one.evidence[0].source, one.evidence[0].value) == ('find: declared home', str(exe))
+    assert (one.evidence[1].source, one.evidence[1].value) == ('version: install path', 'R16.1')
+
+
+def test_a_declared_release_home_still_wins_over_a_suite_layout(tmp_path: Path) -> None:
+    home = tmp_path / 'ANSYS Inc'
+    released = _plant(home, 'v251/ansys/bin/winx64/lsdyna_dp.exe')
+    _plant(home, 'lsdyna/ls-dyna_smp_d_R16.1_winx64.exe')
+    assert toolchecks.ansys_within('lsdyna', platform='win32')(home) == ('declared home', released)
+
+
+def test_a_declared_home_holding_no_engine_names_that_home_and_both_layouts(tmp_path: Path) -> None:
+    """The refusal names the home actually searched and what was looked for under it: a release, or a Suite."""
+    home = tmp_path / 'ANSYS Student'
+    home.mkdir()
+    check = replace(
+        CHECKS['lsdyna'],
+        within=toolchecks.ansys_within('lsdyna', platform='win32'),
+        home_layout=toolchecks.ansys_layout('lsdyna', platform='win32'),
+    )
+    one = presence.probe('lsdyna', check, None, now=NOW, home=home)
+    assert not one.present
+    said = one.evidence[-1].value
+    assert f'under the declared home {home}' in said
+    assert 'v<NNN>/ansys/bin/winx64/lsdyna*.exe' in said
+    assert all(glob in said for glob in toolchecks.LSDYNA_SUITE_GLOBS), said
+    assert toolchecks.CHECKS['lsdyna'].home_layout == toolchecks.ansys_layout('lsdyna')
 
 
 # --- ngspice: its console binary carries no Windows file version, but names its release -----------------------------
