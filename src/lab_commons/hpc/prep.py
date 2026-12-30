@@ -114,7 +114,7 @@ QUEUE_S: Final = 3600.0
 _sleep = time.sleep
 
 
-#: How far past its declared memory an environment job killed for memory is resubmitted: 24 GiB asks 48, then 96.
+#: How far past its declared memory a build killed for memory is resubmitted: 24 GiB asks 48, then 96.
 OOM_PREP_GROWTH: Final = 4.0
 
 
@@ -362,6 +362,10 @@ def in_job(
     the login node, which only takes the script and answers a short question every :data:`POLL_S` seconds. A job of
     that name still queued or running is JOINED, never doubled, so a caller cut off asks again and loses nothing.
 
+    A job KILLED FOR MEMORY is submitted again with twice what it asked, up to :data:`OOM_PREP_GROWTH` times *ask* and
+    never past *grant*'s ceiling, as an environment job is (:func:`submit_env_prep`): a job's artifact was killed at
+    64 GiB and every ask of it failed the same way until a person raised the declaration (2026-12-30).
+
     Raises:
         PrepUnsatisfiable: no ceiling of *grant* holds *ask*.
         JobUnfinished: it still waits after *queue_s*, or it ended in another way than by itself; its log is named.
@@ -369,36 +373,56 @@ def in_job(
     """
     where = f'{JOBS}/{name}'
     queued = run(f'squeue -h --me -n {shlex.quote(name)} -o %i', None).split()
-    if queued:
-        job_id = queued[0]
-    else:
-        lines = [*_head(_planned(run, ask, [grant]), name, 'job.log'), 'bash job.sh < /dev/null']
-        run(f'{REQUIRE_ROOT} && mkdir -p {where} && cat > {where}/job.sh', script + '\n')
-        run(f'cat > {where}/job.sbatch', '\n'.join(lines) + '\n')
-        out = run(f'cd {where} && rm -f job.log && sbatch --parsable job.sbatch', None)
-        job_id = out.strip().split(';')[0]
-        if not job_id.isdigit():
-            msg = f'sbatch did not return a job id for {name}: {out!r}'
-            raise RuntimeError(msg)
+    job_id = queued[0] if queued else _submitted(script, run, _planned(run, ask, [grant]), name)
+    while True:
+        state = _ended(run, job_id, f'Slurm job {job_id} ({name}) of {grant.name}', queue_s)
+        said = run(f'cat {where}/job.log 2>/dev/null || true', None)
+        if state == 'COMPLETED':
+            return said
+        cause = ' / '.join(_cause([line.strip() for line in said.splitlines() if line.strip()])) or '(empty log)'
+        killed_gb = _asked_gb(run, f'{where}/job.sbatch') if state == 'OUT_OF_MEMORY' else 0.0
+        msg = (
+            f'Slurm job {job_id} ({name}) of {grant.name} ended {state}'
+            f'{f" at {killed_gb:g} GiB" if killed_gb else ""}; its log $LAB_ROOT/jobs/{name}/job.log: {cause}'
+        )
+        if not 0.0 < killed_gb * 2 <= ask.mem_gb * OOM_PREP_GROWTH:
+            raise JobUnfinished(msg)
+        try:
+            plan = _planned(run, replace(ask, mem_gb=killed_gb * 2), [grant])
+        except PrepUnsatisfiable as ceiling:
+            msg = f'{msg} -- and twice that memory: {ceiling}'
+            raise JobUnfinished(msg) from ceiling
+        job_id = _submitted(script, run, plan, name)
+
+
+def _submitted(script: str, run: Runner, plan: Plan, name: str) -> str:
+    """The id of the job *name* running the shell *script* on *plan*, just submitted from its own directory."""
+    where = f'{JOBS}/{name}'
+    lines = [*_head(plan, name, 'job.log'), 'bash job.sh < /dev/null']
+    run(f'{REQUIRE_ROOT} && mkdir -p {where} && cat > {where}/job.sh', script + '\n')
+    run(f'cat > {where}/job.sbatch', '\n'.join(lines) + '\n')
+    out = run(f'cd {where} && rm -f job.log && sbatch --parsable job.sbatch', None)
+    job_id = out.strip().split(';')[0]
+    if not job_id.isdigit():
+        msg = f'sbatch did not return a job id for {name}: {out!r}'
+        raise RuntimeError(msg)
+    return job_id
+
+
+def _ended(run: Runner, job_id: str, called: str, queue_s: float) -> str:
+    """The Slurm state *job_id* ended in, waited for; :class:`JobUnfinished` once it stood *queue_s* in the queue."""
     waited, began = 0.0, time.monotonic()
     while (state := _state(run, job_id)) in _LIVE:
         if state == 'PENDING' and waited >= queue_s:
             msg = (
-                f'Slurm job {job_id} ({name}) of {grant.name} still waits for a node after {waited / 60:.0f} min; it '
-                'keeps its place: ask again and the same job is joined'
+                f'{called} still waits for a node after {waited / 60:.0f} min; it keeps its place: ask again and the '
+                'same job is joined'
             )
             raise JobUnfinished(msg)
         pause = poll_after(time.monotonic() - began, POLL_S)
         _sleep(pause)
         waited = waited + pause if state == 'PENDING' else 0.0
-    said = run(f'cat {where}/job.log 2>/dev/null || true', None)
-    if state != 'COMPLETED':
-        cause = ' / '.join(_cause([line.strip() for line in said.splitlines() if line.strip()])) or '(empty log)'
-        msg = (
-            f'Slurm job {job_id} ({name}) of {grant.name} ended {state}; its log $LAB_ROOT/jobs/{name}/job.log: {cause}'
-        )
-        raise JobUnfinished(msg)
-    return said
+    return state
 
 
 def _state(run: Runner, job_id: str) -> str:
@@ -481,7 +505,7 @@ def submit_env_prep(
     last = run(f'cat {shlex.quote(where)}/job 2>/dev/null || true', None).strip()
     if last.isdigit() and (failed := _failed(run, last, where)) is not None:
         under = run(f'cat {shlex.quote(where)}/kit 2>/dev/null || true', None).strip()
-        killed_gb = _asked_gb(run, where) if failed.startswith('OUT_OF_MEMORY') else 0.0
+        killed_gb = _asked_gb(run, f'{shlex.quote(where)}/prep.sbatch') if failed.startswith('OUT_OF_MEMORY') else 0.0
         if 0.0 < killed_gb * 2 <= ask.mem_gb * OOM_PREP_GROWTH:
             ask = replace(ask, mem_gb=max(ask.mem_gb, killed_gb * 2))
             why = f'job {last} killed for memory at {killed_gb:g} GiB: '
@@ -506,11 +530,9 @@ def submit_env_prep(
     return f'{why}submitted job {job_id}'
 
 
-def _asked_gb(run: Runner, where: str) -> float:
-    """The memory in GiB the last job of *where* asked, off its own ``prep.sbatch``; 0 when it names none."""
-    asked = re.search(
-        r'^#SBATCH --mem=(\d+)M$', run(f'cat {shlex.quote(where)}/prep.sbatch 2>/dev/null || true', None), re.MULTILINE
-    )
+def _asked_gb(run: Runner, sbatch: str) -> float:
+    """The memory in GiB a job asked, off its script *sbatch* (a path as the shell reads it); 0: it names none."""
+    asked = re.search(r'^#SBATCH --mem=(\d+)M$', run(f'cat {sbatch} 2>/dev/null || true', None), re.MULTILINE)
     return int(asked[1]) / 1024 if asked else 0.0
 
 
