@@ -23,6 +23,7 @@ Example::
     [cost]                                # ONE item
     cpus = 1
     mem = "2 GiB"                         # Slurm memory
+    # tasks = 8                           # optional: an MPI item's ranks, --ntasks at cpus // tasks CPUs each
     wall = "90 s"
 
     [policy]                              # optional: how the work is cut
@@ -81,11 +82,20 @@ class Cost:
     mem_gb: float = 1.0
     gpus: int = 0
     seconds: float = 60.0
+    #: The Slurm tasks the item launches, each ``cpus // tasks`` CPUs: an MPI run's ranks (``--ntasks``), so the
+    #: launcher finds a slot for each; 1: one task holding every CPU (threads).
+    tasks: int = 1
 
     def __post_init__(self) -> None:
         """Refuse a cost no node could ever satisfy, at the point it is written."""
         if self.cpus < 1 or self.mem_gb <= 0 or self.gpus < 0 or self.seconds <= 0:
             msg = f'a per-item cost must be positive, got {self}'
+            raise ValueError(msg)
+        if self.tasks < 1:
+            msg = f'a per-item cost holds at least one task, got tasks={self.tasks}'
+            raise ValueError(msg)
+        if self.cpus % self.tasks:
+            msg = f'an item of {self.tasks} tasks must divide its {self.cpus} CPUs among them; give cpus a multiple'
             raise ValueError(msg)
 
     def demands(self) -> dict[str, float]:
