@@ -47,6 +47,9 @@ under that root through the grant, refusing everything if a running job works un
 ``cancel-queue (--at <user@host>|--grant <user>) (--job <id>... | --pending-over-mem <GB>) [--dry-run]`` lists and
 cancels that user's own selected Slurm jobs (:mod:`lab_commons.hpc.cancel`).
 
+``sacct --at <user@host> --job <id>... [--fields <columns>]`` reads, read-only, what Slurm accounted for that user's
+own named jobs -- MaxRSS, ReqMem, Elapsed, State by default (:mod:`lab_commons.hpc.accounting`).
+
 ``tree acquire|release|list|reap`` is the ONE door for an ad-hoc commit tree on a cluster (a lease under
 ``<root>/leases``, reaped once it expires), and ``home`` prints the quota, the reaps and the stray directories the
 forge tick reports (:mod:`lab_commons.hpc.homedoor`). Both, and ``run submit``, pass the home quota guard.
@@ -64,7 +67,7 @@ from typing import Any, Final
 
 from lab_commons.compute import learned
 from lab_commons.compute.durable import durable_text
-from lab_commons.hpc import affinity, allocation, cancel, clean, fetch, homedoor, intent, logread
+from lab_commons.hpc import accounting, affinity, allocation, cancel, clean, fetch, homedoor, intent, logread
 from lab_commons.hpc.artifact import FORMATS, TARBALL, ArtifactRefused, build_artifact
 from lab_commons.hpc.builds import builds_at
 from lab_commons.hpc.cluster import BUILD_TIMEOUT, NotOnCluster, QuotaExceeded, Unreachable, runner_for, submitter
@@ -654,6 +657,7 @@ def _dispatch(argv: list[str] | None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     doors = {
         'cancel-queue': cancel.main,
+        'sacct': accounting.main,
         'clean': clean.main,
         'fetch': fetch.main,
         'log': logread.main,
