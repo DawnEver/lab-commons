@@ -331,8 +331,8 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         '--nodes=1',
         f'--exclude={",".join(plan.exclude_nodes)}' if plan.exclude_nodes else '',
         '--exclusive' if plan.exclusive else '',
-        '--ntasks=1',
-        f'--cpus-per-task={plan.cpus}',
+        f'--ntasks={plan.tasks}',
+        f'--cpus-per-task={plan.cpus // plan.tasks}',
         f'--mem={plan.mem_mb}M',
         f'--gres={GPU.name}:{plan.gpus}' if plan.gpus else '',  # Slurm's GRES name is the dimension's
         f'--time={plan.minutes + plan.stall_minutes}',

@@ -188,6 +188,12 @@ def _shape(config: Config, grant: Grant, snapshot: Snapshot) -> _Shape:
         if task.exclusive and (wider := _wider_nodes(config.cost.cpus, grant, snapshot)) is not None:
             raise Unplaceable(wider)
         return _Shape(grant, config.cost)
+    if config.cost.tasks > 1:
+        msg = (
+            f'[task] lane_domains runs one item a lane on its own CPUs; an item of {config.cost.tasks} tasks spans the '
+            'whole task -- drop [cost] tasks or [task] lane_domains'
+        )
+        raise Unplaceable(msg)
     if not grant.architecture:
         msg = f'{grant.name} names no architecture; [task] lane_domains needs its entry in the cluster catalog'
         raise Unplaceable(msg)
