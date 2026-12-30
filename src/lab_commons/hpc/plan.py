@@ -132,6 +132,8 @@ class Plan:
     exclude_nodes: tuple[str, ...] = ()
     #: Where ``cpus``' unit was read (:func:`lab_commons.hpc.topology.core_unit`), or why the ask was kept.
     cores_from: str = ''
+    #: The Slurm tasks of one item (``[cost] tasks``): ``--ntasks``, each of ``cpus // tasks`` CPUs.
+    tasks: int = 1
 
     @property
     def lanes(self) -> int:
@@ -305,6 +307,7 @@ def make_plan(
         qos=qos,
         account=snapshot.quota.account,
         cpus=cost.cpus,
+        tasks=cost.tasks,
         mem_mb=math.ceil(cost.mem_gb * 1024),
         gpus=cost.gpus,
         minutes=minutes,

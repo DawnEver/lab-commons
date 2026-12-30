@@ -225,3 +225,26 @@ def test_an_unbound_shard_has_no_lane_binding(tmp_path: Path) -> None:
     assert run_shard(manifest, 0, tmp_path / RESULTS, lambda _item: lane_env()) == 2
     values = [json.loads(line)['data']['value'] for line in (tmp_path / RESULTS).read_text().splitlines()]
     assert values == [{}, {}]
+
+
+def test_an_mpi_item_asks_one_cpu_for_each_of_its_tasks() -> None:
+    """An MPI run's ranks are Slurm tasks: --ntasks=N at one CPU each, so ``mpirun -np N`` finds N slots (vp B20)."""
+    config = _config(Task(), Cost(cpus=8, tasks=8, mem_gb=32, seconds=600))
+    script = render_script(_plan(config, 1), config, '~/p/.lab-hpc/relay-t0')
+    assert '#SBATCH --ntasks=8\n' in script
+    assert '#SBATCH --cpus-per-task=1\n' in script
+    single = _config(Task(), Cost(cpus=12, mem_gb=40, seconds=600))
+    assert '#SBATCH --ntasks=1\n' in render_script(_plan(single, 16), single, '~/p/.lab-hpc/relay-t0')
+
+
+def test_tasks_that_do_not_divide_an_items_cpus_are_refused() -> None:
+    with pytest.raises(ValueError, match='divide'):
+        Cost(cpus=8, tasks=3)
+    with pytest.raises(ValueError, match='at least one task'):
+        Cost(cpus=8, tasks=0)
+
+
+def test_tasks_beside_lanes_are_refused() -> None:
+    """A lane runs one item on its own CPUs; an item of several tasks spans the task, so the two never mix."""
+    with pytest.raises(Unplaceable, match='tasks'):
+        _plan(_config(SHAPE, Cost(cpus=96, tasks=8, mem_gb=40, seconds=600)), 4)
