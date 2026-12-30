@@ -27,6 +27,7 @@ import json
 import shlex
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final
@@ -138,6 +139,14 @@ def _probe_name(command: str) -> str:
     return head if len(head) <= _PROBE_WIDTH else head[: _PROBE_WIDTH - 3] + '...'
 
 
+def _ssh_said(err: str) -> str:
+    """What ssh gave as its cause: its stderr without the ``** `` banner it prints on every connection to an old server.
+
+    Measured 2026-12-30: a read cut after a minute of silence was refused with three lines about key exchange alone.
+    """
+    return '\n'.join(line for line in err.strip().splitlines() if not line.startswith('** ')).strip()
+
+
 def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT) -> str:
     """Run *argv*; stdin goes as UTF-8 BYTES.
 
@@ -146,6 +155,7 @@ def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT
     ``sbatch: error: Batch script contains DOS line breaks``. What the caller wrote is what the cluster
     gets.
     """
+    started = time.monotonic()
     done = _door.run(
         argv,
         input=(stdin or '').encode('utf-8'),  # never the caller's stdin: a background shell's may not be read
@@ -155,7 +165,8 @@ def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT
     )
     out, err = done.stdout.decode('utf-8', 'replace'), done.stderr.decode('utf-8', 'replace')
     if done.returncode == _SSH_UNREACHABLE and argv[0] == 'ssh':
-        msg = f'ssh could not reach {argv[-2]}: {err.strip() or out.strip()}'
+        said = _ssh_said(err) or f'the connection ended after {time.monotonic() - started:.0f} s and ssh named no cause'
+        msg = f'ssh could not reach {argv[-2]}: {said}'
         raise Unreachable(msg)
     said = err.strip() or out.strip()
     if done.returncode != 0 and _OVER_QUOTA in said:
