@@ -200,8 +200,8 @@ wheels = [
 
 [[package]]
 name = "dev-lab"
-version = "0.0.1.dev9168+g5a27fa5ee"
-source = { git = "https://github.com/DawnEver/dev-lab.git?branch=integrate%2Fmain#5a27fa5eed3af5d233611c32d7eba21b8c6e33cd" }
+version = "0.0.1.dev9175+geebd1792d"
+source = { git = "https://github.com/DawnEver/dev-lab.git?branch=integrate%2Fmain#eebd1792d56666c71d2bad6c6c6f8010473c295a" }
 dependencies = [
     { name = "cryptography" },
     { name = "lab-commons", extra = ["io", "paths", "structured", "units"] },
