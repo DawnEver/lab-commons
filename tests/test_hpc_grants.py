@@ -501,7 +501,7 @@ def test_a_file_that_fails_to_collect_is_an_error_outcome_not_an_aborted_run() -
     spec = RunSpec(sha='a' * 40, repo_url='https://g/r.git', builds=Builds(install='true', env_key='k1'))
     assert '--continue-on-collection-errors' in collect_command(replace(spec, collect='-x tests')), 'the plain path'
     collector = Path(__file__).parents[1] / 'src' / 'lab_commons' / 'hpc' / 'collect.py'
-    assert '--continue-on-collection-errors' in collector.read_text(encoding='utf-8'), 'the per-file collector'
+    assert '--continue-on-collection-errors' in collector.read_text(encoding='utf-8'), 'the collector'
     text = (
         'tests/a.py::t1\n'
         'ERROR tests/b.py - ImportError: no module named x\n'
