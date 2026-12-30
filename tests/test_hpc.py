@@ -14,9 +14,11 @@ import sys
 import textwrap
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import lab_commons.hpc.cluster as cluster_module
 import lab_commons.hpc.config as config_module
 from lab_commons.hpc.cluster import _completed, render_script, submit, throttle
 from lab_commons.hpc.config import Cluster, Config, Cost, JobSpec, Limits, Policy, load_config
@@ -307,6 +309,22 @@ def test_stdin_reaches_the_child_byte_for_byte() -> None:
     """A text-mode pipe on Windows turned the script's LF into CRLF and sbatch refused it."""
     echo = [sys.executable, '-c', 'import sys; sys.stdout.write(repr(sys.stdin.buffer.read()))']
     assert _completed(echo, 'a\nb\n') == repr(b'a\nb\n')
+
+
+def test_a_cut_connection_says_so_and_never_the_banner_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-30: ssh prints three ``** `` lines on every connection to an old server; they stood as the cause."""
+    banner = b'** WARNING: connection is not using a post-quantum key exchange algorithm.\n** See https://openssh.com\n'
+    said = {'err': banner}
+
+    def run(argv: list[str], **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(args=argv, returncode=255, stdout=b'half an answer', stderr=said['err'])
+
+    monkeypatch.setattr(cluster_module._door, 'run', run)
+    with pytest.raises(cluster_module.Unreachable, match=r'reach me@h: the connection ended after \d+ s'):
+        _completed(['ssh', 'me@h', 'ls'], None)
+    said['err'] = banner + b'ssh: connect to host h port 22: Connection timed out\n'
+    with pytest.raises(cluster_module.Unreachable, match='reach me@h: ssh: connect to host h port 22: Connection'):
+        _completed(['ssh', 'me@h', 'ls'], None)
 
 
 def test_a_small_batch_fits_the_dev_qos_submit_limit() -> None:
