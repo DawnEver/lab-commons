@@ -431,6 +431,18 @@ class ResultStore:
             log.write(json.dumps(line, sort_keys=True) + '\n')
         return found
 
+    def facts(self, unit_hash: str) -> bytes | None:
+        """The facts of the unit keyed *unit_hash* as this store keeps them: the canonical bytes its key hashes.
+
+        Kept by :meth:`lookup` (``<root>/.facts/``); ``None`` when no lookup of that unit happened here or the bytes no
+        longer hash to *unit_hash*. A caller proving what a unit declared (its inputs, a citation) reads them here.
+        """
+        for held in (self.root / _FACTS).glob(f'*/{unit_hash}.json'):
+            data = held.read_bytes()
+            if hashlib.sha256(data).hexdigest() == unit_hash:
+                return data
+        return None
+
     def _lineage(self, facts: Mapping[str, object]) -> Path:
         digest = hashlib.sha256(canonical([facts['engine'], facts['entry']])).hexdigest()
         return self.root / _FACTS / digest[:32]

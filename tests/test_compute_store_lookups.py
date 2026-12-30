@@ -9,6 +9,7 @@ is new, was invalidated (with the tombstone's reason) or was evicted.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -189,3 +190,15 @@ def test_a_facts_file_that_cannot_be_read_now_is_read_by_the_next_lookup(
     # The partial reading must not stand as the lineage's.
     assert store.lookup(near, {}) is None
     assert _lines(store)[-1]['cache.miss.reason'] == 'absent'
+
+
+def test_a_looked_up_units_facts_are_read_back_as_the_bytes_its_key_hashes(tmp_path: Path) -> None:
+    store = ResultStore(tmp_path / 'store')
+    unit = _unit()
+    assert store.facts(unit.unit_hash({})) is None  # never looked up: nothing held
+    store.lookup(unit, {})
+    identity = unit.identity({})
+    held = store.facts(identity.key)
+    assert held is not None
+    assert hashlib.sha256(held).hexdigest() == identity.key
+    assert store.facts('0' * 64) is None
