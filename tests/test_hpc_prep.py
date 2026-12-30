@@ -563,6 +563,8 @@ class _Builds:
         if 'sbatch --parsable job.sbatch' in command:
             self.jobs += 1
             return '901\n'
+        if command.startswith('cat ') and command.endswith('/job.sbatch 2>/dev/null || true'):
+            return next((text for sent, text in reversed(self.sent) if text and sent.endswith('/job.sbatch')), '')
         if command.endswith('/job.log 2>/dev/null || true'):
             return self.log
         return '' if 'A=' in command or 'cat >' in command else self.probe(command, stdin)
@@ -598,4 +600,48 @@ def test_an_artifact_job_that_waits_or_dies_is_said_with_its_cause(monkeypatch: 
     with pytest.raises(NotSubmitted, match='still waits for a node after 60 min'):
         _artifact(waits, monkeypatch)
     with pytest.raises(NotSubmitted, match='ended OUT_OF_MEMORY'):
-        _artifact(_Builds('OUT_OF_MEMORY', log='error: rustc was killed\n'), monkeypatch)
+        _artifact(_Builds(*(['OUT_OF_MEMORY'] * 3), log='error: rustc was killed\n'), monkeypatch)
+
+
+def _asked(login: _Builds) -> list[str]:
+    heads = [text or '' for command, text in login.sent if command.endswith('/job.sbatch') and text]
+    return [line for head in heads for line in head.splitlines() if line.startswith('#SBATCH --mem=')]
+
+
+def test_an_artifact_job_killed_for_memory_asks_twice_as_much_up_to_a_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-30: an artifact build was killed at 64 GiB and every later ask of it was killed the same way.
+
+    PLANTED CONTROL: a build that fails for another cause is submitted once.
+    """
+    grows = _Builds('RUNNING', 'OUT_OF_MEMORY', 'PENDING', 'COMPLETED')
+    assert _artifact(grows, monkeypatch) == '/r/artifacts/x.tar.gz'
+    declared = int(PrepAsk().mem_gb * 1024)
+    assert _asked(grows) == [f'#SBATCH --mem={declared}M', f'#SBATCH --mem={2 * declared}M']
+
+    dies = _Builds(*(['OUT_OF_MEMORY'] * 5), log='error: rustc was killed\n')
+    with pytest.raises(NotSubmitted, match=r'ended OUT_OF_MEMORY at 96 GiB; .*rustc was killed'):
+        _artifact(dies, monkeypatch)
+    assert dies.jobs == 3, 'the declared ask, twice it and four times it'
+
+    fails = _Builds('FAILED', 'COMPLETED')
+    with pytest.raises(NotSubmitted, match='ended FAILED;'):
+        _artifact(fails, monkeypatch)
+    assert fails.jobs == 1
+
+
+def test_an_artifact_job_never_asks_past_the_grants_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = prep_module.refuse_unsatisfiable
+
+    def refuse(ask: PrepAsk, snapshots: list) -> None:
+        if ask.mem_gb > PrepAsk().mem_gb:
+            msg = 'fits no grant ceiling'
+            raise PrepUnsatisfiable(msg)
+        real(ask, snapshots)
+
+    monkeypatch.setattr(prep_module, 'refuse_unsatisfiable', refuse)
+    login = _Builds('OUT_OF_MEMORY')
+    with pytest.raises(
+        NotSubmitted, match=r'ended OUT_OF_MEMORY at 24 GiB.*and twice that memory: fits no grant ceiling'
+    ):
+        _artifact(login, monkeypatch)
+    assert login.jobs == 1
