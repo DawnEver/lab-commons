@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -135,3 +136,21 @@ def test_a_failure_without_a_message_carries_only_its_crash_line_and_a_long_one_
     long = pytest_item.entry_of(_report('call', 'failed', f'E   {"x" * 5000}\n\nt.py:9: AssertionError'))
     assert long is not None
     assert len(long['reason']['text'].splitlines()[1]) == 800
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux sets the memory mark of a process back')
+def test_a_small_test_after_a_large_one_says_its_own_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    inner = tmp_path / 'test_inner.py'
+    inner.write_text(
+        'def test_large():\n    assert len(bytearray(b"x") * (300 << 20))\n\ndef test_small():\n    pass\n',
+        encoding='utf-8',
+    )
+    (tmp_path / 'pytest.ini').write_text('[pytest]\n', encoding='utf-8')
+    monkeypatch.setenv('PYTHONPATH', str(Path(pytest_item.__file__).parent))
+    monkeypatch.chdir(tmp_path)
+    ids = ['test_inner.py::test_large', 'test_inner.py::test_small']
+    done = pytest_item.run({'ids': ids, 'stream': str(tmp_path / 'run.jsonl'), 'item': 0})
+    large, small = (done['peaks'][node] for node in ids)
+    assert large > 300.0, done['tail']
+    assert small < large - 200.0, 'the mark was set back between them'
+    assert done['done']['peak_mb'] >= large, 'the process keeps its worst'
