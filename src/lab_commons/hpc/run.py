@@ -234,12 +234,15 @@ def item_walls(ids: Sequence[str], state: Mapping[str, Any]) -> dict[str, int]:
     """Each id's wall in seconds: the run's declared :class:`ItemWall` over what the id was MEASURED to take.
 
     The measurement is the larger of its recorded duration and its floor (a kill's lower bound); an id with
-    neither is unmeasured. *state* is current (:func:`lab_commons.hpc.records.current_state`).
+    neither is unmeasured. One that awaits its reference (``state['unjudged']``) is cut at the bound past which it is
+    :func:`set_aside`. *state* is current (:func:`lab_commons.hpc.records.current_state`).
     """
     wall = ItemWall(**state['item_wall'])
     measured = planned(state)
     seen = {**measured.floors, **{n: max(s, measured.floors.get(n, 0.0)) for n, s in measured.durations.items()}}
-    return {node: wall.bound(seen.get(node)) for node in ids}
+    over, unjudged = state['prep_job'].get('awaiting_over_s'), set(state.get('unjudged', ()))
+    bounds = {node: wall.bound(seen.get(node)) for node in ids}
+    return {node: min(s, math.ceil(over)) if over and node in unjudged else s for node, s in bounds.items()}
 
 
 @_no_room()
@@ -523,8 +526,10 @@ def set_aside(state: Mapping[str, Any], marked: Iterable[str]) -> dict[str, floa
 
     A result nothing judges yet is worth its time only when somebody asks for it: an id is set aside when its learned
     time -- what it took, or the least a cut run of it held -- is over the run's bound (``RunSpec.awaiting``). One
-    without a learned time runs, and so learns it; one the run names itself (``RunSpec.only``) runs. The marker is the
-    tested repo's and is read at every collection, so an id whose reference arrived is back by itself.
+    without a learned time runs up to that bound, and so learns it: cut there it is set aside by the gather, never red
+    and never tried again (integrator ruling 2026-12-30: a map of 486 points ran 4 h in five rounds, judged by nothing).
+    One the run names itself (``RunSpec.only``) runs. The marker is the tested repo's and is read at every collection,
+    so an id whose reference arrived is back by itself.
     """
     over = state['prep_job'].get('awaiting_over_s')
     if over is None:
@@ -605,6 +610,7 @@ def plan_first_round(
             'prep': {**state['prep'], **parse_times(said['built']), **parse_times(collected)},
             'handed': handed,
             'awaiting': awaiting,
+            'unjudged': sorted(marked.difference(awaiting, state['prep_job']['only'] or ())),
             'cells': cells,
             'carried': {node: held[1] for node, held in taken.items()},
         }

@@ -2398,6 +2398,28 @@ def test_a_set_aside_id_is_never_submitted_and_the_record_counts_it_apart() -> N
     assert record['carried'] == {'tests/a.py::t2': A_SHA}, 'an answer an earlier run holds still stands'
 
 
+def test_an_untimed_id_awaiting_its_reference_is_cut_at_the_bound_and_set_aside_not_red() -> None:
+    """2026-12-30: a map of 486 points no reference judges ran five rounds, for 4 core hours, and stood unanswered."""
+    fake = FakeRunCluster()
+    fake.awaiting = ('tests/a.py::t1', 'tests/a.py::t2')
+    state = _submit(fake, awaiting=('awaits', 300.0))
+    walls = {node: s for item in fake.manifests[0]['items'] for node, s in item['walls'].items()}
+    assert walls['tests/a.py::t1'] == 300
+    assert walls['tests/b.py::t3'] > 300, 'PLANTED CONTROL: a judged test keeps its wall'
+    assert state['unjudged'] == ['tests/a.py::t1', 'tests/a.py::t2']
+    streams = fake._streams().splitlines()
+    said = [n for n, line in enumerate(streams) if '"tests/a.py::t1"' in line]
+    cut = {'id': 'tests/a.py::t1', 'status': 'timeout', 'reason': {'kind': 'timeout', 'text': 'cut'}, 'bound_s': 300.0}
+    streams[said[0]] = json.dumps(cut)
+    fake._streams = lambda: '\n'.join(streams) + '\n'
+    record = _gather(fake)
+    assert record is not None, 'no further round'
+    assert len(fake.manifests) == 1, 'and never tried again'
+    assert record['awaiting'] == {'tests/a.py::t1': 600.0}
+    assert 'tests/a.py::t1' not in record['cells'], 'not run is never a red'
+    assert _words(record['cells'])['tests/a.py::t2'] == 'ok', 'a short one is answered'
+
+
 def test_the_writer_writes_every_key_the_reader_requires() -> None:
     """The state :func:`submit_run` writes holds every :data:`STATE_KEYS`, so the reader may fill none."""
     fake = FakeRunCluster()
