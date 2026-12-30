@@ -48,11 +48,15 @@ stops the run with :data:`lab_commons.hpc.shell.BUILD_FAILED`. ``stamp`` is part
 before its stamp was declared is never reused unstamped. They are declared together or not at all.
 UNDECLARED, THE NATIVE IS DERIVED (:func:`derived_native`; only its stamp and check are declared) IN PROCESS from
 the commit's files read by ``git show`` -- the workstation runs no interpreter for it (user ruling 2026-10-09): the
-one editable path source (or the root project) with a ``Cargo.toml`` is the native, its cargo workspace its input,
-the declared ``native = { stamp, check }`` (the consumer's doors, alone) its stamp and check,
+one editable path source (or the root project) with a ``Cargo.toml`` is the native, its cargo workspace its input
+with the declared ``native = { inputs }`` (what the binary is built from OUTSIDE that workspace: a table a build
+script renders, an included file), the declared ``native = { stamp, check }`` (the consumer's doors) its stamp and
+check,
 and the shared lock-keyed env skips that package
 (``--no-install-package``) so no sha imports another tree's build. A repo with a native whose spec cannot be derived is
-refused before any part runs; a declared ``native`` table overrides.
+refused before any part runs; a declared ``build`` overrides the derivation.
+AN OUTSIDE INPUT LEFT OUT OF THE KEY IS REFUSED BY THE CHECK, NEVER REBUILT: measured 2026-12-30, a commit changing
+only the schema tables a build script renders kept its predecessor's key and could not run beside it.
 
 A key is a SHA-256 over the git object ids of the declared inputs AT THE COMMIT (``git rev-parse
 <sha>:<path>`` -- a read-only call; an absent path keys as absent) plus the build command and the
@@ -398,8 +402,8 @@ def read_builds(text: str, needs: Iterable[str] = ()) -> Builds:
         except (ValueError, TypeError) as undeclared:
             raise InvalidDeclaration(str(undeclared)) from undeclared
         builds = replace(builds, install=install)
-    if bool(builds.native_inputs) != bool(builds.native_build):
-        msg = '[tool.lab_commons.hpc] native needs both inputs and build'
+    if builds.native_build and not builds.native_inputs:
+        msg = '[tool.lab_commons.hpc] native build needs inputs: a build keyed by nothing is never rebuilt'
         raise InvalidDeclaration(msg)
     if bool(builds.native_stamp) != bool(builds.native_check):
         msg = (
@@ -512,18 +516,20 @@ def derived_native(repo: Path, sha: str, builds: Builds) -> Builds:
         )
         raise InvalidDeclaration(msg)
     if not natives:
-        if builds.native_stamp:
+        if builds.native_stamp or builds.native_inputs:
+            said = 'a native stamp and check but has no native to stamp'
+            if not builds.native_stamp:
+                said = 'native inputs but has no native'
             msg = (
-                f'{sha[:12]} declares a native stamp and check but has no native to stamp: no editable path source '
-                'or root project with a Cargo.toml. Door: drop them, or declare [tool.lab_commons.hpc] native '
-                '= {inputs, build}'
+                f'{sha[:12]} declares {said}: no editable path source or root project with a Cargo.toml. '
+                'Door: drop them, or declare [tool.lab_commons.hpc] native = {inputs, build}'
             )
             raise InvalidDeclaration(msg)
         return builds
     ((package, (source, root)),) = natives.items()
     return replace(
         builds,
-        native_inputs=(root,),
+        native_inputs=(root, *builds.native_inputs),
         native_build=f'uv pip install -q --no-deps --target "$LAB_CI_NATIVE" ./{source}',
         install=f'{builds.install} --no-install-package {package}',
     )

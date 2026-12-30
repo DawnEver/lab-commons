@@ -55,7 +55,7 @@ from lab_commons.hpc.grants import COMMENT_PREFIX, Grant, Paging, Session
 from lab_commons.hpc.region import free_mem_mb, may_place
 from lab_commons.hpc.shards import one_wave, packed_past
 from lab_commons.hpc.slurm import Held, Snapshot, stream_of
-from lab_commons.hpc.topology import CoreUnit, core_unit
+from lab_commons.hpc.topology import core_unit
 from lab_commons.width import fits
 
 #: Slurm reports memory in MiB; :data:`~lab_commons.dimensions.MEMORY` counts bytes.
@@ -132,7 +132,7 @@ class Plan:
     exclude_nodes: tuple[str, ...] = ()
     #: Where ``cpus``' unit was read (:func:`lab_commons.hpc.topology.core_unit`), or why the ask was kept.
     cores_from: str = ''
-    #: The Slurm tasks of one item: ``cpus // [cost] cpus_per_task`` of the rounded CPUs, else 1 (``--ntasks``).
+    #: The Slurm tasks of one item (``[cost] tasks``): ``--ntasks``, each of ``cpus // tasks`` CPUs.
     tasks: int = 1
 
     @property
@@ -307,7 +307,7 @@ def make_plan(
         qos=qos,
         account=snapshot.quota.account,
         cpus=cost.cpus,
-        tasks=1 if cost.cpus_per_task is None else cost.cpus // cost.cpus_per_task,
+        tasks=cost.tasks,
         mem_mb=math.ceil(cost.mem_gb * 1024),
         gpus=cost.gpus,
         minutes=minutes,
@@ -320,30 +320,6 @@ def make_plan(
         stall_minutes=math.floor(min([STALL_MINUTES, *(wall - minutes for wall in walls)])),
         exclude_nodes=cluster.exclude_nodes,
     )
-
-
-def _shared(unit: CoreUnit, cost: Cost) -> int:
-    """*cost*'s CPUs rounded up to whole *unit*s and whole ``cpus_per_task`` shares at once, held to the node.
-
-    The tasks are derived from this count (:class:`Plan` ``tasks``), so they always tile the CPUs held.
-
-    Raises:
-        ValueError: no common multiple of the unit and the share fits the node.
-
-    """
-    rounded = unit.rounded(cost.cpus)
-    share = cost.cpus_per_task
-    if share is None or rounded % share == 0:
-        return rounded
-    step = math.lcm(unit.cpus or 1, share)
-    held = -(-rounded // step) * step
-    if unit.cpus and held > unit.node:
-        msg = (
-            f'[cost] cpus_per_task = {share} and the {unit.cpus}-CPU unit share no multiple within the {unit.node}-CPU '
-            f'node for {cost.cpus} CPUs -- give a share that divides the unit ({unit.source})'
-        )
-        raise ValueError(msg)
-    return held
 
 
 #: How long a cluster may stand still before a running task is killed for it. The margin on a measured time multiplies
@@ -455,10 +431,11 @@ def plan_on(
 
     Refused (``ValueError``, naming the account and why) when the account has no CPU headroom for one item, no
     partition can hold the work, or the home has fewer free inodes than the array writes (:data:`FILES_PER_RUN`).
-    One task's CPUs are whole NUMA nodes of the grant's declared hardware (:func:`~lab_commons.hpc.topology.core_unit`).
+    One task's CPUs are whole NUMA nodes of the grant's declared hardware (:func:`~lab_commons.hpc.topology.core_unit`);
+    an item of several tasks keeps its own (:meth:`~lab_commons.hpc.config.Cost.widened`).
     """
     unit = core_unit(grant.architecture, grant.partitions or tuple(snapshot.partitions))
-    cost = replace(cost, cpus=_shared(unit, cost))
+    cost = cost.widened(unit.rounded(cost.cpus))
     room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
         msg = no_room(grant, snapshot, room, cost.cpus)

@@ -43,6 +43,7 @@ from lab_commons.hpc.run import (
     plan_first_round,
     prep_active,
     save_state,
+    set_aside,
     shares_home,
     submit_round,
 )
@@ -274,6 +275,10 @@ def _folded_round(
         limit_mb=limits,
         wall_ceiling_s=float(state['item_wall']['ceiling_s']),
     )
+    unjudged = set(state.get('unjudged', ())).difference(state['cells'])
+    long = set_aside({**state, 'measured': measured.record()}, unjudged)
+    state['awaiting'] = {**state.get('awaiting', {}), **long}
+    pending = [rest for group in pending if (rest := [node for node in group if node not in long])]
     numbered = {m: ended[n] for m, n in here.items() if n in ended}
     planned['lost'] = planned.get('lost', []) + round_losses(
         items, said, shards=shards, walls=walls, states=numbered, limit_mb=limits
@@ -285,7 +290,7 @@ def _folded_round(
     flight['busy_s'] = flight.get('busy_s', 0.0) + busy
     flight['folded'] = sorted({*flight.get('folded', ()), *look.ended})
     if not look.active:
-        planned['clock'] = round_clock(clocks, flight['busy_s'])
+        planned['clock'] = round_clock(clocks, flight['busy_s'], {n: band['mem_mb'] for n, band in band_of.items()})
     oom = 'OUT_OF_MEMORY' in ended.values() or (killed and 'TIMEOUT' not in ended.values())
     state['held'] = held_after(items, state['cells'], shard_of, ended, band_of=band_of, held=state.get('held', {}))
     state['grown'] = grown_after(

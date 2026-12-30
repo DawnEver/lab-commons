@@ -311,6 +311,28 @@ def test_an_undeclared_native_is_derived_and_kept_out_of_the_shared_env(repo: Pa
     assert moved.native_key != builds.native_key, 'the derived inputs key the native per tree'
 
 
+def test_a_file_outside_the_workspace_that_the_binary_is_built_from_keys_the_derived_native(repo: Path) -> None:
+    """Measured 2026-12-30: a schema table alone moved the consumer's stamp and not the key, so no run was possible."""
+    outside = EDITABLE_NATIVE.replace('native = { stamp', 'native = { inputs = ["src/schema"], stamp')
+    files = {'uv.lock': 'a', 'rust/lib.rs': 'r', 'src/schema/case.toml': 'a', 'src/x.py': 'a', **WORKSPACE}
+    before = builds_at(repo, _commit(repo, {'pyproject.toml': outside, **files}), python='3.13')
+    assert before.native_inputs == ('rust', 'src/schema'), 'the derived workspace first, then what is declared'
+    assert before.native_build.endswith('./rust/pybind'), 'the build stays derived'
+    other = builds_at(repo, _commit(repo, {'src/x.py': 'b'}), python='3.13')
+    assert other.native_key == before.native_key, 'PLANTED CONTROL: a file the binary does not hold builds nothing'
+    moved = builds_at(repo, _commit(repo, {'src/schema/case.toml': 'b'}), python='3.13')
+    assert moved.native_key != before.native_key
+    blind = builds_at(repo, _commit(repo, {'pyproject.toml': EDITABLE_NATIVE}), python='3.13')
+    again = builds_at(repo, _commit(repo, {'src/schema/case.toml': 'c'}), python='3.13')
+    assert blind.native_key == again.native_key, 'PLANTED CONTROL: undeclared, the change is not seen'
+
+
+def test_native_inputs_without_a_native_are_refused(repo: Path) -> None:
+    lone = NO_NATIVE_TABLE + 'native = { inputs = ["src/schema"] }\n'
+    with pytest.raises(ValueError, match=r'declares native inputs but has no native.*Door: '):
+        builds_at(repo, _commit(repo, {'pyproject.toml': lone, 'uv.lock': 'a'}), python='3.13')
+
+
 def test_the_spec_is_derived_in_process_running_only_read_only_git(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """User ruling 2026-10-09: lab_commons.hpc runs no interpreter on the workstation, only read-only git."""
     sha = _commit(repo, {'pyproject.toml': EDITABLE_NATIVE, 'uv.lock': 'a', **WORKSPACE})

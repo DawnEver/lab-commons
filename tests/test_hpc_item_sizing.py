@@ -348,7 +348,8 @@ def test_a_part_of_a_split_file_asks_what_that_part_was_measured_at() -> None:
     again = Measured.of(json.loads(json.dumps(measured.record())))
     runs = again.pack([ids], _COST, 450.0, lambda of: memory_band(again.item_gb(of, _COST, _POLICY)))
     asks = [again.item_gb(run, _COST, _POLICY) for run in runs]
-    assert [node for run in runs for node in run] == ids, 'no id lost, the collection order kept'
+    assert sorted(node for run in runs for node in run) == sorted(ids), 'no id lost'
+    assert all(run == [node for node in ids if node in run] for run in runs), 'the collection order kept in each'
     heavy = [node for run, ask in zip(runs, asks, strict=True) if ask > 2.0 for node in run]
     assert heavy == ids[20:30], 'the heavy part asks for itself alone, though a run by time would span its edge'
     assert max(asks) == pytest.approx(15000.0 / 1024, rel=1e-12, abs=0.0)
@@ -390,3 +391,47 @@ def test_files_killed_in_one_process_are_packed_half_as_many_together_by_the_nex
     again.killed(ids[:1], killed, 90.0)
     again.floors.clear()
     assert [len(one) for one in again.pack(files, _COST, 600.0)] == [2, 2, 4], 'halved again for those alone'
+
+
+def _own(peaks: dict[str, float], seconds: float = 30.0) -> dict[str, object]:
+    """One item that ended, each test having said what it reached itself."""
+    lines: list[dict[str, object]] = []
+    for node, mb in peaks.items():
+        lines += [
+            {'start': node, 'before_mb': 300.0},
+            {'id': node, 's': seconds, 'status': 'ok'},
+            {'end': node, 'peak_mb': mb},
+        ]
+    text = _stream(*lines, {'done': 0, 'wall': seconds * len(peaks) + 5.0, 'peak_mb': 310.0})
+    return read_stream(text, list(peaks))
+
+
+def test_each_test_of_one_process_learns_the_memory_it_reached_itself() -> None:
+    """2026-12-30 (Ada): one solve of 12.6 GB taught 12.6 GB to every small case that shared its process."""
+    peaks = {'big.py::small': 400.0, 'big.py::solve': 12600.0, 'other.py::x': 500.0}
+    measured = Measured()
+    measured.learn(list(peaks), _own(peaks))
+    assert measured.part_peaks_mb == peaks, 'a process of two files measures each of its tests all the same'
+    assert measured.peaks_mb == {'big.py': 12600.0, 'other.py': 12600.0}, 'the reset mark never hides the process peak'
+    assert measured.item_gb(['big.py::small'], _COST, _POLICY) == pytest.approx(400.0 / 1024, rel=1e-12, abs=0.0)
+
+
+def test_heavy_tests_spread_over_a_file_share_their_runs_and_leave_the_light_ones_light() -> None:
+    ids = [f'big.py::t[{n}]' for n in range(40)]
+    peaks = {node: 12000.0 if n % 4 == 0 else 700.0 for n, node in enumerate(ids)}
+    measured = Measured()
+    measured.learn(ids, _own(peaks))
+    runs = measured.pack([ids], _COST, 450.0, lambda of: memory_band(measured.item_gb(of, _COST, _POLICY)))
+    assert sorted(node for run in runs for node in run) == sorted(ids)
+    assert all(len({peaks[node] for node in run}) == 1 for run in runs), 'no run mixes a heavy test with a light one'
+    assert len(runs) == 4, 'cut by class and by time, never at each change of class'
+
+
+def test_a_class_too_short_for_a_process_of_its_own_joins_the_next_heavier() -> None:
+    ids = [f'big.py::t[{n}]' for n in range(40)]
+    peaks = {node: 700.0 if n < 2 else 12000.0 for n, node in enumerate(ids)}
+    measured = Measured()
+    measured.learn(ids, _own(peaks))
+    measured.overheads['big.py'] = 100.0
+    runs = measured.pack([ids], _COST, 450.0, lambda of: memory_band(measured.item_gb(of, _COST, _POLICY)))
+    assert runs[0][:3] == ids[:3], 'two tests of 30 s do not pay a start-up of 100 s'

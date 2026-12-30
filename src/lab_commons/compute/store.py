@@ -461,7 +461,8 @@ class ResultStore:
         """Every unit's facts seen in *lineage*, by unit hash, and whether every file could be read.
 
         A whole reading is kept for the process and reread when the directory's mtime moves. A file another thread
-        is installing refuses a reader on Windows: it is left out, and the next lookup reads the lineage again.
+        is installing refuses a reader on Windows: it is left out, and the next lookup reads the lineage again. A file
+        whose bytes do not hash to its name (cut by a power loss) is left out too, so :meth:`_remember` rewrites it.
         """
         try:
             stamp = lineage.stat().st_mtime_ns
@@ -474,9 +475,13 @@ class ResultStore:
         whole = True
         for held in sorted(lineage.glob('*.json')):
             try:
-                seen[held.stem] = json.loads(held.read_text(encoding='utf-8'))
+                data = held.read_bytes()
             except PermissionError:
                 whole = False
+                continue
+            # A file cut by a power loss (written without fsync) is left out, so the next lookup rewrites it whole.
+            if hashlib.sha256(data).hexdigest() == held.stem:
+                seen[held.stem] = json.loads(data)
         if whole:
             _SEEN[lineage] = (stamp, seen)
         return seen, whole

@@ -23,7 +23,7 @@ Example::
     [cost]                                # ONE item
     cpus = 1
     mem = "2 GiB"                         # Slurm memory
-    # cpus_per_task = 1                   # optional: an MPI item, one task (rank) per CPU share
+    # tasks = 8                           # optional: an MPI item's ranks, --ntasks at cpus // tasks CPUs each
     wall = "90 s"
 
     [policy]                              # optional: how the work is cut
@@ -43,7 +43,7 @@ line that replaces them.
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -82,19 +82,30 @@ class Cost:
     mem_gb: float = 1.0
     gpus: int = 0
     seconds: float = 60.0
-    #: The CPUs of each Slurm task the item launches: an MPI run's ranks are ``cpus // cpus_per_task`` tasks
-    #: (``--ntasks``), derived from the rounded CPUs so the launcher finds a slot for every core held; ``None``: one
-    #: task holding every CPU (threads).
-    cpus_per_task: int | None = None
+    #: The Slurm tasks the item launches, each ``cpus // tasks`` CPUs: an MPI run's ranks (``--ntasks``), so the
+    #: launcher finds a slot for each; 1: one task holding every CPU (threads).
+    tasks: int = 1
 
     def __post_init__(self) -> None:
         """Refuse a cost no node could ever satisfy, at the point it is written."""
         if self.cpus < 1 or self.mem_gb <= 0 or self.gpus < 0 or self.seconds <= 0:
             msg = f'a per-item cost must be positive, got {self}'
             raise ValueError(msg)
-        if self.cpus_per_task is not None and self.cpus_per_task < 1:
-            msg = f'a task holds at least one CPU, got cpus_per_task={self.cpus_per_task}'
+        if self.tasks < 1:
+            msg = f'a per-item cost holds at least one task, got tasks={self.tasks}'
             raise ValueError(msg)
+        if self.cpus % self.tasks:
+            msg = f'an item of {self.tasks} tasks must divide its {self.cpus} CPUs among them; give cpus a multiple'
+            raise ValueError(msg)
+
+    def widened(self, cpus: int, mem_gb: float | None = None) -> Cost:
+        """The cost on *cpus* CPUs (and *mem_gb*), the whole hardware units a planner grants it.
+
+        An item of several tasks keeps the CPUs it wrote: they are its ranks' shares, and a wider grant would give a
+        rank CPUs it does not use, or none that divide (8 ranks on a 12-CPU unit, 2026-12-30).
+        """
+        held = self.cpus if self.tasks > 1 else cpus
+        return replace(self, cpus=held, mem_gb=self.mem_gb if mem_gb is None else mem_gb)
 
     def demands(self) -> dict[str, float]:
         """The cost in :data:`~lab_commons.dimensions.DIMENSIONS` units (read by `width.fits`)."""

@@ -117,8 +117,8 @@ def test_a_run_of_misses_reads_each_seen_unit_once_and_never_fsyncs_its_facts(
     store = ResultStore(tmp_path / 'store')
     reads: list[Path] = []
     fsyncs: list[int] = []
-    real_read, real_fsync = Path.read_text, os.fsync
-    monkeypatch.setattr(Path, 'read_text', lambda self, *a, **k: reads.append(self) or real_read(self, *a, **k))
+    real_read, real_fsync = Path.read_bytes, os.fsync
+    monkeypatch.setattr(Path, 'read_bytes', lambda self, *a, **k: reads.append(self) or real_read(self, *a, **k))
     monkeypatch.setattr(os, 'fsync', lambda fd: fsyncs.append(fd) or real_fsync(fd))
     misses = 20
     for rpm in range(misses):
@@ -135,6 +135,8 @@ def test_facts_written_by_another_process_are_read_when_the_lineage_moves(tmp_pa
     (lineage,) = (store.root / '.facts').iterdir()
     other = _unit('2', rpm=1.0).identity({})
     (lineage / f'{other.key}.json').write_text(other.canonical, encoding='utf-8')
+    stamp = lineage.stat().st_mtime_ns + 10**9  # the directory moves visibly however coarse its clock
+    os.utime(lineage, ns=(stamp, stamp))
     assert store.lookup(_unit('2', rpm=5.0), {}) is None
     assert _lines(store)[-1]['cache.miss.changed'] == ['params.rpm']
 
@@ -175,14 +177,14 @@ def test_a_facts_file_that_cannot_be_read_now_is_read_by_the_next_lookup(
     near = _unit(rpm=1.0)
     store.lookup(near, {})
     refused = {f'{near.identity({}).key}.json'}
-    real = Path.read_text
+    real = Path.read_bytes
 
-    def installing(self: Path, encoding: str | None = None) -> str:
+    def installing(self: Path) -> bytes:
         if self.name in refused:
             raise PermissionError(13, 'being installed', str(self))
-        return real(self, encoding=encoding)
+        return real(self)
 
-    monkeypatch.setattr(Path, 'read_text', installing)
+    monkeypatch.setattr(Path, 'read_bytes', installing)
     monkeypatch.setattr(store_module, '_SEEN', {})
     assert store.lookup(_unit('2', rpm=1.0), {}) is None
     assert _lines(store)[-1]['cache.miss.reason'] == 'new'
@@ -226,3 +228,20 @@ def test_a_facts_file_being_installed_is_read_once_the_installer_lets_go(
     assert held is not None
     assert hashlib.sha256(held).hexdigest() == key
     assert not refusals
+
+
+def test_a_facts_file_cut_by_a_power_loss_is_rewritten_by_the_next_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ResultStore(tmp_path / 'store')
+    unit = _unit()
+    store.lookup(unit, {})
+    key = unit.identity({}).key
+    (held,) = (store.root / '.facts').glob(f'*/{key}.json')
+    held.write_bytes(held.read_bytes()[:-3])  # cut: no longer the bytes its name hashes
+    assert store.facts(key) is None
+    monkeypatch.setattr(store_module, '_SEEN', {})
+    store.lookup(unit, {})
+    restored = store.facts(key)
+    assert restored is not None
+    assert hashlib.sha256(restored).hexdigest() == key

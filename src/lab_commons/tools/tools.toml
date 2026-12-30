@@ -52,7 +52,8 @@ mode = "user-installed"
 [matlab]
 mode = "user-installed"
 
-# One Ansys install home holds every engine's v<NNN> release directories.
+# One Ansys install home holds every engine's v<NNN> release directories; an engine installed standalone (an LS-DYNA
+# Suite) declares its own [dev.vendors.<engine>] home, which is searched instead.
 [aedt]
 mode = "user-installed"
 vendor = "ansys"
