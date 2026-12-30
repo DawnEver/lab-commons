@@ -290,7 +290,7 @@ def _folded_round(
     flight['busy_s'] = flight.get('busy_s', 0.0) + busy
     flight['folded'] = sorted({*flight.get('folded', ()), *look.ended})
     if not look.active:
-        planned['clock'] = round_clock(clocks, flight['busy_s'])
+        planned['clock'] = round_clock(clocks, flight['busy_s'], {n: band['mem_mb'] for n, band in band_of.items()})
     oom = 'OUT_OF_MEMORY' in ended.values() or (killed and 'TIMEOUT' not in ended.values())
     state['held'] = held_after(items, state['cells'], shard_of, ended, band_of=band_of, held=state.get('held', {}))
     state['grown'] = grown_after(

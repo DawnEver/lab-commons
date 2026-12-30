@@ -35,8 +35,8 @@ class Clock:
     cpus: int = 1
 
 
-def round_clock(clocks: Mapping[int, Clock], busy: float) -> dict[str, float]:
-    """One finished round: *clocks* per shard, *busy* the seconds its item processes reported."""
+def round_clock(clocks: Mapping[int, Clock], busy: float, mem_mb: Mapping[int, float]) -> dict[str, float]:
+    """One finished round: *clocks* and *mem_mb* asked per shard, *busy* the seconds its item processes reported."""
     tasks = list(clocks.values())
     submit = min((c.submit for c in tasks if c.submit is not None), default=0.0)
     starts = [c.start for c in tasks if c.start is not None]
@@ -50,6 +50,7 @@ def round_clock(clocks: Mapping[int, Clock], busy: float) -> dict[str, float]:
         'tail_s': elapsed[-1] - statistics.median(elapsed),
         'core_s': sum(c.elapsed * c.cpus for c in tasks),
         'busy_s': busy,
+        'gb_s': sum(c.elapsed * mem_mb[n] / 1024 for n, c in clocks.items() if n in mem_mb),
     }
 
 
@@ -76,6 +77,7 @@ def phases(run: Mapping[str, Any]) -> dict[str, float]:
         'gap_s': sum(gaps),
         'core_h': core / _HOUR,
         'busy_h': busy / _HOUR,
+        'gb_h': sum(c.get('gb_s', 0.0) for c in clocks) / _HOUR,  # 0: a round clocked before memory was
         'utilization': busy / core if core else 0.0,
     }
 
@@ -89,5 +91,5 @@ def describe(breakdown: Mapping[str, float]) -> str:
         f'phases: wall {m["wall_s"]:.0f} min = prep {m["prep_s"]:.1f} + queue {m["queue_s"]:.1f} + retries '
         f'{m["retry_s"]:.0f} (gaps {m["gap_s"]:.0f}) + the rest; straggler tails {m["tail_s"]:.0f} min; '
         f'{breakdown["core_h"]:.1f} core-h charged, {breakdown["busy_h"]:.1f} busy '
-        f'({breakdown["utilization"]:.0%})'
+        f'({breakdown["utilization"]:.0%}), {breakdown["gb_h"]:.0f} GB-h of memory asked'
     )

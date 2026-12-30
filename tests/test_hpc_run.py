@@ -2158,6 +2158,10 @@ def test_every_round_keeps_slurms_clock_and_the_record_breaks_its_wall_down() ->
     assert breakdown['utilization'] == pytest.approx(
         (first['busy_s'] + second['busy_s']) / (first['core_s'] + second['core_s']), rel=1e-12, abs=0.0
     )
+    band = record['rounds'][0]['bands'][0]
+    asked = sum((60 + 60 * i) * band['mem_mb'] / 1024 for i in range(*band['shards']))
+    assert first['gb_s'] >= asked > 0, 'what every shard asked, for as long as it ran'
+    assert breakdown['gb_h'] == pytest.approx((first['gb_s'] + second['gb_s']) / 3600, rel=1e-12, abs=0.0)
     assert describe(breakdown).startswith('phases: wall ')
     assert describe(phases({'prep': {'env': 60}})) == 'phases: prep 1.0 min, no round finished yet'
 
