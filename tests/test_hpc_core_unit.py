@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from lab_commons.hpc.config import Cost, Policy
+from lab_commons.hpc.cluster import render_script
+from lab_commons.hpc.config import Config, Cost, JobSpec, Policy
 from lab_commons.hpc.grants import Grant
 from lab_commons.hpc.plan import plan_on
 from lab_commons.hpc.slurm import parse_snapshot
@@ -38,6 +39,10 @@ TWELVE = _domains(2)
 SIX = _domains(1)
 
 
+def _config() -> Config:
+    return Config(job=JobSpec(name='x', workdir='~/p', entry='m:f'))
+
+
 @pytest.fixture
 def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     monkeypatch.setenv('LAB_COMMONS_CONFIG', str(tmp_path / 'config.toml'))
@@ -49,9 +54,10 @@ def catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     return write
 
 
-def _plan(cpus: int, grant: Grant = GRANT) -> object:
+def _plan(cpus: int, grant: Grant = GRANT, cpus_per_task: int | None = None) -> object:
     snapshot = parse_snapshot(IDLE, 'acct-free')
-    return plan_on(grant, snapshot, 4, Cost(cpus=cpus, mem_gb=2, seconds=600), session=None, policy=Policy())
+    cost = Cost(cpus=cpus, mem_gb=2, seconds=600, cpus_per_task=cpus_per_task)
+    return plan_on(grant, snapshot, 4, cost, session=None, policy=Policy())
 
 
 @pytest.mark.parametrize(('text', 'unit'), [(TWELVE, 12), (SIX, 6)])
@@ -72,6 +78,33 @@ def test_the_sbatch_plan_asks_whole_numa_nodes_and_names_the_source(catalog) -> 
     plan = _plan(5)
     assert plan.cpus == 12
     assert plan.describe().endswith('(cores from a standard: 8 NUMA nodes of 12)')
+
+
+@pytest.mark.parametrize(('asked', 'held'), [(4, 12), (8, 12), (12, 12), (16, 24)])
+def test_an_mpi_items_tasks_are_derived_from_the_rounded_cpus(catalog, asked: int, held: int) -> None:
+    """One task per CPU of the ROUNDED ask: the slots mpirun finds always equal the cores held (motronics vp B20)."""
+    catalog(TWELVE)
+    plan = _plan(asked, cpus_per_task=1)
+    assert (plan.cpus, plan.tasks) == (held, held)
+    script = render_script(plan, _config(), '~/p/.lab-hpc/x')
+    assert f'#SBATCH --ntasks={held}\n' in script
+    assert '#SBATCH --cpus-per-task=1\n' in script
+
+
+def test_a_share_rounds_with_the_unit_or_is_refused_by_name(catalog) -> None:
+    catalog(TWELVE)
+    plan = _plan(5, cpus_per_task=8)  # 12-CPU unit, 8-CPU share: their common multiple, 24, is held
+    assert (plan.cpus, plan.tasks) == (24, 3)
+    with pytest.raises(ValueError, match='cpus_per_task'):
+        _plan(96, cpus_per_task=7)  # no multiple of 12 and 7 fits the 96-CPU node
+
+
+def test_no_share_keeps_one_task_holding_every_cpu(catalog) -> None:
+    """PLANTED CONTROL: an item declaring no share is today's one task of all its CPUs."""
+    catalog(TWELVE)
+    plan = _plan(5)
+    assert (plan.cpus, plan.tasks) == (12, 1)
+    assert '#SBATCH --cpus-per-task=12\n' in render_script(plan, _config(), '~/p/.lab-hpc/x')
 
 
 def test_an_undeclared_grant_keeps_its_ask_and_says_why(catalog) -> None:
