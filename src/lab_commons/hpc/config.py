@@ -43,7 +43,7 @@ line that replaces them.
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -97,6 +97,15 @@ class Cost:
         if self.cpus % self.tasks:
             msg = f'an item of {self.tasks} tasks must divide its {self.cpus} CPUs among them; give cpus a multiple'
             raise ValueError(msg)
+
+    def widened(self, cpus: int, mem_gb: float | None = None) -> Cost:
+        """The cost on *cpus* CPUs (and *mem_gb*), the whole hardware units a planner grants it.
+
+        An item of several tasks keeps the CPUs it wrote: they are its ranks' shares, and a wider grant would give a
+        rank CPUs it does not use, or none that divide (8 ranks on a 12-CPU unit, 2026-12-30).
+        """
+        held = self.cpus if self.tasks > 1 else cpus
+        return replace(self, cpus=held, mem_gb=self.mem_gb if mem_gb is None else mem_gb)
 
     def demands(self) -> dict[str, float]:
         """The cost in :data:`~lab_commons.dimensions.DIMENSIONS` units (read by `width.fits`)."""

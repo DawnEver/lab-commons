@@ -141,6 +141,26 @@ def test_an_ansys_engine_is_probed_under_the_ansys_home(tmp_path: Path) -> None:
     assert '2025 R1' in outcome.message, 'the newest release directory under the home is the one probed'
 
 
+def test_a_tool_declaring_its_own_home_is_probed_there_not_under_its_vendors(tmp_path: Path) -> None:
+    """A standalone LS-DYNA Suite lives apart from the one Ansys home: its own ``[dev.vendors.lsdyna] home`` is read.
+
+    MEASURED on a consumer host declaring both: the probe searched the Ansys home and refused the Suite's solver.
+    """
+    source = tmp_path / 'hosts-config'
+    (source / 'hosts').mkdir(parents=True)
+    ansys, suite = tmp_path / 'ANSYS Inc' / 'ANSYS Student', tmp_path / 'LS-DYNA Suite R16.1 Student'
+    rows = f'[dev.vendors.ansys]\nhome = "{ansys.as_posix()}"\n\n[dev.vendors.lsdyna]\nhome = "{suite.as_posix()}"\n'
+    (source / 'hosts' / 'T.toml').write_text(f'[dev]\nos = "windows"\n\n{rows}', encoding='utf-8')
+    machine = {'devhost': {'host': 'T', 'source': str(source)}}
+    assert vendor.tool_home('lsdyna', machine=machine) == suite
+    assert vendor.tool_declared(Tool('lsdyna', 'user-installed', 'ansys'), machine=machine).where.endswith(
+        'T.toml [dev.vendors.lsdyna]'
+    )
+    assert vendor.tool_home('mapdl', machine=machine) == ansys, (
+        "an engine declaring no home of its own reads its vendor's"
+    )
+
+
 def test_the_cli_records_and_never_downloads(
     tmp_path: Path, stamps: dict[Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

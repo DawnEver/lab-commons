@@ -129,7 +129,7 @@ def _has(tool: catalogue.Tool, unrecorded: dict[str, Path]) -> dict[str, str] | 
     A verified install under the tool root that no host file records is named with its row (*unrecorded*).
     """
     if tool.mode == catalogue.USER_INSTALLED:
-        declared = vendor.declared_home(tool.vendor)
+        declared = vendor.tool_declared(tool)
         row = {'home': str(declared.home) if declared.home else 'none', 'declared in': declared.where}
         if tool.name in unrecorded:
             row['unrecorded'] = vendor.unrecorded_row(tool, unrecorded[tool.name])

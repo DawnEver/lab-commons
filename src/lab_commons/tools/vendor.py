@@ -6,7 +6,8 @@ through the same lab-commons probe (:data:`~lab_commons.compute.toolchecks.CHECK
 the declared home), at the version the serving repo requires.
 
 ONE STORE FOR THE HOME. A machine's vendor install homes already live in the config source's host file,
-``hosts/<host>.toml`` ``[dev.vendors.<vendor>] home`` (dev-lab's ``devhost``; ``devhost detect`` proposes them,
+``hosts/<host>.toml`` ``[dev.vendors.<vendor>] home``, or a tool's own ``[dev.vendors.<tool>] home`` when it is
+installed apart from its vendor's (:func:`tool_declared`) (dev-lab's ``devhost``; ``devhost detect`` proposes them,
 and the drift notice names an unfilled one); the machine file names that host and clone in ``[devhost]``. The
 door READS it there and never keeps a second copy. It never writes it either -- a host file changes through its
 pull request -- so a home the door verifies but the host file does not name is refused with the exact line to
@@ -54,6 +55,7 @@ __all__ = [
     'declared_home',
     'record',
     'stale_render',
+    'tool_declared',
     'tool_home',
     'unrecorded',
     'unrecorded_row',
@@ -106,12 +108,29 @@ def declared_home(vendor: str, *, machine: Mapping[str, Any] | None = None) -> D
     return Declared(Path(home), where)
 
 
+def _own_home(tool: Tool, machine: Mapping[str, Any] | None) -> Declared | None:
+    """*tool*'s own ``[dev.vendors.<tool>]`` when it declares a home apart from its vendor's, else ``None``."""
+    if tool.vendor == tool.name:
+        return None
+    own = declared_home(tool.name, machine=machine)
+    return own if own.home is not None else None
+
+
+def tool_declared(tool: Tool, *, machine: Mapping[str, Any] | None = None) -> Declared:
+    """The home this machine declares for user-installed *tool*: its own ``[dev.vendors.<tool>]``, else its vendor's.
+
+    One Ansys home holds every engine's ``v<NNN>`` releases, but a standalone install of one engine (an LS-DYNA
+    Suite) lives apart from it; the host file then declares that engine's own home, and it is the one searched.
+    """
+    return _own_home(tool, machine) or declared_home(tool.vendor, machine=machine)
+
+
 def tool_home(tool: str, *, machine: Mapping[str, Any] | None = None) -> Path | None:
-    """The install home this machine declares for catalogued user-installed *tool*; ``None`` for any other tool."""
+    """The home this machine declares for catalogued user-installed *tool* (:func:`tool_declared`), else ``None``."""
     row = load(CATALOGUE.read_text(encoding='utf-8')).get(tool)
     if row is None or row.mode != USER_INSTALLED:
         return None
-    return declared_home(row.vendor, machine=machine).home
+    return tool_declared(row, machine=machine).home
 
 
 def _wanted(tool: str, requirement: Requirement | None) -> str:
@@ -135,9 +154,11 @@ def record(
     The outcome is ``refused`` -- naming the door -- when no home is declared or given, the probe finds no binary
     under it, the version misses *requirement*, or a verified *home* is not the one the host file records.
     """
-    declared = declared_home(tool.vendor, machine=machine)
+    own = _own_home(tool, machine)
+    declared = own or declared_home(tool.vendor, machine=machine)
+    table = f'[dev.vendors.{tool.name if own else tool.vendor}]'
     door = f'{_wanted(tool.name, requirement)} with the vendor installer, then record it'
-    line = f'[dev.vendors.{tool.vendor}] home = "<install dir>"'
+    line = f'{table} home = "<install dir>"'
     target = home or declared.home
     if target is None:
         msg = (
@@ -149,7 +170,8 @@ def record(
     check = checks[tool.name]
     found = check.within(target) if check.within is not None else None
     if found is None:
-        return ToolReport('refused', f'no {tool.name} under {target}: {door}')
+        looked = f' (looked for {" or ".join(check.home_layout)})' if check.home_layout else ''
+        return ToolReport('refused', f'no {tool.name} under {target}{looked}: {door}')
     reading = probe(tool.name, replace(check, find=lambda: found), requirement, now=now)
     if not reading.present:
         evidence = '; '.join(f'{one.source}: {one.value}' for one in reading.evidence)
@@ -158,7 +180,7 @@ def record(
     if declared.home is None or canonical(declared.home) != canonical(target):
         msg = (
             f'{tool.name} {version} at {target} verifies, but this machine records '
-            f'{declared.home or "no home"} ({declared.where}): record it -- set [dev.vendors.{tool.vendor}] '
+            f'{declared.home or "no home"} ({declared.where}): record it -- set {table} '
             f'home = "{target.as_posix()}" in the host file through its pull request, then render the machine file'
         )
         return ToolReport('refused', msg)
@@ -237,7 +259,7 @@ def unrecorded(
     return {
         name: install
         for name, install in sorted(found.items())
-        if (declared := declared_home(tools_by_name[name].vendor, machine=machine).home) is None
+        if (declared := tool_declared(tools_by_name[name], machine=machine).home) is None
         or canonical(declared) != canonical(install)
     }
 

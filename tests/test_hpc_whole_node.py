@@ -237,6 +237,12 @@ def test_an_mpi_item_asks_one_cpu_for_each_of_its_tasks() -> None:
     assert '#SBATCH --ntasks=1\n' in render_script(_plan(single, 16), single, '~/p/.lab-hpc/relay-t0')
 
 
+def test_only_an_item_of_one_task_is_widened_to_whole_units() -> None:
+    ranks, threads = Cost(cpus=8, tasks=8, mem_gb=32), Cost(cpus=8, mem_gb=32)
+    assert (ranks.widened(12).cpus, threads.widened(12).cpus) == (8, 12)
+    assert (ranks.widened(12, 48.0).mem_gb, ranks.widened(12).mem_gb) == (48.0, 32)
+
+
 def test_tasks_that_do_not_divide_an_items_cpus_are_refused() -> None:
     with pytest.raises(ValueError, match='divide'):
         Cost(cpus=8, tasks=3)

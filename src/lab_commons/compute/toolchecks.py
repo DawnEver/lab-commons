@@ -40,6 +40,8 @@ __all__ = [
     'FEMM_VERSION_FILE',
     'INSTALL_DOOR',
     'LSDYNA_SOLVERS',
+    'LSDYNA_SUITE_DIRS',
+    'LSDYNA_SUITE_GLOBS',
     'VERSION_FILES',
     'AnsysEngine',
     'Check',
@@ -47,6 +49,7 @@ __all__ = [
     'Unmanaged',
     'VersionUnreadable',
     'ansys_find',
+    'ansys_layout',
     'ansys_release',
     'ansys_within',
     'binary_version',
@@ -86,7 +89,8 @@ class Check:
     machine DECLARES (a user-installed tool's ``[dev.vendors.<vendor>] home``, :mod:`lab_commons.tools.vendor`),
     ``(source, path)`` or ``None`` -- the same layout *find* searches, rooted where the machine says. *absent*:
     what an empty *find* reads as -- its real cause and door (a find that is an import names the venv and the
-    extra that installs it), else plainly ``not found``.
+    extra that installs it), else plainly ``not found``. *home_layout*: the globs *within* searches, relative to
+    the home, so an empty search names what it looked for there (empty: unnamed).
     """
 
     find: Callable[[], tuple[str, Path] | None]
@@ -95,6 +99,7 @@ class Check:
     heavy: bool
     within: Callable[[Path], tuple[str, Path] | None] | None = None
     absent: str = 'not found'
+    home_layout: tuple[str, ...] = ()
 
 
 # --- the readers ---------------------------------------------------------------------------------------
@@ -553,14 +558,16 @@ class AnsysEngine:
     """Where one Ansys engine lives, per OS.
 
     *on_path*: globs matched in each ``PATH`` directory; *in_release*: globs under one release root (``.../v251``);
-    *elsewhere*: ``(directory, glob)`` installs outside a release root, searched
-    last. *env*: variables an installer sets to the engine's executable itself, read right after ``PATH``.
+    *in_home*: globs under the home of a standalone install outside any release root (an LS-DYNA Suite);
+    *elsewhere*: ``(directory, home glob)``: where such standalone homes sit, searched last. *env*: variables an
+    installer sets to the engine's executable itself, read right after ``PATH``.
     """
 
     on_path: Mapping[str, tuple[str, ...]]
     in_release: Mapping[str, tuple[str, ...]]
     elsewhere: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
     env: tuple[str, ...] = ()
+    in_home: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 #: The roots release directories ``v<NNN>`` sit under when no ``AWP_ROOT<NNN>`` names one: the full install, then the
@@ -570,8 +577,11 @@ ANSYS_INSTALLS: Final = {
     'linux': ('/usr/ansys_inc', '/ansys_inc'),
 }
 
-#: The solver of a standalone LS-DYNA Suite under its parent directory: the full Suite's, then the Student's.
-LSDYNA_SUITE_GLOBS: Final = ('LS-DYNA Suite*/lsdyna/lsdyna_[sd]p.e', 'LS-DYNA Suite*/lsdyna/ls-dyna_*.exe')
+#: The solver under a standalone LS-DYNA Suite's own home: the full Suite's, then the Student's.
+LSDYNA_SUITE_GLOBS: Final = ('lsdyna/lsdyna_[sd]p.e', 'lsdyna/ls-dyna_*.exe')
+
+#: A standalone LS-DYNA Suite's home, as its installer names it under ``C:/Program Files``.
+LSDYNA_SUITE_DIRS: Final = 'LS-DYNA Suite*'
 
 #: The four engines, named as the serving repo's resources. MAPDL on Windows is ``ANSYS<NNN>.exe`` (Student:
 #: ``MAPDL.exe``); a Student AEDT is ``ansysedtsv`` and its working Fluent is the one inside ``AnsysEM`` (MEASURED on
@@ -598,8 +608,9 @@ ANSYS_ENGINES: Final[Mapping[str, AnsysEngine]] = {
         # The standalone LS-DYNA Suite, as motronics ``core/ansys/install.py`` finds it on G; its Student edition
         # (``LS-DYNA Suite R16.1 Student``, MEASURED 2026-11-30) ships the solver as ``ls-dyna_smp_*.exe``
         # and its installer names it in ``ANSYS_LSW_LSDYNA``.
-        elsewhere={'windows': tuple(('C:/Program Files', glob) for glob in LSDYNA_SUITE_GLOBS)},
+        elsewhere={'windows': (('C:/Program Files', LSDYNA_SUITE_DIRS),)},
         env=('ANSYS_LSW_LSDYNA',),
+        in_home={'windows': LSDYNA_SUITE_GLOBS},
     ),
     'aedt': AnsysEngine(
         on_path={'linux': ('ansysedt',), 'windows': ('ansysedt.exe', 'ansysedtsv.exe')},
@@ -650,8 +661,9 @@ def ansys_find(
         for source, root in _release_roots(system, environ):
             if hit := _newest(root, spec.in_release.get(system, ())):
                 return source, hit
-        for base, pattern in spec.elsewhere.get(system, ()):
-            if hit := _newest(Path(base), (pattern,)):
+        in_home = spec.in_home.get(system, ())
+        for base, homes in spec.elsewhere.get(system, ()):
+            if hit := _newest(Path(base), [f'{homes}/{pattern}' for pattern in in_home]):
                 return 'install dir', hit
         return None
 
@@ -659,7 +671,11 @@ def ansys_find(
 
 
 def ansys_within(engine: str, *, platform: str = sys.platform) -> Callable[[Path], tuple[str, Path] | None]:
-    """One Ansys engine under a declared home: a release directory ``v<NNN>``, else the newest one under it."""
+    """One Ansys engine under a declared home: a release ``v<NNN>`` (it, else the newest under it), else a standalone.
+
+    A standalone install's home (an LS-DYNA Suite's) holds no release: its own layout (*in_home*) is searched there.
+    :func:`ansys_layout` names what this searches, for a refusal.
+    """
     spec = ANSYS_ENGINES[engine]
 
     def within(home: Path) -> tuple[str, Path] | None:
@@ -673,9 +689,17 @@ def ansys_within(engine: str, *, platform: str = sys.platform) -> Callable[[Path
             for pattern in spec.in_release.get(system, ()):
                 if hits := sorted(p for p in root.glob(pattern) if p.is_file()):
                     return 'declared home', hits[-1]
-        return None
+        hit = _newest(home, spec.in_home.get(system, ()))
+        return ('declared home', hit) if hit else None
 
     return within
+
+
+def ansys_layout(engine: str, *, platform: str = sys.platform) -> tuple[str, ...]:
+    """The globs :func:`ansys_within` searches under a declared home, relative to it: each release's, then a Suite's."""
+    spec = ANSYS_ENGINES[engine]
+    system = _SYSTEMS.get(platform, '')
+    return tuple(f'v<NNN>/{pattern}' for pattern in spec.in_release.get(system, ())) + spec.in_home.get(system, ())
 
 
 def ansys_release(path: Path) -> tuple[str, str] | None:
@@ -743,6 +767,7 @@ CHECKS: Final[Mapping[str, Check]] = {
             lsdyna_smoke if engine == 'lsdyna' else installed_smoke,
             heavy=True,
             within=ansys_within(engine),
+            home_layout=ansys_layout(engine),
         )
         for engine in ANSYS_ENGINES
     },

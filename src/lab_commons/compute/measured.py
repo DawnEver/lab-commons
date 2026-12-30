@@ -8,8 +8,11 @@ shared among the item's files so the shares sum back to what was measured); ``pe
 of a file's pytest process; ``id_peaks_mb`` -- MB an id that never finished is known to need at least, the
 memory twin of ``floors``: one heavy id of a light parametrized file is priced by its own floor, never the
 file's (run 4fb97faa904f: sdm cases needing 2.1-6.4 GB in a file whose peak read 1351 MB); ``part_peaks_mb`` -- the
-peak RSS of the process an id ran in, when that process held ids of its one file only: a file cut into several items
-is priced part by part. Measured 2026-12-25 (Ada): one file of 5654 ids peaked at 15.3 GB in one of its parts, so all
+peak RSS the id itself reached, where its node could say (:mod:`lab_commons.hpc.pytest_item`), else that of the
+process it ran in, when that process held ids of its one file only: a file cut into several items is priced part by
+part. Measured 2026-12-30 (Ada): with the process's peak alone, one solve of 12.6 GB taught 12.6 GB to every small case
+that had shared its process, and tasks that asked 25.7 GB held 1 to 13 GB.
+Measured 2026-12-25 (Ada): one file of 5654 ids peaked at 15.3 GB in one of its parts, so all
 of its 14 shards asked 23.5 GB, 330 GB of an account's 360, while the next file needed 4.4 GB; ``crowds`` -- the
 most files a file may share a process with since a process of several was killed with it.
 A newer measurement replaces an older one; nothing is averaged, because the code under test changed between
@@ -205,8 +208,10 @@ class Measured:
         done = folded['done']
         read = float((done or {}).get('peak_mb') or 0.0)
         red = {node for node, line in folded.get('cells', {}).items() if line.get('status', 'ok') != 'ok'}
+        own: dict[str, float] = folded.get('peaks', {})
+        self._own_parts(own, red)
         for node, took in folded['seconds'].items():
-            self._ended(node, took, read, passed=node not in red)
+            self._ended(node, took, own.get(node, read), passed=node not in red)
         if done is None or not ids:
             return
         tests = sum(folded['seconds'].values())
@@ -230,8 +235,12 @@ class Measured:
             self._round.add(name)
         # a process of several files measures no part: it only replaces what an older one said
         parts = ids if len(files) == 1 else [node for node in ids if node in self.part_peaks_mb]
-        for node in parts:
-            self.part_peaks_mb[node] = max(float(peak), self.part_peaks_mb.get(node, 0.0) if node in red else 0.0)
+        self._own_parts({node: float(peak) for node in parts if node not in own}, red)
+
+    def _own_parts(self, reached: Mapping[str, float], red: Collection[str]) -> None:
+        """What each id *reached* in MB: what it needs when it passed, else (*red*) at least that."""
+        for node, mb in reached.items():
+            self.part_peaks_mb[node] = max(mb, self.part_peaks_mb.get(node, 0.0) if node in red else 0.0)
 
     def _ended(self, node: str, took: float, peak: float, *, passed: bool) -> None:
         """*node* ended after *took* seconds, at *peak* MB: what it takes when it *passed*, else at least that.
@@ -391,13 +400,13 @@ class Measured:
         return all(len(files) <= self.crowds.get(name, math.inf) for name in files)
 
     def _runs(self, ids: Sequence[str], cost: Cost, budget: float, by: dict[str, list[float]]) -> list[list[str]]:
-        """The *ids* of one file as consecutive runs of up to *budget* seconds each, the file's overhead included.
+        """The *ids* of one file as runs of up to *budget* seconds each, the file's overhead included.
 
         Every run pays that overhead again, so a run's tests may always take as long as it: start-up is never more
         than half of a split file. A file nothing was measured of stays whole -- its price is a guess, not a length.
 
-        An id a kill floored (:attr:`id_peaks_mb`) is a run of its own, so its need prices no other id. A run ends where
-        the memory class of the measured parts changes, so the heavy part's ask is no other part's.
+        An id a kill floored (:attr:`id_peaks_mb`) is a run of its own, so its need prices no other id. A run holds ids
+        of one memory class (:meth:`_classes`), in collection order, so a heavy test's ask is no light one's.
         """
         if len(ids) > 1 and (alone := [node for node in ids if node in self.id_peaks_mb]):
             rest = [node for node in ids if node not in self.id_peaks_mb]
@@ -408,18 +417,37 @@ class Measured:
         overhead = sum(self.overheads.get(name, 0.0) for name in {file_of(n) for n in ids})
         room = max(budget - overhead, overhead)
         mean = _mean([seconds for name in {file_of(n) for n in ids} for seconds in by.get(name, [])])
-        runs: list[list[str]] = [[]]
-        filled, last = 0.0, None
-        for node in ids:
-            part = self.part_peaks_mb.get(node)
-            held = None if part is None else memory_band(part / _MB_PER_GB)
-            price = max(self.durations.get(node, mean), self.floors.get(node, 0.0))
-            if runs[-1] and (filled + price > room or held != last):
-                runs.append([])
-                filled = 0.0
-            runs[-1].append(node)
-            filled, last = filled + price, held
+        price = {node: max(self.durations.get(node, mean), self.floors.get(node, 0.0)) for node in ids}
+        runs: list[list[str]] = []
+        for group in self._classes(ids, price, overhead):
+            runs.append([])
+            filled = 0.0
+            for node in group:
+                if runs[-1] and filled + price[node] > room:
+                    runs.append([])
+                    filled = 0.0
+                runs[-1].append(node)
+                filled += price[node]
         return runs
+
+    def _classes(self, ids: Sequence[str], price: Mapping[str, float], overhead: float) -> list[list[str]]:
+        """*ids* by memory class (:func:`memory_band`), lightest first, each class in the order given.
+
+        An unmeasured id is of its file's class, which is what it asks. A class whose tests take less than
+        *overhead* joins the next heavier one: a process of its own would cost more than it saves.
+        """
+        found: dict[int, list[str]] = {}
+        for node in ids:
+            mb = self.part_peaks_mb.get(node, self.peaks_mb.get(file_of(node), 0.0))
+            found.setdefault(memory_band(mb / _MB_PER_GB), []).append(node)
+        groups: list[list[str]] = []
+        light: set[str] = set()
+        for key in sorted(found):
+            light.update(found[key])
+            if sum(price[node] for node in light) >= overhead or key == max(found):
+                groups.append([node for node in ids if node in light])
+                light = set()
+        return groups
 
     def heavy(
         self, files: Iterable[Sequence[str]], cost: Cost, policy: Policy, *, ceiling_gb: float | None

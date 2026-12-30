@@ -207,7 +207,7 @@ def _rounded(cost: Cost, paging: Paging | None) -> Cost:
     if paging is None:
         return cost
     pages = paging.pages(cost.cpus, cost.mem_gb)
-    return replace(cost, cpus=pages * paging.page_cpus, mem_gb=pages * paging.page_mem / _GIB)
+    return cost.widened(pages * paging.page_cpus, pages * paging.page_mem / _GIB)
 
 
 def _charge(grant: Grant, ask: float, run: Runner | None, today: date | None) -> None:

@@ -431,10 +431,11 @@ def plan_on(
 
     Refused (``ValueError``, naming the account and why) when the account has no CPU headroom for one item, no
     partition can hold the work, or the home has fewer free inodes than the array writes (:data:`FILES_PER_RUN`).
-    One task's CPUs are whole NUMA nodes of the grant's declared hardware (:func:`~lab_commons.hpc.topology.core_unit`).
+    One task's CPUs are whole NUMA nodes of the grant's declared hardware (:func:`~lab_commons.hpc.topology.core_unit`);
+    an item of several tasks keeps its own (:meth:`~lab_commons.hpc.config.Cost.widened`).
     """
     unit = core_unit(grant.architecture, grant.partitions or tuple(snapshot.partitions))
-    cost = replace(cost, cpus=unit.rounded(cost.cpus))
+    cost = cost.widened(unit.rounded(cost.cpus))
     room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
         msg = no_room(grant, snapshot, room, cost.cpus)

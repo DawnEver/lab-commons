@@ -21,6 +21,11 @@ asks for ``-n 0`` when xdist is installed (an item has one CPU; an xdist worker 
 importing the whole tree again, per file, for nothing), and :func:`canonical` strips a suffix that still
 arrives.
 
+EACH TEST'S OWN PEAK. The kernel keeps one high-water mark a process, so a process of many tests taught its worst
+test's memory to all of them. The plugin sets the mark back at each test's start (``/proc/self/clear_refs``) and writes
+what it reached at the test's end; what stood before is on the start line, since the reset also lowers the peak
+``wait4`` reports: :func:`read_stream` folds the process's peak from all of them.
+
 ONE FILE PER ROUND, NOT TWO PER ITEM (``runs/*/streams`` measured 600-1000 files per sha, 2026-10-17; GPFS
 counts files against a quota). Every item of a round appends to ``.lab-ci/<tag>.jsonl``, each line tagged
 ``"item": <index>`` and written by ONE ``O_APPEND`` write -- whole lines from many nodes interleave, they do
@@ -47,6 +52,9 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import IO, Any, Final, Protocol, cast
 
+if sys.platform != 'win32':
+    import resource
+
 __all__ = [
     'DECIDED',
     'IDS_ENV',
@@ -64,6 +72,7 @@ __all__ = [
     'judged',
     'pytest_collection_modifyitems',
     'pytest_configure',
+    'pytest_runtest_logfinish',
     'pytest_runtest_logreport',
     'pytest_runtest_logstart',
     'read_stream',
@@ -379,9 +388,84 @@ def pytest_collection_finish(session: _Collected) -> None:
     _append({'declared': {item.nodeid: s for item in session.items if (s := declared_timeout(item)) is not None}})
 
 
+#: Where Linux gives this process's memory; ``5`` written to ``clear_refs`` sets the mark (``VmHWM``) back to now.
+_STATUS: Final = '/proc/self/status'
+_CLEAR_REFS: Final = '/proc/self/clear_refs'
+
+
+class _Mark:
+    """The process's memory mark, a test at a time; every read is ``None`` where the OS cannot set it back."""
+
+    def __init__(self) -> None:
+        self.kept = False
+        self.children = 0
+
+    def start(self) -> float | None:
+        """Set the mark back; the MB it stood at."""
+        before = _mark_mb()
+        self.kept = before is not None and _set_mark_back()
+        self.children = _children()[0]
+        return before if self.kept else None
+
+    def end(self) -> float | None:
+        """The MB reached since :meth:`start`: this process's, or its largest child's when one ended meanwhile.
+
+        The children's mark cannot be set back, so a test that starts a program is held to the largest so far.
+        """
+        own = _mark_mb() if self.kept else None
+        ended, largest = _children()
+        return own if own is None or ended == self.children else max(own, largest)
+
+
+def _mark_mb() -> float | None:
+    """``VmHWM`` of this process in MB; read by ``os.open``, which no test that fakes ``open`` or ``os.name`` bends."""
+    try:
+        fd = os.open(_STATUS, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        text = os.read(fd, 1 << 16).decode('ascii', 'replace')
+    finally:
+        os.close(fd)
+    line = next((one for one in text.splitlines() if one.startswith('VmHWM:')), None)
+    return None if line is None else round(int(line.split()[1]) / 1024, 1)
+
+
+def _set_mark_back() -> bool:
+    try:
+        fd = os.open(_CLEAR_REFS, os.O_WRONLY)
+    except OSError:
+        return False
+    try:
+        os.write(fd, b'5')
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def _children() -> tuple[int, float]:
+    """``(page faults, largest peak in MB)`` of the children that ended: the faults grow with each one."""
+    if sys.platform == 'win32':
+        return 0, 0.0
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return used.ru_minflt + used.ru_majflt, round(used.ru_maxrss / 1024, 1)
+
+
+_MARK: Final = _Mark()
+
+
 def pytest_runtest_logstart(nodeid: str) -> None:
     """Append a START line before the test's setup, so an exit before its outcome still names the id it hit."""
-    _append({'start': nodeid})
+    before = _MARK.start()
+    _append({'start': nodeid} if before is None else {'start': nodeid, 'before_mb': before})
+
+
+def pytest_runtest_logfinish(nodeid: str) -> None:
+    """Append what the test's own phases reached in memory, where the OS says (:class:`_Mark`)."""
+    if (peak := _MARK.end()) is not None:
+        _append({'end': nodeid, 'peak_mb': peak})
 
 
 def entry_of(report: _Report, resources: Collection[str] = ()) -> dict[str, Any] | None:
@@ -417,18 +501,28 @@ def _line_badness(line: Mapping[str, Any]) -> int:
     return _RETIRED_BADNESS.get(str(line['outcome']), 2)
 
 
+def _reached(line: Mapping[str, Any], peaks: dict[str, float], expected: set[str]) -> None:
+    """Take a test's own peak from its end line; under ``''`` the most the process held outside any test."""
+    if 'end' in line:
+        peaks[canonical(line['end'], expected)] = float(line['peak_mb'])
+    elif 'before_mb' in line:
+        peaks[''] = max(peaks[''], float(line['before_mb']))
+
+
 def read_stream(text: str, node_ids: list[str]) -> dict[str, Any]:
-    """Fold one item's stream into ``{cells, seconds, done, started}``.
+    """Fold one item's stream into ``{cells, seconds, peaks, done, started}``.
 
     ``cells`` holds only the ids the stream reports, each its worst phase's line (:func:`badness`; the first
     of equals): a plain test cell, or -- OLD-SHAPE-READER, a round in flight across the change -- a
-    retired ``{"outcome", "why"}`` line. ``seconds`` sums their phases; ``done`` is the closing record, or
+    retired ``{"outcome", "why"}`` line. ``seconds`` sums their phases; ``peaks`` is the MB each ended test reached
+    itself, where its node could say; ``done`` is the closing record, its peak never under a test's, or
     ``None`` when the item never closed -- then every id it did not report is still owed a run. ``started`` is
     the last id the plugin STARTED -- the one in flight if the process exited before its cell.
     """
     expected = set(node_ids)
     cells: dict[str, dict[str, Any]] = {}
     seconds: dict[str, float] = {}
+    peaks: dict[str, float] = {'': 0.0}
     done = None
     started = None
     for raw in text.splitlines():
@@ -441,7 +535,7 @@ def read_stream(text: str, node_ids: list[str]) -> dict[str, Any]:
             continue
         if 'start' in line:
             started = canonical(line['start'], expected)
-            continue
+        _reached(line, peaks, expected)
         if 'id' not in line:  # a ``declared`` line feeds the wall, not the cells
             continue
         node = canonical(line['id'], expected)
@@ -452,7 +546,10 @@ def read_stream(text: str, node_ids: list[str]) -> dict[str, Any]:
             cells[node] = plain
         if 's' in line:  # a wall kill's cell carries none: the bound it hit is no measurement of the test
             seconds[node] = round(seconds.get(node, 0.0) + float(line['s']), 3)
-    return {'cells': cells, 'seconds': seconds, 'done': done, 'started': started}
+    if done is not None and done.get('peak_mb') is not None:
+        done = {**done, 'peak_mb': max(float(done['peak_mb']), *peaks.values())}
+    peaks = {node: mb for node, mb in peaks.items() if node in expected}
+    return {'cells': cells, 'seconds': seconds, 'peaks': peaks, 'done': done, 'started': started}
 
 
 #: The header of one item's section in the retired many-file listing (one ``<i>.jsonl`` per item).
