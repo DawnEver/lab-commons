@@ -92,6 +92,14 @@ there reads as ``null``.
 * ``set_view`` carries ``name`` and ``label_id``, both ``null`` for a view without a name. A frame may hold several
   ``set_view``: the LAST is the one the figure opens on, and each with a ``name`` is a view a reader goes back to.
 
+EQUAL BODIES ARE SENT ONCE (PROPOSED). A ``Mesh`` carries ``placement``, three rows ``[r, r, r, t]`` or ``null``: point
+``p`` of ``vertices``, and of every level's ``points``, stands at ``R p + t`` in the frame. It is written as numbers in
+the mesh itself, exact, never as an array reference and never quantized. ``R`` is a rotation without mirror or scale,
+so a normal turns by ``R`` alone. A shape at a thousand places is a thousand ``Mesh`` with one ``vertices`` and one
+``faces`` hash between them, because equal arrays are one entry of the table: a client that meets the same hashes again
+draws one more instance, and each occurrence is picked, colored, named and grouped as itself. ``values`` are the
+occurrence's own. A handle's ``axis`` stays in the frame's coordinates.
+
 A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
 has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
 verb called by keyword record identically.
@@ -174,28 +182,41 @@ class _Arrays:
         self.floats = floats
         self.records: dict[str, dict[str, Any]] = {}
 
-    def encoded(self, value: object) -> object:  # noqa: PLR0911 -- one return per kind of value
-        """*value* as plain JSON-able data: a primitive by its fields, an array by reference into the table."""
-        if isinstance(value, DisplayArray):
-            return self._referenced(np.asarray(value.data), value.dtype, value.levels)
+    def encoded(self, value: object) -> Any:  # noqa: ANN401 -- JSON
+        """*value* as plain JSON-able data: a primitive by its fields, an array by reference into the table.
+
+        An array OBJECT that *value* holds many times (one shape at many places) is read once; between two calls its
+        owner may write into it, so nothing is remembered beyond one.
+        """
+        return self._plain(value, {})
+
+    def _plain(self, value: object, known: dict[int, dict[str, str]]) -> object:  # noqa: PLR0911 -- one per kind
+        """*value* as :meth:`encoded` says; *known* holds the reference of each array object met so far, by identity."""
+        if isinstance(value, np.ndarray) and value.dtype.kind not in 'biuf':
+            return self._plain(value.tolist(), known)
+        if isinstance(value, (DisplayArray, np.ndarray)):
+            if id(value) not in known:
+                known[id(value)] = self._array(value)
+            return dict(known[id(value)])
         if isinstance(value, bytes):
             return self._referenced(np.frombuffer(value, dtype=np.uint8), 'uint8', ())
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            fields = {field.name: self.encoded(getattr(value, field.name)) for field in dataclasses.fields(value)}
+            fields = {field.name: self._plain(getattr(value, field.name), known) for field in dataclasses.fields(value)}
             return {'type': type(value).__name__, **fields}
         if isinstance(value, np.generic):
-            return self.encoded(value.item())
-        if isinstance(value, np.ndarray):
-            if value.dtype.kind not in 'biuf':
-                return self.encoded(value.tolist())
-            return self._referenced(value, None, ())
+            return self._plain(value.item(), known)
         if isinstance(value, float):
             return value if math.isfinite(value) else None
         if isinstance(value, (list, tuple)):
-            return [self.encoded(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
+            return [self._plain(item, known) for item in value]  # pyright: ignore[reportUnknownVariableType]
         if isinstance(value, Mapping):
-            return {str(key): self.encoded(item) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
+            return {str(key): self._plain(item, known) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
         return value.as_posix() if isinstance(value, Path) else value
+
+    def _array(self, value: DisplayArray | np.ndarray) -> dict[str, str]:
+        if isinstance(value, DisplayArray):
+            return self._referenced(np.asarray(value.data), value.dtype, value.levels)
+        return self._referenced(value, None, ())
 
     def _referenced(self, array: np.ndarray, dtype: str | None, levels: Sequence[object]) -> dict[str, str]:
         record = _typed(array, dtype or self._default(array))
@@ -258,8 +279,7 @@ class _Recording:
 
     def _record(self, verb: str, **arguments: object) -> None:
         self.drawn.append(arguments if verb.startswith('draw_') else {})
-        encoded = {name: self._arrays.encoded(value) for name, value in arguments.items()}
-        self.verbs.append({'verb': verb, 'arguments': encoded})
+        self.verbs.append({'verb': verb, 'arguments': self._arrays.encoded(arguments)})
 
     def _annotate(self, affordance: dict[str, object]) -> None:
         """Record *affordance* with its item resolved to WHERE it was drawn, refusing an item never drawn here."""

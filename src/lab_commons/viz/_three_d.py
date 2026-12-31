@@ -27,6 +27,10 @@ WHAT THIS MODULE IS NOT: a place to BUILD geometry. Sweeping a circle along a ce
 one consumer's 3D backend computes — is a surface GENERATOR, and nothing here draws one: a generator
 belongs with the geometry it generates (a mesh layer), and what reaches a frame is the
 :class:`Mesh` it produced.
+
+A SHAPE THAT STANDS AT MANY PLACES IS ONE ARRAY AND MANY MESHES, each with a ``placement`` of its own. The occurrence
+stays a :class:`Mesh`, so it keeps its color, its label, its groups, its values and its pick key like any other body,
+and nothing that takes a mesh learns a second kind of thing. What is shared is the array it points to.
 """
 
 from __future__ import annotations
@@ -59,6 +63,12 @@ _VERTEX_AXES: Final = ('point', 'coordinate')
 #: The two axes a mesh's CONNECTIVITY has, BY NAME for the same reason: one row per face, one column
 #: per corner of it. A face list of any other rank has no corners to resolve.
 _FACE_AXES: Final = ('face', 'corner')
+
+#: The shape of a placement: one row per axis of the frame, a rotation's three columns and then the shift.
+_PLACEMENT: Final = (3, 4)
+
+#: How far a placement's rotation may be from one: a matrix that went through ``float32`` is within it.
+_RIGID: Final = 1e-6
 
 
 @dataclass(frozen=True)
@@ -97,6 +107,16 @@ class Mesh:
         groups: PROPOSED -- the groups the body is of, each under what it groups by: ``{'role': 'cap', 'phase':
             'A'}``. A client lists, hides and looks through bodies by them; the words are the producer's. A
             drawing adapter ignores them.
+        placement: PROPOSED -- where the shape stands, ``(3, 4)`` rows ``[R | t]``: a point ``p`` of *vertices*, or of
+            a level, is at ``R p + t`` in the frame. ``R`` is a rotation and ``t`` a shift in the frame's unit.
+            ``None`` for vertices that are in the frame's coordinates already. Kept as plain numbers. Give every
+            occurrence of a shape THE SAME arrays and its own placement, and a scene holds the shape once::
+
+                bar = Mesh(vertices, faces, color='#cc7744')
+                frame.draw_meshes([replace(bar, placement=p, label=f'bar {n}') for n, p in enumerate(places)])
+
+            A mirror is refused: it turns every face inside out, which a client that draws all the occurrences of
+            a shape at once cannot turn back for some of them. The mirrored shape is a second shape.
 
     """
 
@@ -112,9 +132,12 @@ class Mesh:
     levels: tuple[MeshLevel, ...] = ()
     label_id: str | None = None
     groups: Mapping[str, str] | None = None
+    placement: ArrayLike | None = None
 
     def __post_init__(self) -> None:
-        """Refuse a surface field that also names one color, a location a mesh has not, or a level unlike it."""
+        """Refuse a field that also names one color, a location a mesh has not, a level unlike it, a place not rigid."""
+        if self.placement is not None:
+            object.__setattr__(self, 'placement', _rigid(self.placement))
         if self.values is not None and self.color is not None:
             msg = 'a Mesh colored by its values takes no color as well -- pass one of values or color'
             raise ValueError(msg)
@@ -140,8 +163,16 @@ class Mesh:
         values = self.values_at(index)
         return values if self.at == 'face' else values[np.asarray(self.faces, dtype=int)].mean(axis=1)
 
+    def placed(self, points: ArrayLike) -> np.ndarray:
+        """*points* of this mesh's own, its vertices or a level's, where they stand in the frame."""
+        own = np.asarray(points, dtype=float)
+        if self.placement is None:
+            return own
+        table = np.asarray(self.placement)
+        return own @ table[:, :3].T + table[:, 3]
+
     def indexed(self) -> tuple[np.ndarray, np.ndarray]:
-        """The points and the faces that index them, as arrays -- THE ONE PLACE THE TWO ARE READ.
+        """The points WHERE THEY STAND and the faces that index them, as arrays -- THE ONE PLACE THE TWO ARE READ.
 
         Raises:
             ValueError: when the vertices are not ``(n, 3)``, or the faces are not ``(m, k)`` — a
@@ -163,12 +194,35 @@ class Mesh:
                 f'{" x ".join(_FACE_AXES)}; got {faces.shape}'
             )
             raise ValueError(msg)
-        return vertices, faces
+        return self.placed(vertices), faces
 
     def polygons(self) -> np.ndarray:
         """The faces as point lists, shape ``(m, k, 3)``, for a drawing that takes each face by itself."""
         vertices, faces = self.indexed()
         return vertices[faces]
+
+
+def _rigid(placement: ArrayLike) -> tuple[tuple[float, ...], ...]:
+    """*placement* as rows of plain numbers, refusing what is no rotation and shift."""
+    table = np.asarray(placement, dtype=float)
+    if table.shape != _PLACEMENT or not np.isfinite(table).all():
+        msg = (
+            f'a placement is {_PLACEMENT} finite numbers, a rotation and in the last column a shift; got '
+            f'{table.shape if table.shape != _PLACEMENT else "a number that is not finite"}. Of a (4, 4) matrix pass '
+            'its first three rows'
+        )
+        raise ValueError(msg)
+    turn = table[:, :3]
+    if np.abs(turn @ turn.T - np.eye(len(turn))).max() > _RIGID:
+        msg = 'a placement turns and shifts, and this one scales or shears: write the vertices at the size they have'
+        raise ValueError(msg)
+    if np.linalg.det(turn) < 0.0:
+        msg = (
+            'a placement turns and shifts, and this one mirrors, which turns every face inside out: draw the mirrored '
+            'shape as a shape of its own, its vertices mirrored and the corners of each face listed the other way round'
+        )
+        raise ValueError(msg)
+    return tuple(tuple(row) for row in table.tolist())
 
 
 @runtime_checkable

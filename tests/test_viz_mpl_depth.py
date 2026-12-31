@@ -2,12 +2,13 @@
 
 import re
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from lab_commons.viz import Colorbar, FrameAxis, Mesh, PerFrame, Scale, Series, Style
+from lab_commons.viz import Colorbar, FrameAxis, Mesh, MeshLevel, PerFrame, Scale, Series, Style
 
 pytest.importorskip('matplotlib')
 
@@ -16,7 +17,7 @@ from mpl_toolkits.mplot3d import proj3d
 from PIL import Image as PILImage
 
 from lab_commons.viz import mpl_frame_3d
-from lab_commons.viz.depth import Shading
+from lab_commons.viz.depth import Camera, Shading, Surface, render
 from lab_commons.viz.mpl import MplRenderer
 from lab_commons.viz.mpl_frame_3d import MplFrame3D
 
@@ -115,6 +116,70 @@ def test_the_last_of_several_views_is_the_one_drawn(renderer: MplRenderer) -> No
     frame.set_view(elev=90.0, azim=-90.0, name='top')
     frame.set_view(elev=20.0, azim=-35.0, name='side', label_id='terms.side')
     assert (frame.axes.elev, frame.axes.azim, frame.unit) == (20.0, -35.0, 'mm')
+
+
+#: A wedge with no symmetry, so a turn the wrong way about or a shift before the turn is another picture.
+_WEDGE = np.array([[0.0, 0.0, 0.0], [0.9, 0.0, 0.0], [0.0, 0.5, 0.0], [0.1, 0.1, 0.4]])
+_SIDES = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]])
+#: A quarter turn about z, then a shift.
+_QUARTER = np.array([[0.0, -1.0, 0.0, 0.25], [1.0, 0.0, 0.0, -0.5], [0.0, 0.0, 1.0, 0.125]])
+
+
+def _quarter(points: np.ndarray) -> np.ndarray:
+    """What :data:`_QUARTER` does, coordinate by coordinate."""
+    x, y, z = points.T
+    return np.stack([0.25 - y, x - 0.5, z + 0.125], axis=1)
+
+
+@pytest.mark.parametrize(
+    'look',
+    [
+        {'color': '#cc7744'},
+        {'color': '#cc7744', 'alpha': 0.5},
+        {'edgecolor': '#000000'},
+        {'values': np.array([0.0, 1.0, 2.0, 3.0]), 'scale': Scale(vmin=0.0, vmax=3.0)},
+        {'values': np.array([0.0, 1.0, 2.0, 3.0]), 'at': 'face'},
+    ],
+    ids=['solid', 'clear', 'wires', 'per node', 'per face'],
+)
+def test_a_placed_mesh_is_the_picture_of_its_moved_copy(look: dict[str, object]) -> None:
+    """Drawn in axes nobody gave limits, so the axes too must hold it where it stands."""
+    values = {'values': look['values']} if 'values' in look else {}
+    level = MeshLevel(_WEDGE, _SIDES, **values)
+    placed = Mesh(_WEDGE, _SIDES, placement=_QUARTER, levels=(level,), **look)
+    moved = Mesh(_quarter(_WEDGE), _SIDES, levels=(replace(level, points=_quarter(_WEDGE)),), **look)
+    pictures = []
+    for mesh in (placed, moved, replace(placed, placement=None)):
+        made = MplRenderer(Style(figure_size=(3.0, 3.0), dpi=100))
+        frame = made.frame_3d()
+        frame.draw_meshes([mesh])
+        frame.axes.set_axis_off()
+        pictures.append((_drawn(made), frame.axes.get_xlim()))
+        made.close()
+    (seen, reach), (expected, limits), (_, unplaced) = pictures
+    assert np.array_equal(seen, expected)
+    assert reach == limits != unplaced
+    assert np.array_equal(placed.placed(placed.levels[0].points), moved.levels[0].points)
+
+
+def test_a_placement_turns_the_way_a_right_hand_does() -> None:
+    """A sixth of a turn about a slanted line, against the rotation formula, through the bare raster."""
+    axis, angle, shift = np.array([1.0, 2.0, 2.0]) / 3.0, np.pi / 3.0, np.array([0.2, -0.1, 0.3])
+    moved = np.array(
+        [
+            p * np.cos(angle) + np.cross(axis, p) * np.sin(angle) + axis * (axis @ p) * (1.0 - np.cos(angle)) + shift
+            for p in _WEDGE
+        ]
+    )
+    x, y, z = axis
+    cross = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    turn = np.eye(3) + np.sin(angle) * cross + (1.0 - np.cos(angle)) * cross @ cross
+    points, faces = Mesh(_WEDGE, _SIDES, placement=np.column_stack([turn, shift])).indexed()
+    assert points == pytest.approx(moved, abs=1e-12)
+    camera = Camera.orthographic(window=(-1.0, 1.0, -1.0, 1.0), size=(80, 80), elev=30.0, azim=-60.0)
+    drawn, copy = (render([Surface(p, faces, color=(0.8, 0.4, 0.2))], camera).astype(int) for p in (points, moved))
+    assert drawn[..., 3].any()
+    assert np.abs(drawn - copy).max() <= 1
 
 
 def test_limits_nobody_stated_hold_everything_drawn(renderer: MplRenderer) -> None:
