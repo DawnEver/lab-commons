@@ -134,7 +134,7 @@ class Plan:
     cores_from: str = ''
     #: The Slurm tasks of one item (``[cost] tasks``): ``--ntasks``, each of ``cpus // tasks`` CPUs.
     tasks: int = 1
-    #: The memory each CPU brings where a job may not name any (:func:`with_memorys_cpus`); ``None``: it is asked for.
+    #: The memory each CPU brings where a job may not name any (:func:`cpus_for_memory`); ``None``: it is asked for.
     mem_per_cpu_mb: int | None = None
 
     @property
@@ -256,7 +256,7 @@ def _top(ceilings: Iterable[float | None]) -> float | None:
     return None if not walls or None in walls else max(c for c in walls if c is not None)
 
 
-def with_memorys_cpus(cost: Cost, snapshot: Snapshot, cluster: Cluster) -> tuple[Cost, int | None]:
+def cpus_for_memory(cost: Cost, snapshot: Snapshot, cluster: Cluster) -> tuple[Cost, int | None]:
     """*cost* on the CPUs its memory needs where memory comes with them, and that share (MB); else as it is, ``None``.
 
     Measured 2026-12-31 (Cirrus): "Please do not specify memory. This is controlled in proportion to CPU cores". The
@@ -291,7 +291,7 @@ def make_plan(
     if n_items < 1:
         msg = 'nothing to plan: the item list is empty'
         raise ValueError(msg)
-    cost, share = with_memorys_cpus(cost, snapshot, cluster)
+    cost, share = cpus_for_memory(cost, snapshot, cluster)
     allowed = quota_slots(snapshot, cost, limits)
     if allowed < 1:
         msg = f'the quota ceiling of account {snapshot.quota.account!r} cannot fit even one item of {cost}'
@@ -459,7 +459,7 @@ def plan_on(
     an item of several tasks keeps its own (:meth:`~lab_commons.hpc.config.Cost.widened`).
     """
     unit = core_unit(grant.architecture, grant.partitions or tuple(snapshot.partitions))
-    cost, _share = with_memorys_cpus(cost.widened(unit.rounded(cost.cpus)), snapshot, grant.cluster())
+    cost, _share = cpus_for_memory(cost.widened(unit.rounded(cost.cpus)), snapshot, grant.cluster())
     room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
         msg = no_room(grant, snapshot, room, cost.cpus)
