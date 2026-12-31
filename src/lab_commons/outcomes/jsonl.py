@@ -6,7 +6,7 @@ UNTERMINATED tail is the one signature a kill leaves: it is dropped and reported
 parse has lines after it or was committed damaged -- that is not a crash signature, and reading past
 it would present a record with a hole as whole, so it is refused with :class:`TornRecord`.
 
-Several processes may append to one file: :func:`append_line` writes each line in ONE write under an
+Several processes may append to one file: :func:`append_lines` writes what it is given in ONE write under an
 exclusive OS lock, so two appends never interleave into a split line.
 """
 
@@ -15,12 +15,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
-__all__ = ['JsonlRead', 'TornRecord', 'append_line', 'read_jsonl']
+__all__ = ['JsonlRead', 'TornRecord', 'append_line', 'append_lines', 'read_jsonl']
 
 #: The locked byte: far past any record's end, so the lock never covers data being read or written.
 _FAR: Final = 2**31 - 2
@@ -88,14 +88,23 @@ def _exclusive(path: Path) -> Iterator[BinaryIO]:
 
 
 def append_line(path: Path, line: bytes) -> None:
-    """Append the newline-terminated *line* durably, atomically with respect to every other appender.
+    """Append the newline-terminated *line*: :func:`append_lines` of one."""
+    append_lines(path, (line,))
 
-    Under the lock, a killed writer's unterminated tail is cut first; the line is then ONE write, flushed
-    and fsynced before the lock is released.
+
+def append_lines(path: Path, lines: Sequence[bytes]) -> None:
+    """Append the newline-terminated *lines* together, durably and atomically with respect to every other appender.
+
+    Under the lock, a killed writer's unterminated tail is cut first; the lines are then ONE write, flushed
+    and fsynced before the lock is released. The open, the lock and the sync are what an append costs, so lines
+    that need not be on disk one by one go together. No line writes nothing.
     """
-    if not line.endswith(b'\n') or b'\n' in line[:-1]:
-        msg = f'append_line takes exactly one newline-terminated line, got {line[:80]!r}'
-        raise ValueError(msg)
+    for line in lines:
+        if not line.endswith(b'\n') or b'\n' in line[:-1]:
+            msg = f'each line appended is exactly one newline-terminated line, got {line[:80]!r}'
+            raise ValueError(msg)
+    if not lines:
+        return
     with _exclusive(path) as handle:
         end = handle.seek(0, os.SEEK_END)
         if end:
@@ -103,6 +112,6 @@ def append_line(path: Path, line: bytes) -> None:
             if handle.read(1) != b'\n':
                 handle.truncate(read_jsonl(path).good_bytes)
         handle.seek(0, os.SEEK_END)
-        handle.write(line)
+        handle.write(b''.join(lines))
         handle.flush()
         os.fsync(handle.fileno())
