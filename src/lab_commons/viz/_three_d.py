@@ -47,7 +47,7 @@ if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and
 
     from lab_commons.viz import Colorbar, Scale, Series
 
-#: The three axes a :class:`Mesh` has, BY NAME — so the rank check in :meth:`Mesh.polygons` compares
+#: The three axes a :class:`Mesh` has, BY NAME — so the rank check in :meth:`Mesh.indexed` compares
 #: against names rather than a literal, and the refusal can say what a vertex is a point IN.
 _AXES: Final = ('x', 'y', 'z')
 
@@ -85,8 +85,8 @@ class Mesh:
         values: PROPOSED (scene schema 2) -- a SURFACE FIELD: a value per vertex or per face (as *at*
             says) colored through *scale* instead of one *color*; a :class:`~lab_commons.viz.PerFrame`
             of such arrays runs over the canvas's frames. ``None`` for a plain surface.
-        at: ``'node'`` or ``'face'``, where *values* sit. A per-vertex value is drawn on each face as
-            the mean of its corners where a library colors only faces.
+        at: ``'node'`` or ``'face'``, where *values* sit. A per-vertex value is interpolated over
+            each face, and is the mean of its corners where a library colors only faces.
         scale: what the color means, when *values* is given; its bar is :meth:`Frame3D.draw_colorbar`.
         levels: PROPOSED (scene schema 2) -- coarser TRIANGULATED versions of the whole surface, finer first,
             each a :class:`~lab_commons.viz.MeshLevel` with ``(n, 3)`` points and values at *at* exactly when the
@@ -118,26 +118,25 @@ class Mesh:
             raise ValueError(msg)
         check_levels(self.levels, dimensions=3, at=self.at, valued=self.values is not None)
 
-    def face_values(self, index: int = 0) -> np.ndarray:
-        """Frame *index*'s values, one per face: a per-face array as is, a per-vertex one as each face's mean."""
+    def values_at(self, index: int = 0) -> np.ndarray:
+        """Frame *index*'s values as numbers, one per vertex or per face as *at* says."""
         if self.values is None:
             msg = 'this Mesh carries no values to color its faces by'
             raise ValueError(msg)
         values = np.asarray(at_frame(self.values, index), dtype=float)
-        faces = np.asarray(self.faces, dtype=int)
-        expected = len(faces) if self.at == 'face' else len(np.asarray(self.vertices))
+        expected = len(np.asarray(self.faces)) if self.at == 'face' else len(np.asarray(self.vertices))
         if values.size != expected:
             msg = f'a Mesh with values at {self.at!r} carries {expected} per frame; frame {index} has {values.size}'
             raise ValueError(msg)
-        return values if self.at == 'face' else values[faces].mean(axis=1)
+        return values.reshape(-1)
 
-    def polygons(self) -> np.ndarray:
-        """The faces as point lists, shape ``(m, k, 3)`` — THE ONE PLACE THE TWO ARRAYS ARE READ.
+    def face_values(self, index: int = 0) -> np.ndarray:
+        """Frame *index*'s values, one per face: a per-face array as is, a per-vertex one as each face's mean."""
+        values = self.values_at(index)
+        return values if self.at == 'face' else values[np.asarray(self.faces, dtype=int)].mean(axis=1)
 
-        A face's corners are named by index, so resolving them is the step from the mesh's own form
-        to a drawing's, and it is done HERE rather than in an adapter: the arithmetic is one
-        indexing operation today and would be one picture per implementation the moment two of them
-        spelled it, which is the failure this tier exists to prevent.
+    def indexed(self) -> tuple[np.ndarray, np.ndarray]:
+        """The points and the faces that index them, as arrays -- THE ONE PLACE THE TWO ARE READ.
 
         Raises:
             ValueError: when the vertices are not ``(n, 3)``, or the faces are not ``(m, k)`` — a
@@ -159,6 +158,11 @@ class Mesh:
                 f'{" x ".join(_FACE_AXES)}; got {faces.shape}'
             )
             raise ValueError(msg)
+        return vertices, faces
+
+    def polygons(self) -> np.ndarray:
+        """The faces as point lists, shape ``(m, k, 3)``, for a drawing that takes each face by itself."""
+        vertices, faces = self.indexed()
         return vertices[faces]
 
 

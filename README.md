@@ -78,7 +78,10 @@ The base installation is the standard library alone. Select capabilities explici
   nothing. A backend is an adapter whose own import is the opt-in — `from
   lab_commons.viz.mpl import MplRenderer` (`lab-commons[viz,viz-mpl]`) draws static figures, and
   `lab_commons.viz.scene` records the same description as a JSON scene document that interactive
-  viewers draw for themselves. A figure that cannot be drawn by a backend raises with the reason,
+  viewers draw for themselves. What a 3D frame draws is rendered by `lab_commons.viz.depth`, a depth
+  raster in NumPy alone: every pixel shows the body nearest to it, whatever crosses or encloses what,
+  and the matplotlib frame puts that picture inside its axes. A producer that wants the bare picture of
+  an assembly calls `depth.render` itself, with no plotting library installed. A figure that cannot be drawn by a backend raises with the reason,
   never a silent substitution.
 
 - `lab_commons.proc` (**tier 1**) — what a BOX is doing: `system_memory()` (the one home for

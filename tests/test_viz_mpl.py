@@ -234,8 +234,10 @@ def test_a_3d_frame_is_built_as_an_axes3d() -> None:
     # shape on the way in: the statement that survives is "z is drawn 0.7 as long as x", not the triple.
     _x, _y, z = frame.axes.get_box_aspect()
     assert z / frame.axes.get_box_aspect()[0] == pytest.approx(0.7, abs=1e-9)
-    assert len(frame.axes.collections) == 4, 'two groups of conductors, the nodes and the cell'
-    assert frame.axes.get_legend() is not None, 'the group labels reached the legend'
+    picture = frame.picture
+    assert [len(kind) for kind in (picture.strokes, picture.stamps, picture.surfaces)] == [3, 1, 1]
+    rows = [text.get_text() for text in frame.axes.get_legend().get_texts()]
+    assert rows == ['phase U', 'phase V', 'weld node', 'cell'], 'one row a group, in the order they were drawn'
     renderer.close()
 
 
@@ -276,7 +278,7 @@ def test_a_plane_trace_is_refused_on_a_3d_frame() -> None:
     with pytest.raises(ValueError, match='carries no z'):
         frame.draw_markers(Series(x=[0.0], y=[0.0]))
     frame.draw_lines((Series(x=[0.0, 1.0], y=[0.0, 1.0], z=[0.0, 1.0]),))
-    assert frame.axes.collections, 'the refusal took the rest of the figure down with it'
+    assert frame.picture.strokes, 'the refusal took the rest of the figure down with it'
     renderer.close()
 
 
@@ -312,9 +314,7 @@ def test_the_palette_cursor_is_the_canvas_of_BOTH_frame_classes() -> None:
     space.draw_lines((Series(x=[0.0, 1.0], y=[0.0, 1.0], z=[0.0, 1.0]),))
 
     assert flat.axes.lines[0].get_color() == Style().palette[0]
-    # THE FLOOR IS AN RGBA CHANNEL, so 1e-9 is a share of full scale: far below any color difference
-    # the eye or the palette could mean, and far above the error of one hex-to-floats conversion.
-    assert space.axes.collections[0].get_colors()[0] == pytest.approx(mpl.colors.to_rgba(Style().palette[1]), abs=1e-9)
+    assert space.picture.strokes[0].color == mpl.colors.to_rgb(Style().palette[1])
     renderer.close()
 
 

@@ -96,7 +96,19 @@ PROTOCOLS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
 #: ``scene.py`` IS HERE THOUGH IT IS AN ADAPTER: it implements the protocols by RECORDING the verbs as data, so it
 #: reaches no plotting library and ships with the vocabulary's own extra -- the guarantee this set carries is
 #: exactly the one a recording adapter must keep.
-VOCABULARY: tuple[str, ...] = ('__init__.py', '_affordances.py', '_placement.py', '_three_d.py', 'scene.py')
+#:
+#: SO IS THE DEPTH RASTER (``depth.py`` over ``_shading.py`` over ``_coverage.py``): it makes a picture and it makes it
+#: with NumPy alone, so a producer has one on a box where no plotting library is.
+VOCABULARY: tuple[str, ...] = (
+    '__init__.py',
+    '_affordances.py',
+    '_coverage.py',
+    '_placement.py',
+    '_shading.py',
+    '_three_d.py',
+    'depth.py',
+    'scene.py',
+)
 
 #: A FLOOR under each protocol's verb count, BY NAME -- a protocol that declares (nearly) nothing is
 #: not a tier. Floors rather than counts, so a verb ADDED to a protocol never reds here and only a
@@ -388,15 +400,19 @@ class TestTheVizOptIn:
         (``style.py``) and the color measures (``legibility.py``) joined it, and again when scene schema 2's
         large and per-frame data (``_arrays.py``) joined it, and again when the drawing-layer vocabulary
         (``layers.py``) joined it, and again when the frame-sequence writer (``animation.py``) joined the
-        ones that write.
+        ones that write, and again when the depth raster (``depth.py``, ``_shading.py``, ``_coverage.py``) joined
+        the vocabulary's side.
         """
         sources = sorted(VIZ_ROOT.glob('*.py'))
         assert {source.name for source in sources} == {
             '__init__.py',
             '_affordances.py',
             '_arrays.py',
+            '_coverage.py',
             '_placement.py',
+            '_shading.py',
             '_three_d.py',
+            'depth.py',
             'mpl.py',
             'mpl_frame.py',
             'mpl_frame_3d.py',
