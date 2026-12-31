@@ -34,6 +34,20 @@ def test_a_process_a_test_starts_is_a_tests_and_production_is_not(monkeypatch: p
     assert subprocess.run(child, capture_output=True, check=False).returncode == 0, 'PLANTED CONTROL: no test at all'
 
 
+def test_a_test_module_makes_a_process_a_tests_and_pytest_alone_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-31: scipy loads pytest through ``numpy.testing``, and a production upload was refused as a test's."""
+    monkeypatch.delenv('PYTEST_CURRENT_TEST')
+    asks = "from lab_commons import testprocess; testprocess.require('femm', 'a start')"
+    production = subprocess.run([sys.executable, '-c', f'import pytest; {asks}'], capture_output=True, check=False)
+    assert production.returncode == 0, production.stderr
+    (tmp_path / 'test_by_hand.py').write_text('', encoding='utf-8')
+    by_hand = f'import sys; sys.path.insert(0, {str(tmp_path)!r}); import test_by_hand; {asks}'
+    called = subprocess.run([sys.executable, '-c', by_hand], capture_output=True, check=False)
+    assert b'UndeclaredInTest' in called.stderr, 'PLANTED CONTROL: a test module called without pytest'
+
+
 def test_the_real_store_takes_no_write_of_a_test_and_starts_no_rclone(tmp_path: Path) -> None:
     """2026-12-25: 14 planted objects reached the family's store. A store with another config (a fake) is not it."""
     calls = tmp_path / 'called'
