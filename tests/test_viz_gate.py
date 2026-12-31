@@ -346,11 +346,11 @@ class TestTheVizOptIn:
 
         ``isinstance`` cannot see a spelling: a canvas that named ``share_x`` where the others name
         ``sharex`` satisfies every protocol and raises at the first producer that spells it the way
-        the documentation does. The 3D verb takes a rect and nothing else -- a shared axis and a twin
+        the documentation does. The 3D verb takes a rect and the unit of its space -- a shared axis and a twin
         are relationships between two PLANE coordinate systems -- and this is where that asymmetry is
         a declared one rather than a drift.
         """
-        for verb, expected in (('frame', {'rect', 'projection', 'sharex', 'sharey'}), ('frame_3d', {'rect'})):
+        for verb, expected in (('frame', {'rect', 'projection', 'sharex', 'sharey'}), ('frame_3d', {'rect', 'unit'})):
             shared: tuple[str, ...] | None = None
             for module, class_name in (('__init__.py', 'Figure'), *PROTOCOLS[0][3]):
                 keywords = _declared_keywords(VIZ_ROOT / module, class_name, verb)
@@ -401,7 +401,7 @@ class TestTheVizOptIn:
         large and per-frame data (``_arrays.py``) joined it, and again when the drawing-layer vocabulary
         (``layers.py``) joined it, and again when the frame-sequence writer (``animation.py``) joined the
         ones that write, and again when the depth raster (``depth.py``, ``_shading.py``, ``_coverage.py``) joined
-        the vocabulary's side.
+        the vocabulary's side, and again when the text of several lines (``_text.py``) did.
         """
         sources = sorted(VIZ_ROOT.glob('*.py'))
         assert {source.name for source in sources} == {
@@ -411,6 +411,7 @@ class TestTheVizOptIn:
             '_coverage.py',
             '_placement.py',
             '_shading.py',
+            '_text.py',
             '_three_d.py',
             'depth.py',
             'mpl.py',

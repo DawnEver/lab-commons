@@ -171,12 +171,21 @@ def artifact_script(spec: RunSpec, fmt: str = TARBALL) -> str:
             f'PYTHONPATH="{path}${{PYTHONPATH:+:$PYTHONPATH}}"\' > "$S/pack/activate.sh"'
         ),
         f'  (cd "$S/pack" && {WRITE_MANIFEST})',
-        '  tar -czf "$A.part" -C "$S/pack" . && mv "$A.part" "$A"',
+        *(f'  {line}' for line in STORE_PACK),
         'fi',
         *_FACT_LINES,
     ]
     return '\n'.join(lines)
 
+
+#: Write the pack ``$S/pack`` to a file of this job's own and give it the name ``$A`` whole, unless another build did
+#: so first. Two builds of one commit shared ``$A.part`` (2026-12-31, Ada): one lost the file it was to rename, and the
+#: tarball both had written into unpacked nowhere.
+STORE_PACK: Final = (
+    'P="$A.${SLURM_JOB_ID:-$$}.part"; trap \'rm -rf "$S" "$P"\' EXIT',
+    'tar -czf "$P" -C "$S/pack" .',
+    'mv -n "$P" "$A" || [ -s "$A" ]',
+)
 
 #: What a standing ``$A`` says of itself, read back by :func:`~lab_commons.hpc.shell.facts`.
 _FACT_LINES: Final = (
