@@ -128,8 +128,9 @@ from lab_commons.resources.engine import admits
 from lab_commons.storage import free_floor
 
 __all__ = [
-    'BOX_ENV', 'CPU_ENV', 'GRACE_S', 'INSIDE_ENV', 'POLL_S', 'PROBE_S', 'Read', 'adopted', 'box_path', 'declare',
-    'external', 'hand_over', 'hold', 'holdings', 'inside_a_claim', 'persist', 'reap', 'release', 'take', 'untrusted',
+    'BOX_ENV', 'CPU_ENV', 'GRACE_S', 'INSIDE_ENV', 'POLL_S', 'PROBE_S', 'Read', 'adopted', 'box_path', 'claim_left_s',
+    'declare', 'external', 'hand_over', 'hold', 'holdings', 'inside_a_claim', 'persist', 'reap', 'release', 'take',
+    'untrusted',
 ]  # fmt: skip
 
 #: Set on every boxed child to its run's key: a tree already inside a claim is not claimed twice.
@@ -157,6 +158,18 @@ def inside_a_claim() -> bool:
     """
     key = os.environ.get(INSIDE_ENV)
     return bool(key) and any(one.key == key for one in holdings())
+
+
+def claim_left_s(*, clock: Callable[[], float] = time.time) -> float | None:
+    """The seconds this tree's claim has left before its deadline, else ``None`` outside any claim.
+
+    The claim is the enclosing one :data:`INSIDE_ENV` names when it is live (a boxed child), else the soonest-ending
+    claim this process holds itself; a passed deadline leaves 0. A run bounds its own work by it, so it stops and
+    reports before the claim's wall ends it.
+    """
+    key, pid = os.environ.get(INSIDE_ENV), os.getpid()
+    mine = [one.deadline for one in holdings() if (key and one.key == key) or one.pid == pid]
+    return max(0.0, min(mine) - clock()) if mine else None
 
 
 def holdings() -> list[Holding]:

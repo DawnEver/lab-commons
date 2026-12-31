@@ -36,7 +36,7 @@ from lab_commons.box import (
 )
 from lab_commons.box._store import LedgerVersionRefused, migrate
 from lab_commons.box.demand import checked, cores, mem_bytes, seats
-from lab_commons.box.ledger import _decide
+from lab_commons.box.ledger import _decide, claim_left_s
 from lab_commons.box.machine import own_reserve, reserve_table
 from lab_commons.box.supply import Reading
 from lab_commons.compute.model import Demand
@@ -396,6 +396,20 @@ def test_a_tree_inside_a_claim_does_not_claim_again_but_a_vendor_or_a_seat_does(
         assert [row.what for row in holdings()] == ['vendor'], 'PLANTED CONTROL: outside the tree books'
     with hold(*_demand(seats={'jmag': 1}), 'seat', queue_s=1, **_ON):
         assert [row.what for row in holdings()] == ['seat'], 'a license is not a share of a tree'
+
+
+@pytest.mark.usefixtures('box')
+def test_a_claim_tells_the_tree_under_it_how_much_wall_it_has_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert claim_left_s() is None, 'outside any claim nothing bounds the tree'
+    with hold(*_demand(cpu=1, wall_s=600), 'own', queue_s=1, **_ON) as claim:
+        assert claim_left_s(clock=lambda: claim.deadline - 120.0) == 120.0, 'a claim this process holds'
+        assert claim_left_s(clock=lambda: claim.deadline + 5.0) == 0.0, 'a passed deadline leaves nothing'
+    with hold(*_demand(cpu=1, wall_s=900), 'outer', queue_s=1, **{**_ON, 'key': 'outer'}) as outer:
+        monkeypatch.setattr(os, 'getpid', lambda: -1)  # a boxed child: the claim is its parent's
+        monkeypatch.setenv(INSIDE_ENV, 'outer')
+        assert claim_left_s(clock=lambda: outer.deadline - 300.0) == 300.0, 'the enclosing claim INSIDE_ENV names'
+        monkeypatch.setenv(INSIDE_ENV, 'exported-by-hand')
+        assert claim_left_s() is None, 'PLANTED CONTROL: a key naming no live claim bounds nothing'
 
 
 @pytest.mark.usefixtures('box')
