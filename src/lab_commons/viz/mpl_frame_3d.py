@@ -11,6 +11,16 @@ the canvas can ask for that projection from the moment ``lab_commons.viz.mpl`` i
 is no second place to forget it. It ships WITH matplotlib, so it is not a dependency of its own —
 which is why this tier's 3D support costs no new one.
 
+THE BODIES ARE NOT DRAWN BY MATPLOTLIB, BECAUSE IT CANNOT. It sorts faces by one depth each and paints them back to
+front, so of two bodies that cross, or of a slender one beside a large one, the wrong one covers the other. What this
+frame draws is collected in ONE artist, :class:`DepthPicture`, which asks the depth raster
+(:mod:`lab_commons.viz.depth`) for a picture at the moment and in the resolution the figure is drawn, through the
+camera of the axes as they then stand. The axes, their labels, the title, the legend and the color bar stay
+matplotlib's, so in an SVG or a PDF they are text and the picture lies among them as an image.
+
+THE EYE IS FAR AWAY: the frame opens with parallel sight lines, where equal lengths along one direction are drawn
+equal. ``frame.axes.set_proj_type('persp')`` asks matplotlib for a near one, and the bodies follow.
+
 WHAT IS SHARED WITH THE PLANE FRAME, AND IT IS THE THINGS A SECOND COPY WOULD DRIFT ON: the canvas's
 palette cursor (:func:`lab_commons.viz.mpl_frame._next_color`) and the display policy the canvas
 owns. What differs is the verbs, and only they are written here.
@@ -18,19 +28,124 @@ owns. What differs is the verbs, and only they are written here.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 
 import matplotlib as mpl
 import numpy as np
+from matplotlib.artist import Artist
 from matplotlib.axes import Axes
-from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
+from matplotlib.backend_bases import RendererBase
+from matplotlib.colors import Normalize, to_rgb
+from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
+from matplotlib.patches import Patch
+from matplotlib.path import Path
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 -- importing it is what registers the projection
 
 from lab_commons.viz import Colorbar, Mesh, Rect, Scale, Series, Style, _affordances
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import frame_count
+from lab_commons.viz.depth import Camera, Shading, Stamp, Stroke, Surface, render
 from lab_commons.viz.mpl_frame import Animations, _colorbar, _colormap, _next_color
 
-__all__ = ['MplFrame3D']
+__all__ = ['DepthPicture', 'MplFrame3D']
+
+#: The dash patterns this library states in its own settings, by the vocabulary's line styles.
+_DASHES = {'--': 'dashed', '-.': 'dashdot', ':': 'dotted'}
+
+#: Where the legend of a 3D frame stands. This library's own choice ('best') tries every place against every point
+#: drawn, which on a large model did not end within minutes.
+_LEGEND_PLACE = 'upper right'
+
+
+#: The room for the z axis's numbers and label between a 3D frame and its color bar, as a share of the frame's width.
+_BAR_ROOM = 0.16
+
+
+class DepthPicture(Artist):
+    """Everything one 3D frame draws, as one artist: the depth raster's picture of it, made when the figure is drawn.
+
+    Attributes:
+        surfaces: the bodies, in the order they were drawn.
+        strokes: the traces, likewise.
+        stamps: the marker clouds, likewise.
+        shading: how the bodies are shaded, outlined and smoothed; replace it to draw them otherwise.
+
+    """
+
+    def __init__(self) -> None:
+        """Hold nothing yet."""
+        super().__init__()
+        self.surfaces: list[Surface] = []
+        self.strokes: list[Stroke] = []
+        self.stamps: list[Stamp] = []
+        self.shading = Shading()
+        self._made: tuple[object, np.ndarray] | None = None
+        self.set_zorder(2)  # over the panes and the grid, under a text this library draws
+
+    def recolor(self, index: int, values: np.ndarray) -> None:
+        """Color surface *index* by *values* from now on: the next frame of an animation."""
+        self.surfaces[index] = replace(self.surfaces[index], values=values)
+        self._made = None
+
+    def camera(self, dots: float) -> Camera:
+        """The axes' own camera as it stands, on a picture of *dots* pixels per unit of the canvas."""
+        axes = self.axes
+        matrix = axes.get_proj()
+        page = axes.transData.get_affine().get_matrix()
+        box = axes.bbox
+        size = max(1, round(box.width * dots)), max(1, round(box.height * dots))
+        across, up = dots * page[0, 0], dots * page[1, 1]
+        parallel = not matrix[3, :3].any()
+        focal = 2.0 if parallel else _focal(matrix)
+        toward = -matrix[2, :3] / focal if parallel else -matrix[3, :3]
+        return Camera(
+            matrix=np.stack(
+                [
+                    across * matrix[0] + dots * (page[0, 2] - box.x0) * matrix[3],
+                    -up * matrix[1] + dots * (box.y1 - page[1, 2]) * matrix[3],
+                    across * matrix[2] * (1.0 if parallel else focal**2),
+                    matrix[3],
+                ]
+            ),
+            view=np.stack([matrix[0, :3] / focal, matrix[1, :3] / focal, toward]),
+            size=size,
+        )
+
+    def draw(self, renderer: RendererBase) -> None:
+        """Put the picture where the axes are, in the resolution *renderer* gives a picture.
+
+        A tight save draws a figure twice, once to measure it: the picture is kept for as long as nothing it is made
+        of has changed.
+        """
+        if not self.get_visible() or not (self.surfaces or self.strokes or self.stamps):
+            return
+        dots = renderer.get_image_magnification()
+        camera = self.camera(dots)
+        dpi = self.get_figure(root=True).dpi * dots
+        drawn = (*map(id, self.surfaces), *map(id, self.strokes), *map(id, self.stamps))
+        made = camera.matrix.round(6).tobytes(), camera.size, dpi, self.shading, drawn
+        if self._made is None or self._made[0] != made:
+            picture = render(
+                self.surfaces, camera, strokes=self.strokes, stamps=self.stamps, shading=self.shading, dpi=dpi
+            )
+            self._made = made, picture
+        graphics = renderer.new_gc()
+        self._set_gc_clip(graphics)
+        # this library draws a picture from its last row up
+        renderer.draw_image(graphics, self.axes.bbox.x0, self.axes.bbox.y0, self._made[1][::-1])
+        graphics.restore()
+        self.stale = False
+
+
+def _focal(matrix: np.ndarray) -> float:
+    """The focal length in a near camera's *matrix*: the scale at which its three directions stand square again."""
+    pairs = [(0, 1), (1, 2), (2, 0)]
+    page = np.array([matrix[0, a] * matrix[0, b] + matrix[1, a] * matrix[1, b] for a, b in pairs])
+    away = np.array([matrix[3, a] * matrix[3, b] for a, b in pairs])
+    square = float(away @ away)
+    return 1.0 if square == 0.0 else float(np.sqrt(max(-(page @ away) / square, 0.0))) or 1.0
 
 
 class MplFrame3D:
@@ -39,6 +154,8 @@ class MplFrame3D:
     Attributes:
         axes: the matplotlib ``Axes3D`` itself — the adapter's own escape hatch, for the one call the
             vocabulary does not carry yet (a texture, a shading, a text pinned to the axes).
+        picture: the one artist everything drawn here goes into; its ``shading`` is this adapter's own setting of how
+            bodies look.
         rect: where this frame sits on the canvas, ``(left, bottom, width, height)`` in fractions —
             or ``None`` when the producer left the placement to the canvas (see
             :meth:`~lab_commons.viz.mpl.MplRenderer.frame_3d`).
@@ -64,6 +181,11 @@ class MplFrame3D:
         self._style = style
         self._drawn = drawn
         self._animations = animations
+        axes.set_proj_type('ortho')
+        self.picture = DepthPicture()
+        axes.add_artist(self.picture)
+        self._legend: list[Artist] = []
+        self._reached = False
 
     def set_title(self, text: str, *, label_id: str | None = None) -> None:
         """Set this frame's title."""
@@ -109,23 +231,22 @@ class MplFrame3D:
         self.axes.set_box_aspect(aspect)
 
     def legend(self, *, on: bool = True) -> None:
-        """Show the legend of everything labeled on this frame, or remove it."""
+        """Show the legend of everything labeled on this frame at its upper right, or remove it."""
         existing = self.axes.get_legend()
         if on:
-            self.axes.legend()
+            others, _ = self.axes.get_legend_handles_labels()
+            self.axes.legend(handles=[*self._legend, *others], loc=_LEGEND_PLACE)
         elif existing is not None:
             existing.remove()
 
     def draw_lines(self, lines: Sequence[Series]) -> None:
-        """Draw *lines* as ONE collection — one artist, one legend row, the traces colored apart.
+        """Draw *lines* as ONE group — one legend row, the traces colored apart.
 
-        THE LABEL IS THE GROUP'S, WHICH IS WHY THE CALL AGREES ON ONE: a collection carries a single
-        legend entry, so two labels in one call could only be drawn by dropping one -- refused here
-        rather than resolved silently, and the remedy is one call per group.
+        THE LABEL IS THE GROUP'S, WHICH IS WHY THE CALL AGREES ON ONE: a group carries a single legend entry, so two
+        labels in one call could only be drawn by dropping one -- refused here rather than resolved silently, and the
+        remedy is one call per group.
 
-        ``Line3DCollection`` TAKES A POLYLINE PER MEMBER, so each :class:`Series` reaches it as its
-        own point path rather than as segment pairs: the collection is a drawing of the same traces
-        the plane frame's ``plot`` draws, in one artist.
+        A TRACE IS HIDDEN BY WHAT STANDS BEFORE IT and shows whole on the surface it runs over.
         """
         labels = {line.label for line in lines if line.label is not None}
         if len(labels) > 1:
@@ -134,77 +255,84 @@ class MplFrame3D:
                 'draw one call per group, or label them all the same'
             )
             raise ValueError(msg)
-        collection = Line3DCollection(
-            [self._space(line) for line in lines],
-            colors=[_next_color(self._drawn, self._style, line.color) for line in lines],
-            linewidths=[self._width(line.width) for line in lines],
-            linestyles=[line.style for line in lines],
-            alpha=[line.alpha for line in lines],
-        )
+        points = [self._space(line) for line in lines]
+        colors = [_next_color(self._drawn, self._style, line.color) for line in lines]
+        for line, path, color in zip(lines, points, colors, strict=True):
+            width = self._width(line.width)
+            self.picture.strokes.append(
+                Stroke(path, to_rgb(color), width=width, alpha=line.alpha, dash=_dash(line.style, width))
+            )
+        self._reach(points)
         if labels:
-            collection.set_label(labels.pop())
-        self.axes.add_collection3d(collection)
+            first = lines[0]
+            row = Line2D(
+                [], [], color=colors[0], linestyle=first.style, linewidth=self._width(first.width), alpha=first.alpha
+            )
+            self._entitle(row, labels.pop())
 
     def draw_markers(self, series: Series) -> None:
-        """Draw *series* as symbols at its points in space — a cloud is one artist already.
+        """Draw *series* as symbols at its points in space, facing the page, each hidden by what stands before it.
 
-        ``size`` IS A LENGTH HERE AND AN AREA THERE, the same conversion the plane frame's
-        :meth:`~lab_commons.viz.Frame.draw_samples` makes: this library's ``scatter(s=...)`` takes a
-        marker's area in points squared, and the vocabulary states a length.
+        ``size`` IS A LENGTH, in points, and this library's own marker size is where none is given.
         """
         points = self._space(series)
-        self.axes.scatter(
-            points[:, 0],
-            points[:, 1],
-            points[:, 2],
-            color=_next_color(self._drawn, self._style, series.color),
-            marker=series.marker or 'o',
-            s=None if series.size is None else float(series.size) ** 2,
-            label=series.label,
-            alpha=series.alpha,
-        )
+        color = _next_color(self._drawn, self._style, series.color)
+        size = mpl.rcParams['lines.markersize'] if series.size is None else float(series.size)
+        marker = MarkerStyle(series.marker or 'o')
+        shape, reach = _symbol(marker, size, mpl.rcParams['lines.linewidth'])
+        self.picture.stamps.append(Stamp(points, to_rgb(color), shape=shape, reach=reach, alpha=series.alpha))
+        self._reach([points])
+        if series.label is not None:
+            row = Line2D([], [], color=color, linestyle='none', marker=marker, markersize=size, alpha=series.alpha)
+            self._entitle(row, series.label)
 
     def draw_meshes(self, meshes: Sequence[Mesh]) -> None:
-        """Draw *meshes* as surfaces — a body each, its faces resolved by the primitive.
+        """Draw *meshes* as surfaces, each pixel showing the body nearest to it whatever the order they come in.
 
-        EACH MESH IS ITS OWN ARTIST, because each has its own vertex set and its own color, and this
-        library sorts a collection's faces by depth within it: merging two bodies into one collection
-        would let the sort decide which of them is in front.
+        FACES THAT MEET GENTLY READ AS ONE CURVED SURFACE and faces that meet at a crease keep it. A body of one color
+        is shaded by a light from the upper left; one colored by its values is shaded faintly, so that a color can be
+        found on its bar. A transparent body is laid over what is behind it, pixel by pixel from far to near.
 
         AN UNCOLORED MESH IS AN UNFILLED ONE, the same statement :class:`~lab_commons.viz.Patch`
-        makes: this library reads a ``None`` face color as "no fill", so a mesh with neither a color
-        nor an edge color is a wireframe with no wires — state one of the two.
+        makes: with an edge color it is a wireframe, and with neither it draws nothing — state one of the two.
         """
         for mesh in meshes:
-            collection = Poly3DCollection(
-                mesh.polygons(),
-                facecolors=mesh.color,
-                edgecolors=mesh.edgecolor,
-                alpha=mesh.alpha,
-            )
-            if mesh.values is not None:
-                self._color_by_values(collection, mesh)
+            surface = _surface(mesh)
+            self.picture.surfaces.append(surface)
+            self._reach([surface.vertices])
+            count = frame_count(mesh.values)
+            if count is not None:
+                index = len(self.picture.surfaces) - 1
+                self._animations.append(
+                    (count, lambda k, index=index, mesh=mesh: self.picture.recolor(index, mesh.values_at(k)))
+                )
             if mesh.label is not None:
-                collection.set_label(mesh.label)
-            self.axes.add_collection3d(collection)
+                # a surface colored by values is told by the middle of its scale
+                fill = mesh.color if mesh.values is None else _colormap(mesh.scale or Scale())(0.5)
+                row = Patch(facecolor=fill or 'none', edgecolor=mesh.edgecolor or 'none', alpha=mesh.alpha)
+                self._entitle(row, mesh.label)
 
     def draw_colorbar(self, bar: Colorbar) -> None:
-        """Draw *bar* beside this frame -- the plane frame's rule, :func:`~lab_commons.viz.mpl_frame._colorbar`."""
-        _colorbar(self.axes, bar)
+        """Draw *bar* beside this frame -- the plane frame's rule, :func:`~lab_commons.viz.mpl_frame._colorbar`.
 
-    def _color_by_values(self, collection: Poly3DCollection, mesh: Mesh) -> None:
-        """Color *collection*'s faces by *mesh*'s values through its scale, and step them through the frames.
-
-        THE SURFACE FIELD IS PER FACE HERE: this library colors a 3D polygon collection face by face, so a
-        per-vertex value is drawn as its face's corner mean (:meth:`~lab_commons.viz.Mesh.face_values`).
+        A space axis writes its numbers and its label beside its box, so the bar stands further off.
         """
-        scale = Scale() if mesh.scale is None else mesh.scale
-        collection.set_cmap(_colormap(scale))
-        collection.set_array(mesh.face_values(0))
-        collection.set_clim(scale.vmin, scale.vmax)
-        count = frame_count(mesh.values)
-        if count is not None:
-            self._animations.append((count, lambda k: collection.set_array(mesh.face_values(k))))
+        _colorbar(self.axes, bar, pad=_BAR_ROOM)
+
+    def _entitle(self, row: Artist, label: str) -> None:
+        """Keep *row* as the legend's sign for *label*."""
+        row.set_label(label)
+        self._legend.append(row)
+
+    def _reach(self, clouds: Sequence[np.ndarray]) -> None:
+        """Widen the axes to hold *clouds*, where no limit was stated."""
+        known = [cloud[np.isfinite(cloud).all(axis=1)] for cloud in clouds]
+        ends = [end for cloud in known if len(cloud) for end in (cloud.min(axis=0), cloud.max(axis=0))]
+        if not ends:
+            return
+        x, y, z = np.asarray(ends).T
+        self.axes.auto_scale_xyz(x, y, z, had_data=self._reached)
+        self._reached = True
 
     def _space(self, series: Series) -> np.ndarray:
         """*series* as ``(k, 3)`` points — and a trace with no ``z`` is REFUSED, never drawn at zero.
@@ -241,3 +369,51 @@ class MplFrame3D:
     def port(self, item: object, key: str, *, kind: str) -> None:
         """Checked by the shared rule, then ignored: a picture has no hands."""
         _affordances.port(item, key, kind=kind)
+
+
+def _surface(mesh: Mesh) -> Surface:
+    """*mesh* as the raster takes it, its values those of the first frame."""
+    vertices, faces = mesh.indexed()
+    edge = None if mesh.edgecolor is None else to_rgb(mesh.edgecolor)
+    width = mpl.rcParams['patch.linewidth']
+    surface = Surface(vertices, faces, alpha=mesh.alpha, edge=edge, edge_width=width, at_node=mesh.at == 'node')
+    if mesh.values is None:
+        return replace(surface, color=None if mesh.color is None else to_rgb(mesh.color))
+    scale = mesh.scale or Scale()
+    values = mesh.values_at(0)
+    known = values[np.isfinite(values)]
+    low, high = (known.min(), known.max()) if known.size else (0.0, 1.0)
+    norm = Normalize(low if scale.vmin is None else scale.vmin, high if scale.vmax is None else scale.vmax)
+    colormap = _colormap(scale)
+    return replace(surface, values=values, colors=lambda array: colormap(np.asarray(norm(array)))[:, :3])
+
+
+def _dash(style: str, width: float) -> tuple[float, tuple[float, ...]] | None:
+    """The dashes of a line of *style* and *width*, as this library's settings state them; none for an unbroken one."""
+    name = _DASHES.get(style, style)
+    if name not in _DASHES.values():
+        return None
+    scale = width if mpl.rcParams['lines.scale_dashes'] else 1.0
+    return 0.0, tuple(scale * length for length in mpl.rcParams[f'lines.{name}_pattern'])
+
+
+def _symbol(marker: MarkerStyle, size: float, line: float) -> tuple[Callable[[np.ndarray], np.ndarray], float]:
+    """*marker* at *size* points as the offsets it covers, and how far it reaches: its fill and a line about it."""
+    path = marker.get_path().transformed(marker.get_transform().frozen().scale(size))
+    outlines = path.to_polygons(closed_only=False)
+    fill = [Path(outline) for outline in outlines] if marker.is_filled() else []
+    start = np.concatenate([outline[:-1] for outline in outlines])
+    run = np.concatenate([np.diff(outline, axis=0) for outline in outlines])
+    length = np.maximum(np.einsum('ij,ij->i', run, run), 1e-12)
+
+    def covers(points: np.ndarray) -> np.ndarray:
+        offset = points[:, None] - start[None]
+        share = np.clip(np.einsum('ijk,jk->ij', offset, run) / length, 0.0, 1.0)
+        away = np.linalg.norm(offset - share[..., None] * run, axis=2).min(axis=1)
+        covered = away <= line / 2.0
+        for area in fill:
+            covered |= area.contains_points(points)
+        return covered
+
+    corners = np.concatenate(outlines)
+    return covers, float(np.hypot(*corners.T).max()) + line / 2.0
