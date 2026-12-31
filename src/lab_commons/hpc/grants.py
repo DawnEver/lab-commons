@@ -241,12 +241,13 @@ class Budget:
     """A billed Slurm account's TOTAL allocation: *core_time* (seconds of one core) over ``[since, until)``.
 
     Declared ``core_time = "20000 h"``. Both ends are ISO dates (a TOML date or its string); *until* is EXCLUSIVE --
-    the first day the allocation is over.
+    the first day the allocation is over. *daily* (``daily = "600 h"``) is the most of it one calendar day may spend.
     """
 
     core_time: float
     since: str
     until: str
+    daily: float | None = None
 
     @property
     def core_hours(self) -> float:
@@ -258,7 +259,12 @@ class Budget:
         object.__setattr__(self, 'since', str(self.since))
         object.__setattr__(self, 'until', str(self.until))
         dated = _ISO_DATE.fullmatch(self.since) and _ISO_DATE.fullmatch(self.until)
-        if not self.core_time > 0 or not dated or self.until <= self.since:
+        if (
+            not self.core_time > 0
+            or not dated
+            or self.until <= self.since
+            or (self.daily is not None and self.daily <= 0)
+        ):
             msg = f'a budget is positive core_time over ISO dates since < until (YYYY-MM-DD), got {self}'
             raise ValueError(msg)
 
@@ -511,7 +517,10 @@ def _billing(facts: object, where: str, source: str) -> tuple[bool, Budget | Non
         raise ValueError(msg)  # noqa: TRY004 -- a declaration defect, refused like every other
     refuse_renamed(f'{source}: {where} budget', budget, _BUDGET_RENAMED)
     core_time = parse(f'{source}: {where} budget.core_time', budget.get('core_time'), 'duration', positive=True)
-    return facts['billed'], Budget(**{**budget, 'core_time': core_time})
+    daily = budget.get('daily')
+    if daily is not None:
+        daily = parse(f'{source}: {where} budget.daily', daily, 'duration', positive=True)
+    return facts['billed'], Budget(**{**budget, 'core_time': core_time, 'daily': daily})
 
 
 def _exclude_nodes(value: object, where: str, source: str) -> None:

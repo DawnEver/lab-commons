@@ -549,12 +549,12 @@ def rethrottled(
         if not unfinished:
             continue
         running = sum(1 for n in shards if states.get(n) == 'RUNNING')
-        task = replace(cost, mem_gb=band['mem_mb'] / 1024)
+        task = replace(cost, mem_gb=band['mem_mb'] / 1024, cpus=band.get('cpus', cost.cpus))
         limit = snapshot.quota.qos_max_jobs.get(qos)
         tasks = live_throttle(snapshot, task, running=running, unfinished=unfinished, max_jobs=limit, ceiling=ceiling)
         extra = max(0, tasks - running)
         used = dict(snapshot.quota.used)
-        used['cpu'] = used.get('cpu', 0.0) + extra * cost.cpus
+        used['cpu'] = used.get('cpu', 0.0) + extra * task.cpus
         used['mem'] = used.get('mem', 0.0) + extra * band['mem_mb']
         snapshot = replace(snapshot, quota=replace(snapshot.quota, used=used))
         if tasks != band['throttle']:

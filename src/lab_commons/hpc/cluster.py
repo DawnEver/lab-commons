@@ -344,7 +344,7 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         '--exclusive' if plan.exclusive else '',
         f'--ntasks={plan.tasks}',
         f'--cpus-per-task={plan.cpus // plan.tasks}',
-        f'--mem={plan.mem_mb}M',
+        plan.mem_asked,
         f'--gres={GPU.name}:{plan.gpus}' if plan.gpus else '',  # Slurm's GRES name is the dimension's
         f'--time={plan.minutes + plan.stall_minutes}',
         f'--comment={plan.comment}' if plan.comment else '',
@@ -480,7 +480,7 @@ def submit_bands(
         indices = range(first, first + len(plan.shards))
         first += len(plan.shards)
         own = [
-            f'--mem={plan.mem_mb}M',
+            plan.mem_asked or f'--cpus-per-task={plan.cpus // plan.tasks}',  # the band's memory, however it is had
             f'--time={plan.minutes + plan.stall_minutes}',
             f'--partition={",".join(plan.partitions)}',
             *([f'--qos={plan.qos}'] if plan.qos else []),

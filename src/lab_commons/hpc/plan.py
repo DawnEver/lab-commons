@@ -134,6 +134,13 @@ class Plan:
     cores_from: str = ''
     #: The Slurm tasks of one item (``[cost] tasks``): ``--ntasks``, each of ``cpus // tasks`` CPUs.
     tasks: int = 1
+    #: The memory each CPU brings where a job may not name any (:func:`with_memorys_cpus`); ``None``: it is asked for.
+    mem_per_cpu_mb: int | None = None
+
+    @property
+    def mem_asked(self) -> str:
+        """The ``sbatch`` option asking for :attr:`mem_mb`; ``''`` where the CPUs bring it and the site refuses one."""
+        return '' if self.mem_per_cpu_mb else f'--mem={self.mem_mb}M'
 
     @property
     def lanes(self) -> int:
@@ -249,6 +256,21 @@ def _top(ceilings: Iterable[float | None]) -> float | None:
     return None if not walls or None in walls else max(c for c in walls if c is not None)
 
 
+def with_memorys_cpus(cost: Cost, snapshot: Snapshot, cluster: Cluster) -> tuple[Cost, int | None]:
+    """*cost* on the CPUs its memory needs where memory comes with them, and that share (MB); else as it is, ``None``.
+
+    Measured 2026-12-31 (Cirrus): "Please do not specify memory. This is controlled in proportion to CPU cores". The
+    least share of the partitions a plan may choose holds for whichever Slurm starts it in.
+    """
+    named = cluster.partitions or tuple(snapshot.partitions)
+    shares = [p.mem_per_cpu_mb for n in named if (p := snapshot.partitions.get(n)) and p.mem_per_cpu_mb]
+    if not shares:
+        return cost, None
+    share = min(shares)
+    each = math.ceil(max(cost.cpus, cost.mem_gb * 1024 / share) / cost.tasks)
+    return replace(cost, cpus=each * cost.tasks), share
+
+
 def make_plan(
     n_items: int,
     cost: Cost,
@@ -269,6 +291,7 @@ def make_plan(
     if n_items < 1:
         msg = 'nothing to plan: the item list is empty'
         raise ValueError(msg)
+    cost, share = with_memorys_cpus(cost, snapshot, cluster)
     allowed = quota_slots(snapshot, cost, limits)
     if allowed < 1:
         msg = f'the quota ceiling of account {snapshot.quota.account!r} cannot fit even one item of {cost}'
@@ -319,6 +342,7 @@ def make_plan(
         top_minutes=_top(o[3] for o in open_),
         stall_minutes=math.floor(min([STALL_MINUTES, *(wall - minutes for wall in walls)])),
         exclude_nodes=cluster.exclude_nodes,
+        mem_per_cpu_mb=share,
     )
 
 
@@ -435,7 +459,7 @@ def plan_on(
     an item of several tasks keeps its own (:meth:`~lab_commons.hpc.config.Cost.widened`).
     """
     unit = core_unit(grant.architecture, grant.partitions or tuple(snapshot.partitions))
-    cost = cost.widened(unit.rounded(cost.cpus))
+    cost, _share = with_memorys_cpus(cost.widened(unit.rounded(cost.cpus)), snapshot, grant.cluster())
     room = headroom(snapshot, ceiling=grant.concurrent_cores)
     if room < cost.cpus:
         msg = no_room(grant, snapshot, room, cost.cpus)

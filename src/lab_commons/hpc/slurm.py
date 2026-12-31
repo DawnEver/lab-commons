@@ -232,12 +232,16 @@ class Node:
 
 @dataclass(frozen=True)
 class Partition:
-    """A partition's time ceiling (``None`` = unlimited) and whether it is accepting jobs."""
+    """A partition's time ceiling (``None`` = unlimited) and whether it is accepting jobs.
+
+    *mem_per_cpu_mb* is its ``MaxMemPerCPU``: memory comes with the CPUs there and is never asked for (``None``: free).
+    """
 
     name: str
     max_minutes: float | None
     up: bool
     allow_qos: tuple[str, ...] = ()
+    mem_per_cpu_mb: int | None = None
 
 
 @dataclass(frozen=True)
@@ -331,6 +335,7 @@ def _partition(record: dict[str, str]) -> Partition:
         max_minutes=parse_minutes(record.get('MaxTime', '')),
         up=record.get('State', 'UP') == 'UP',
         allow_qos=() if allow == 'ALL' else tuple(allow.split(',')),
+        mem_per_cpu_mb=int(share) if (share := record.get('MaxMemPerCPU', '')).isdigit() and int(share) else None,
     )
 
 

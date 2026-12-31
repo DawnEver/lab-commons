@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import types
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -241,3 +242,21 @@ def test_a_budget_carries_its_unit_and_the_old_key_is_refused_with_its_new_line(
     bare['clusters']['paid']['slurm_accounts']['proj']['budget'] = {**_WINDOW, 'core_time': 100}
     with pytest.raises(ValueError, match=r'core_time = 100 is a bare number.*"100 min"'):
         load_grants(bare)
+
+
+def test_a_daily_budget_holds_one_day_beside_the_total() -> None:
+    """The total has room and the day has none: refused naming the day. PLANTED CONTROL: without ``daily`` it passes."""
+    asked: list[str] = []
+
+    def run(command: str, _stdin: str | None) -> str:
+        asked.append(command)
+        return 'COMPLETED|1|60|2088000\n'  # 580 core-h
+
+    total = Budget(core_time=20000 * 3600, since='2026-09-01', until='2028-01-01')
+    billed = replace(_PAID, budget=total)
+    today = date(2026, 12, 31)
+    charge(run, billed, 30.0, today=today)
+    assert len(asked) == 1
+    with pytest.raises(OverBudget, match=r'600 core-h in the day 2026-12-31 has 20\.0 left'):
+        charge(run, replace(billed, budget=replace(total, daily=600 * 3600)), 30.0, today=today)
+    assert '-S 2026-12-31T00:00:00' in asked[-1]
