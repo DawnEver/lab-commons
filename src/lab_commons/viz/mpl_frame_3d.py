@@ -43,7 +43,7 @@ from matplotlib.patches import Patch
 from matplotlib.path import Path
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 -- importing it is what registers the projection
 
-from lab_commons.viz import Colorbar, Mesh, Rect, Scale, Series, Style, _affordances
+from lab_commons.viz import Colorbar, Mesh, Rect, Scale, Series, Style, TitleLine, _affordances
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import frame_count
 from lab_commons.viz.depth import Camera, Shading, Stamp, Stroke, Surface, render
@@ -197,6 +197,7 @@ class MplFrame3D:
             :meth:`~lab_commons.viz.mpl.MplRenderer.frame_3d`).
         projection: this frame's coordinate system, ``'3d'`` — the name a plane
             :class:`~lab_commons.viz.Frame` is never built in.
+        unit: the unit of the three coordinates as the producer stated it, or ``None``; not drawn.
 
     """
 
@@ -206,6 +207,7 @@ class MplFrame3D:
         axes: Axes,
         rect: Rect | None,
         projection: str,
+        unit: str | None = None,
         style: Style,
         drawn: Iterator[int],
         animations: Animations,
@@ -214,6 +216,7 @@ class MplFrame3D:
         self.axes = axes
         self.rect = rect
         self.projection = projection
+        self.unit = unit
         self._style = style
         self._drawn = drawn
         self._animations = animations
@@ -224,9 +227,9 @@ class MplFrame3D:
         self._legend: list[Artist] = []
         self._reached = False
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set this frame's title."""
-        del label_id  # a translation id is a client's; this renderer draws *text*
+        del label_id, lines  # what a client translates; this renderer draws *text*
         self.axes.set_title(text)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
@@ -259,8 +262,9 @@ class MplFrame3D:
         if z is not None:
             self.axes.set_zlim(z)
 
-    def set_view(self, *, elev: float, azim: float) -> None:
-        """Point the camera: elevation above the xy plane and azimuth around it, both in degrees."""
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
+        """Point the camera: elevation above the xy plane and azimuth around it, in degrees; the last call holds."""
+        del name, label_id  # what a client goes back to a view by; a picture has the one it was drawn from
         self.axes.view_init(elev=elev, azim=azim)
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
