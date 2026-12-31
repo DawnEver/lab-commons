@@ -15,7 +15,7 @@ from lab_commons.viz.depth import Camera, Shading, Stamp, Stroke, Surface, rende
 
 _RED, _BLUE, _GREEN = (0.9, 0.1, 0.1), (0.1, 0.1, 0.9), (0.1, 0.8, 0.1)
 #: One sample a pixel, flat, unlit but for the light itself: a pixel's color says which body it shows.
-_PLAIN = Shading(supersample=1, crease=0.0, outline=0.0, occlusion=0.0, gloss=0.0)
+_PLAIN = Shading(supersample=1, crease=0.0, key=1.0, sky=0.0, outline=0.0, occlusion=0.0, gloss=0.0)
 #: Looking down z on a square of ten units, a hundred pixels each way: ten pixels a unit, y up.
 _DOWN = Camera.orthographic(window=(-5.0, 5.0, -5.0, 5.0), size=(100, 100))
 
@@ -141,6 +141,103 @@ def test_a_body_is_outlined_before_another_of_its_own_color() -> None:
     without = render(bodies, _DOWN, shading=replace(drawn, outline=0.0), dpi=150.0)
     assert line[0] < 0.7 * face[0]
     assert (_at(without, 0.0, 2.0) == _at(without, 0.0, 1.0)).all()
+
+
+def _strip(width: float, **look: object) -> Surface:
+    """An upright bar *width* pixels of :data:`_DOWN` wide."""
+    return _box((-width / 20.0, -4.0, 1.0), (width / 20.0, 4.0, 2.0), color=_RED, **look)
+
+
+@pytest.mark.parametrize('turn', [0.0, 20.0, 40.0])
+def test_a_body_facing_the_light_shows_its_own_color(turn: float) -> None:
+    """The mean of the walls that face the light is within a tenth of the color given, and the hue is kept."""
+    color = np.array([0.72, 0.52, 0.04])
+    bar = _box((-3.0, -1.0, -3.0), (3.0, 1.0, 3.0), color=tuple(color))
+    camera = Camera.orthographic(window=(-5.0, 5.0, -5.0, 5.0), size=(200, 200), elev=25.0, azim=-90.0 + turn)
+    shading = Shading(outline=0.0, gloss=0.0)
+    picture = render([bar], camera, shading=shading)[..., :3][render([bar], camera)[..., 3] == 255] / 255.0
+    share = picture.mean(axis=1) / color.mean()
+    # a wall turned less than sixty degrees from the light: the front and the top of what a reader looks at
+    lit = share[share >= np.percentile(share, 60)]
+    assert lit.mean() == pytest.approx(1.0, abs=0.1)
+    assert share.min() > 0.5, 'and a wall turned away is still that body'
+    hue = picture / picture.sum(axis=1, keepdims=True)
+    assert np.abs(hue - color / color.sum()).max() < 0.01
+
+
+def test_an_outline_fades_with_the_width_of_what_it_runs_along() -> None:
+    """At a hundred dots an inch a bar three pixels wide has none and one of fourteen has it whole; between, a part."""
+    ground = _plate(0.0, half=4.9, color=_RED)
+    plain = Shading(occlusion=0.0, gloss=0.0, key=10.0)
+
+    def darkest(width: float) -> float:
+        rows = render([ground, _strip(width)], _DOWN, shading=plain, dpi=100.0)[40:60, 20:80, 0].astype(float)
+        return float(rows.mean(axis=0).min() / rows.max())
+
+    assert darkest(3.0) > 0.99
+    assert darkest(14.0) < 0.75
+    assert darkest(14.0) < darkest(7.0) < darkest(3.0)
+
+
+def test_an_outline_runs_whole_between_two_bodies_that_cross_it() -> None:
+    """A slanted bar seen in the gap between two others keeps its lines up to where it goes under them."""
+    slanted = _strip(16.0)
+    turn = np.radians(50.0)
+    turned = slanted.vertices @ np.array([[np.cos(turn), np.sin(turn), 0], [-np.sin(turn), np.cos(turn), 0], [0, 0, 1]])
+    bodies = [replace(slanted, vertices=turned)]
+    bodies += [_box((x, -4.9, 3.0), (x + 3.0, 4.9, 4.0), color=_RED) for x in (-3.8, 0.8)]
+    shading = Shading(occlusion=0.0, gloss=0.0, key=10.0, supersample=4)
+    camera = replace(_DOWN.finer(4), view=_DOWN.view)
+    picture = render([_plate(0.0, half=4.9, color=_RED), *bodies], camera, shading=shading, dpi=400.0)[..., 0]
+    lines = picture[:, 180:230].min(axis=0).astype(float)
+    assert lines.max() - lines.min() < 12, 'the line is as dark beside the crossing bar as in the middle of the gap'
+
+
+def test_a_dense_bundle_keeps_its_colors() -> None:
+    """Forty bars three pixels wide, four deep: neither lines nor enclosure turn them black."""
+    bars = [
+        _box((-4.9 + 0.5 * k + 0.25 * (deep % 2), -4.5, -deep), (-4.6 + 0.5 * k + 0.25 * (deep % 2), 4.5, 0.3 - deep))
+        for k in range(19)
+        for deep in range(4)
+    ]
+    bodies = [replace(bar, color=(_RED, _BLUE)[number % 2]) for number, bar in enumerate(bars)]
+    picture = render(bodies, _DOWN, dpi=100.0)[20:80, 5:95].astype(float)
+    brightest = picture[..., :3].max(axis=2)[picture[..., 3] == 255] / 255.0
+    assert np.median(brightest) > 0.75 * 0.9
+    assert np.percentile(brightest, 5) > 0.4 * 0.9
+
+
+def test_a_picture_twice_as_fine_looks_the_same() -> None:
+    """Lines, their fading and enclosure are measured on the page and not in pixels."""
+    bodies = [
+        _plate(0.0, half=4.9, color=_BLUE),
+        *(
+            replace(_strip(w), vertices=_strip(w).vertices + np.array([x, 0.0, 0.0]))
+            for w, x in ((3.0, -4.0), (6.0, -2.5), (9.0, 0.0), (16.0, 3.0))
+        ),
+    ]
+    coarse = render(bodies, replace(_DOWN.finer(3), view=_DOWN.view), dpi=100.0).astype(float)
+    fine = render(bodies, replace(_DOWN.finer(6), view=_DOWN.view), dpi=200.0).astype(float)
+    halved = fine.reshape(300, 2, 300, 2, 4).mean(axis=(1, 3))
+    across, twice = coarse[100:200].mean(axis=0), halved[100:200].mean(axis=0)
+    assert np.abs(across - twice).mean() < 2.0
+    # the ink of the lines, a line's place being free by half a pixel
+    assert across.sum() == pytest.approx(twice.sum(), rel=0.01)
+
+
+def test_a_transparent_body_keeps_a_faint_outline() -> None:
+    """The coat of a bar: seen through, and its rim told from the bar and from the page."""
+    core, coat = _strip(20.0), _box((-1.6, -4.4, 0.9), (1.6, 4.4, 2.1), color=_GREEN, alpha=0.2)
+    drawn = render([core, coat], _DOWN, dpi=150.0)[50].astype(int)
+    without = render([core, coat], _DOWN, shading=Shading(outline=0.0), dpi=150.0)[50].astype(int)
+    rim = slice(30, 34)
+    assert drawn[rim, 3].max() > without[rim, 3].max() + 40, 'a line on the page about the coat'
+    whole = render([replace(coat, alpha=1.0)], _DOWN, dpi=150.0)[50].astype(int)
+    assert drawn[rim, 3].max() < 0.6 * whole[rim, 3].max(), 'fainter than an opaque body has'
+    hidden = render([_plate(3.0, half=4.9, color=_RED), coat], _DOWN, dpi=150.0)
+    assert np.array_equal(hidden, render([_plate(3.0, half=4.9, color=_RED)], _DOWN, dpi=150.0)), (
+        'none where it is not seen'
+    )
 
 
 def test_a_place_among_nearer_bodies_is_darker() -> None:
@@ -297,6 +394,8 @@ def test_a_near_eye_sees_values_where_they_are() -> None:
 def test_a_picture_can_ask_for_what_it_cannot_have() -> None:
     with pytest.raises(ValueError, match='1 or more'):
         Shading(supersample=0)
+    with pytest.raises(ValueError, match='key is the strength'):
+        Shading(key=-1.0)
     with pytest.raises(ValueError, match='occlusion is a share'):
         Shading(occlusion=1.5)
     with pytest.raises(ValueError, match='with room between each pair'):

@@ -39,15 +39,13 @@ import numpy as np
 
 from lab_commons.viz._coverage import BUDGET, covered, planes, runs, stroked
 from lab_commons.viz._shading import (
-    CREASE,
     FIELD_SHADE,
-    SILHOUETTE,
     Relief,
     Shading,
     breaks,
-    crowding,
     enclosed,
     face_normals,
+    fading,
     lit,
     thickened,
 )
@@ -75,8 +73,14 @@ _REACH = 0.02
 
 #: A crease is drawn lighter than an outline, and on a color darker than this a line is drawn light.
 _CREASE_SHARE = 0.55
-_CROWD = 4.0  # how far about it a line looks for others, in points
 _DARK = 0.15
+
+#: What is narrower on the page than the first takes no line along it, what is wider than the second a whole one
+#: (points: at a hundred dots an inch, some four and ten pixels).
+_FINE, _BROAD = 3.0, 7.0
+
+#: A transparent body's outline, as a share of an opaque one's.
+_CLEAR_SHARE = 0.5
 
 #: Corners of a triangle; and of a homogeneous point.
 _TRIANGLE = 3
@@ -313,63 +317,34 @@ class _Segments:
     dash: np.ndarray
 
 
-class _Raster:
-    """One picture being made; its samples are *supersample* times finer than the picture each way."""
+class _Front:
+    """The nearest of some bodies at every sample: which triangle it is, how it looks, and where lines run on it."""
 
-    def __init__(
-        self,
-        surfaces: Sequence[Surface],
-        strokes: Sequence[Stroke],
-        stamps: Sequence[Stamp],
-        camera: Camera,
-        *,
-        shading: Shading,
-        dpi: float,
-    ) -> None:
+    def __init__(self, bodies: list[_Body], camera: Camera, shading: Shading, point: float) -> None:
+        self.bodies = bodies
+        self.camera = camera
         self.shading = shading
         self.times = shading.supersample
-        self.camera = camera.finer(self.times)
-        self.width, self.height = self.camera.size
-        self.point = dpi / 72.0 * self.times
-        bodies = [_Body(surface, self.camera) for surface in surfaces if surface.filled and len(surface.faces)]
-        for body in bodies:
-            body.hidden = _unvalued(body.surface)
-        self.opaque = [body for body in bodies if body.surface.alpha >= 1.0]
-        self.clear = [body for body in bodies if body.surface.alpha < 1.0]
-        self.firsts = np.cumsum([0, *(body.count for body in self.opaque)])
-        for body, first in zip(self.opaque, self.firsts, strict=False):
+        self.point = point
+        self.width, self.height = camera.size
+        self.firsts = np.cumsum([0, *(body.count for body in bodies)])
+        for body, first in zip(bodies, self.firsts, strict=False):
             body.first = int(first)
         if self.firsts[-1] > _NUMBER:
             msg = f'one picture numbers at most {_NUMBER} triangles; these surfaces have {self.firsts[-1]}'
             raise ValueError(msg)
         # one more than there are bodies: -1 is where there is none
-        self.edged = np.array([*(body.surface.edge is not None for body in self.opaque), False])
-        self.dashes = sorted({stroke.dash for stroke in strokes if stroke.dash is not None})
-        self.segments = self._segments(surfaces, strokes)
-        self.stamps = stamps
-        self.drawings = len(self.clear) + len(surfaces) + len(strokes)
+        self.edged = np.array([*(body.surface.edge is not None for body in bodies), False])
         self.near, self.level = self._depths()
         self.seen = np.full(self.width * self.height, _EMPTY, dtype=np.int64)
-        self.canvas = np.zeros((self.width * self.height, 4), dtype=np.uint8)
-
-    def picture(self) -> np.ndarray:
-        """Make the picture, step by step as the module says."""
-        for body in self.opaque:
-            self._test(body)
-        if self.opaque:
-            self._shade()
-        self._overlay((0, self.height))
-        return self._averaged()
-
-    # -- 1. the nearest opaque surface -------------------------------------------------------------------------------
 
     def _depths(self) -> tuple[float, float]:
-        """The nearest depth of the opaque surfaces, and the depth levels one unit of it is counted in.
+        """The nearest depth of the bodies, and the depth levels one unit of it is counted in.
 
         A box's corners bound what is in it, under any camera that has all of them before it.
         """
         low, high = np.inf, -np.inf
-        for body in self.opaque:
+        for body in self.bodies:
             points = body.surface.vertices
             finite = points if np.isfinite(points).all() else points[np.isfinite(points).all(axis=1)]
             if not len(finite):
@@ -386,45 +361,51 @@ class _Raster:
             return (low if np.isfinite(low) else 0.0), 1.0
         return low, _LEVELS / (high - low)
 
-    def _depth(self, seen: np.ndarray) -> np.ndarray:
+    def depth(self, seen: np.ndarray) -> np.ndarray:
         """The depth of samples as :attr:`seen` holds them; a sample nothing covers is infinitely far."""
         return np.where(seen == _EMPTY, np.inf, (seen >> 32) / self.level + self.near)
 
-    def _test(self, body: _Body) -> None:
-        """Keep *body*'s triangles where they are the nearest so far."""
-        for triangles, corners in body.pieces():
-            for sample, depth, which in covered(corners, self.width, (0, self.height)):
-                level = ((depth - self.near) * self.level).astype(np.int64)
-                mark = (np.maximum(level, 0) << 32) | (body.first + triangles[which])
-                nearer = mark < self.seen[sample]
-                np.minimum.at(self.seen, sample[nearer], mark[nearer])
+    @property
+    def line(self) -> int:
+        """How many samples wide an outline is drawn."""
+        return max(1, round(self.shading.outline_width * self.point))
 
-    # -- 2. what is seen ---------------------------------------------------------------------------------------------
+    def test(self, before: _Front | None = None) -> None:
+        """Keep each body's triangles where they are the nearest, and nearer than what *before* holds."""
+        for body in self.bodies:
+            for triangles, corners in body.pieces():
+                for sample, depth, which in covered(corners, self.width, (0, self.height)):
+                    level = ((depth - self.near) * self.level).astype(np.int64)
+                    mark = (np.maximum(level, 0) << 32) | (body.first + triangles[which])
+                    nearer = mark < self.seen[sample]
+                    if before is not None:
+                        nearer &= depth < before.depth(before.seen[sample])
+                    np.minimum.at(self.seen, sample[nearer], mark[nearer])
 
     def _by_body(self, number: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
         """The places in *number* (triangle numbers) that belong to each body, a bounded piece at a time."""
         owner = np.searchsorted(self.firsts, number, side='right') - 1
         order = np.argsort(owner, kind='stable')
-        ends = np.cumsum(np.bincount(owner, minlength=len(self.opaque)))
+        ends = np.cumsum(np.bincount(owner, minlength=len(self.bodies)))
         start = 0
         for body, end in enumerate(ends):
             for piece in range(start, end, BUDGET):
                 yield body, order[piece : min(piece + BUDGET, end)]
             start = end
 
-    def _slopes(self, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def slopes(self, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """How steeply the surface at each sample of *seen* recedes, along x and along y; flat where nothing is."""
         slope_x, slope_y = np.zeros(len(seen), dtype=np.float32), np.zeros(len(seen), dtype=np.float32)
         there = np.flatnonzero(seen != _EMPTY)
         number = seen[there] & _NUMBER
         for which, places in self._by_body(number):
-            body = self.opaque[which]
+            body = self.bodies[which]
             vertices = body.indices(number[places] - body.first)[2]
             corners, _ = self.camera.project(body.surface.vertices[vertices])
             slope_x[there[places]], slope_y[there[places]], _ = planes(corners)
         return slope_x, slope_y
 
-    def _enclosure(self) -> np.ndarray | None:
+    def enclosure(self) -> np.ndarray | None:
         """How enclosed each PIXEL of the picture is, read at the sample in its middle."""
         if not self.shading.occlusion:
             return None
@@ -437,19 +418,22 @@ class _Raster:
         there = np.flatnonzero(seen != _EMPTY)
         number = seen[there] & _NUMBER
         for which, places in self._by_body(number):
-            body, at = self.opaque[which], there[places]
+            body, at = self.bodies[which], there[places]
             # the plane the shaded normal stands on, not the facet's: a curved wall does not enclose itself
-            x, y, z = self._look(body, number[places] - body.first, sample[at])[1].T
+            x, y, z = self.look(body, number[places] - body.first, sample[at])[1].T
             z = np.maximum(z, 1.0 / _STEEP / 3.0)
             slope_x[at], slope_y[at] = x / z, -y / z
-        depth = (self._depth(seen) / self.times).astype(np.float32).reshape(rows, columns)
+        depth = (self.depth(seen) / self.times).astype(np.float32).reshape(rows, columns)
         reach = max(3.0, _REACH * min(rows, columns))
         return enclosed(depth, slope_x.reshape(rows, columns), slope_y.reshape(rows, columns), reach)
 
-    def _shade(self) -> None:
-        """Color every sample of the opaque surfaces and draw the outlines, some rows at a time."""
-        dark = self._enclosure()
-        lines = np.zeros((self.height, self.width), dtype=np.uint8) if self.shading.outline else None
+    def shade(self, canvas: np.ndarray | None = None) -> np.ndarray | None:
+        """Color every sample into *canvas*, some rows at a time, and return how dark a line is at each (0 to 255)."""
+        dark = None if canvas is None else self.enclosure()
+        shape = (self.height, self.width)
+        down, across = (np.zeros(shape, dtype=np.uint8) if self.shading.outline else None for _ in range(2))
+        if canvas is None and down is None:
+            return None
         step = max(1, _BAND // self.width // self.times) * self.times
         for top in range(0, self.height, step):
             stop = min(top + step, self.height)
@@ -465,9 +449,9 @@ class _Raster:
             owner = np.full(len(seen), -1, dtype=np.int32)
             asked, answer = self._once(seen, there)
             for which, chosen in self._by_body(number[asked]):
-                body, places = self.opaque[which], asked[chosen]
+                body, places = self.bodies[which], asked[chosen]
                 at = there[places]
-                rgb[places], normals[at], slope[at] = self._look(body, number[places] - body.first, at + offset)
+                rgb[places], normals[at], slope[at] = self.look(body, number[places] - body.first, at + offset)
                 if dark is not None:
                     row, column = np.divmod(at + offset, self.width)
                     lost = self.shading.occlusion * (1.0 if body.surface.values is None else FIELD_SHADE)
@@ -475,22 +459,43 @@ class _Raster:
                 owner[at] = which
             rgb, whole = rgb[answer], there[answer]
             normals[there], slope[there], owner[there] = normals[whole], slope[whole], owner[whole]
-            colored = there < (stop - top) * self.width
-            self.canvas[there[colored] + offset, :3] = np.clip(rgb[colored] * 255.0, 0.0, 255.0)
-            self.canvas[there[colored] + offset, 3] = 255
-            if lines is not None:
-                shape = (below - top, self.width)
-                parts = owner.reshape(shape), self._depth(seen).reshape(shape), slope.reshape(shape)
-                normals = normals.reshape(*shape, 3)
-                down, across = breaks(*parts, normals, 0), breaks(*parts, normals, 1)
-                lines[top : top + len(down)] = down
-                np.maximum(lines[top:stop, :-1], across[: stop - top], out=lines[top:stop, :-1])
-                # a body drawn with its faces' edges is outlined by them
-                lines[top:stop][self.edged[parts[0][: stop - top]]] = 0
-        for body in self.opaque:
+            if canvas is not None:
+                colored = there < (stop - top) * self.width
+                canvas[there[colored] + offset, :3] = np.clip(rgb[colored] * 255.0, 0.0, 255.0)
+                canvas[there[colored] + offset, 3] = 255
+            if down is None:
+                continue
+            part = (below - top, self.width)
+            parts = owner.reshape(part), self.depth(seen).reshape(part), slope.reshape(part)
+            normals = normals.reshape(*part, 3)
+            found = breaks(*parts, normals, 0)
+            down[top : top + len(found)] = found
+            across[top:stop, :-1] = breaks(*parts, normals, 1)[: stop - top]
+        for body in self.bodies:
             body.relief = None
-        if lines is not None:
-            self._outline(lines)
+        return None if down is None else self._lines(down, across)
+
+    def _lines(self, down: np.ndarray, across: np.ndarray) -> np.ndarray:
+        """How dark a line is at each sample, from the breaks below and beside it, some rows at a time."""
+        wide, width = self.shading.outline_width * self.point, self.line
+        none, full = _FINE * self.point, _BROAD * self.point
+        # a strip as wide as *full* square to itself is told from a wider one within this many rows
+        margin = int(np.ceil(2.0 * full))
+        dark = np.zeros(down.shape, dtype=np.uint8)
+        step = max(margin, _BAND // self.width)
+        for top in range(0, self.height, step):
+            stop = min(top + step, self.height)
+            low, high = max(top - margin, 0), min(stop + margin, self.height)
+            found = down[low:high], across[low:high]
+            strength = fading(*found, none=none, full=full, crease=_CREASE_SHARE)[top - low : stop - low]
+            # a line is whole samples wide, and as much darker or lighter as it is thinner or thicker than asked
+            dark[top:stop] = np.rint(np.minimum(strength * self.shading.outline * wide / width, 1.0) * 255.0)
+        # a body drawn with its faces' edges is outlined by them
+        if self.edged.any():
+            there = np.flatnonzero(self.seen != _EMPTY)
+            owner = np.searchsorted(self.firsts, self.seen[there] & _NUMBER, side='right') - 1
+            dark.ravel()[there[self.edged[owner]]] = 0
+        return thickened(dark, width)
 
     def _once(self, seen: np.ndarray, there: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Which of the samples *there* are shaded, and the one each takes its color from.
@@ -515,7 +520,7 @@ class _Raster:
                 answer[index[(row * n + down) * self.width + column * n + right]] = source
         return np.flatnonzero(answer == np.arange(len(there))), answer
 
-    def _look(self, body: _Body, triangles: np.ndarray, sample: np.ndarray) -> tuple[np.ndarray, ...]:
+    def look(self, body: _Body, triangles: np.ndarray, sample: np.ndarray) -> tuple[np.ndarray, ...]:
         """The color, the unit normal toward the eye and the slope of *body* at each *sample* its triangles cover."""
         surface = body.surface
         face, places, vertices = body.indices(triangles)
@@ -562,19 +567,55 @@ class _Raster:
         length = np.sqrt(np.einsum('ij,ij->i', normals, normals))
         return normals / np.where(length > 0.0, length, 1.0)[:, None]
 
-    def _outline(self, lines: np.ndarray) -> None:
-        """Lay the outlines over the colored samples."""
-        lines = thickened(lines, max(1, round(self.shading.outline_width * self.point)))
-        n = self.times
-        taken = (lines > 0).reshape(self.height // n, n, self.width // n, n).mean(axis=(1, 3), dtype=np.float32)
-        faint = np.clip(1.3 - 1.4 * crowding(taken, max(2, round(_CROWD * self.point / n))), 0.3, 1.0)
-        strength = np.zeros(SILHOUETTE + 1, dtype=np.float32)
-        strength[CREASE], strength[SILHOUETTE] = self.shading.outline * _CREASE_SHARE, self.shading.outline
-        lines = lines.ravel()
+
+class _Raster:
+    """One picture being made; its samples are *supersample* times finer than the picture each way."""
+
+    def __init__(
+        self,
+        surfaces: Sequence[Surface],
+        strokes: Sequence[Stroke],
+        stamps: Sequence[Stamp],
+        camera: Camera,
+        *,
+        shading: Shading,
+        dpi: float,
+    ) -> None:
+        self.times = shading.supersample
+        self.camera = camera.finer(self.times)
+        self.width, self.height = self.camera.size
+        self.point = dpi / 72.0 * self.times
+        bodies = [_Body(surface, self.camera) for surface in surfaces if surface.filled and len(surface.faces)]
+        for body in bodies:
+            body.hidden = _unvalued(body.surface)
+        self.clear = [body for body in bodies if body.surface.alpha < 1.0]
+        opaque = [body for body in bodies if body.surface.alpha >= 1.0]
+        self.opaque = _Front(opaque, self.camera, shading, self.point)
+        self.shading = shading
+        self.dashes = sorted({stroke.dash for stroke in strokes if stroke.dash is not None})
+        self.segments = self._segments(surfaces, strokes)
+        self.stamps = stamps
+        self.drawings = len(self.clear) + len(surfaces) + len(strokes)
+        self.canvas = np.zeros((self.width * self.height, 4), dtype=np.uint8)
+        self.clear_lines: tuple[np.ndarray, np.ndarray] | None = None
+
+    def picture(self) -> np.ndarray:
+        """Make the picture, step by step as the module says."""
+        if self.opaque.bodies:
+            self.opaque.test()
+            lines = self.opaque.shade(self.canvas)
+            if lines is not None:
+                self._ink(lines.ravel())
+        if self.clear and self.shading.outline:
+            self._outline_clear()
+        self._overlay((0, self.height))
+        return self._averaged()
+
+    def _ink(self, lines: np.ndarray) -> None:
+        """Lay the opaque bodies' outlines over the colored samples."""
         for start in range(0, len(lines), _BAND):
             on = np.flatnonzero(lines[start : start + _BAND]) + start
-            row, column = np.divmod(on, self.width)
-            share = (strength[lines[on]] * faint[row // n, column // n])[:, None]
+            share = lines[on].astype(np.float32)[:, None] / 255.0
             under = self.canvas[on].astype(np.float32)
             ink = np.zeros_like(under)
             ink[:, 3] = 255.0
@@ -582,7 +623,18 @@ class _Raster:
             ink[dark, :3] = 160.0
             self.canvas[on] = under + share * (ink - under)
 
-    # -- 3. what lies over it ----------------------------------------------------------------------------------------
+    def _outline_clear(self) -> None:
+        """Find the lines of the nearest transparent surface, each at the depth of the surface it runs along."""
+        front = _Front(self.clear, self.camera, self.shading, self.point)
+        front.test(self.opaque)
+        lines = front.shade()
+        shape = (self.height, self.width)
+        depth = front.depth(front.seen).astype(np.float32).reshape(shape)
+        thickened(depth, front.line + 1, keep=np.minimum)
+        sample = np.flatnonzero(lines)
+        self.clear_lines = sample, depth.ravel()[sample], np.rint(lines.ravel()[sample] * _CLEAR_SHARE).astype(np.uint8)
+
+    # -- what lies over the opaque bodies ----------------------------------------------------------------------------
 
     def _overlay(self, rows: tuple[int, int]) -> None:
         """Gather and lay over the transparent layers of *rows*, in halves when they are too many to hold."""
@@ -609,16 +661,23 @@ class _Raster:
         for drawing, body in enumerate(self.clear):
             for triangles, corners in body.pieces():
                 for sample, depth, which in covered(corners, self.width, rows):
-                    front = np.flatnonzero(depth < self._depth(self.seen[sample]))
+                    front = np.flatnonzero(depth < self.opaque.depth(self.opaque.seen[sample]))
                     if not front.size:
                         continue
-                    rgb, _, _ = self._look(body, triangles[which[front]], sample[front])
+                    rgb, _, _ = self.opaque.look(body, triangles[which[front]], sample[front])
                     layers.add(
                         sample[front],
                         depth[front],
                         _bytes(rgb, body.surface.alpha),
                         np.full(len(front), drawing),
                     )
+
+        if self.clear_lines is not None:
+            sample, depth, strength = self.clear_lines
+            part = slice(*np.searchsorted(sample, [rows[0] * self.width, rows[1] * self.width]))
+            rgba = np.zeros((len(sample[part]), 4), dtype=np.uint8)
+            rgba[:, 3] = strength[part]
+            layers.add(sample[part], depth[part] - _LIFT, rgba, np.zeros(len(rgba)))
 
     def _gather_strokes(self, layers: _Layers, rows: tuple[int, int]) -> None:
         segments = self.segments
@@ -686,13 +745,13 @@ class _Raster:
 
     def _before(self, sample: np.ndarray, depth: np.ndarray, distance: np.ndarray) -> np.ndarray:
         """Whether a stroke or stamp, its axis *distance* away at *depth*, is seen before the opaque surface there."""
-        seen = self.seen[sample]
-        behind = depth - self._depth(seen)
+        seen = self.opaque.seen[sample]
+        behind = depth - self.opaque.depth(seen)
         front = behind <= _LIFT
         # the slope is asked for only where it decides
         near = np.flatnonzero(~front & (behind <= _LIFT + _STEEP * distance))
         if near.size:
-            slope = np.minimum(np.hypot(*self._slopes(seen[near])), _STEEP)
+            slope = np.minimum(np.hypot(*self.opaque.slopes(seen[near])), _STEEP)
             front[near] = behind[near] <= _LIFT + slope * distance[near]
         return front
 
@@ -751,7 +810,7 @@ class _Raster:
             dash=np.repeat(np.asarray(dashes, dtype=int), counts),
         )
 
-    # -- 4. the picture's own size -----------------------------------------------------------------------------------
+    # -- the picture's own size --------------------------------------------------------------------------------------
 
     def _averaged(self) -> np.ndarray:
         """The samples averaged to pixels, the color weighted by its opacity and given back straight."""

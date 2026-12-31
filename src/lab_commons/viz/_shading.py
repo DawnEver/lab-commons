@@ -18,12 +18,13 @@ __all__ = [
     'CREASE',
     'FIELD_SHADE',
     'SILHOUETTE',
+    'SILHOUETTE_NEXT',
     'Relief',
     'Shading',
     'breaks',
-    'crowding',
     'enclosed',
     'face_normals',
+    'fading',
     'lit',
     'thickened',
 ]
@@ -46,8 +47,9 @@ _CROWDED = 64
 #: How many faces are resolved at once.
 _FACES = 1 << 17
 
-#: The kinds of line :func:`breaks` finds: a crease within a body, and the outline of one body before another.
-CREASE, SILHOUETTE = 1, 2
+#: The lines :func:`breaks` finds after a pixel: a crease within a body, and the outline of a body before another, by
+#: which of the two pixels it belongs to -- the nearer, this one or the next.
+CREASE, SILHOUETTE, SILHOUETTE_NEXT = 1, 2, 3
 
 #: How far two neighboring pixels' depths part before one surface ends there (pixels, on a surface facing the eye).
 _STEP = 2.0
@@ -64,29 +66,38 @@ class Shading:
         supersample: the raster is computed this many times finer each way and averaged; ``1`` leaves stairs.
         crease: two faces meeting at more than this angle (degrees) keep a sharp edge between them, and any smaller
             angle is shaded as one curved surface; ``0`` shades every face flat.
+        key: the strength of the one light; above ``1`` a wall turned a little away from it still has its whole color.
+        sky: how much light comes from the sky, ``0`` to ``1``: all of it on what faces up the page, half on what
+            faces the eye. It is added to the one light, and a color fully lit is the color itself.
         ambient: the share of a color that no turning from the light takes away, ``0`` to ``1``.
         outline: how dark the line around a body and along its creases is, ``0`` (none) to ``1`` (black);
-            where lines crowd they are drawn fainter, so that a body as slender as its outline keeps its color.
+            it fades with the width on the page of what it runs along, so that a body as slender as its outline keeps
+            its color. A transparent body's is half as dark.
         outline_width: that line's width in points.
         occlusion: how much of the light a point enclosed by nearer surfaces loses, ``0`` (none) to ``1``.
         gloss: the strength of the highlight on a surface of one color; a surface colored by values has none.
 
     """
 
-    supersample: int = 3
+    supersample: int = 2
     crease: float = 30.0
-    ambient: float = 0.5
+    key: float = 1.4
+    sky: float = 0.35
+    ambient: float = 0.55
     outline: float = 0.75
     outline_width: float = 0.5
-    occlusion: float = 0.6
-    gloss: float = 0.12
+    occlusion: float = 0.35
+    gloss: float = 0.06
 
     def __post_init__(self) -> None:
         """Refuse a raster of no samples and a share outside its range, each named."""
         if self.supersample < 1:
             msg = f'supersample is a whole number of samples each way, 1 or more; got {self.supersample}'
             raise ValueError(msg)
-        for name in ('ambient', 'outline', 'occlusion', 'gloss'):
+        if self.key < 0.0:
+            msg = f'key is the strength of a light, 0 or more; got {self.key}'
+            raise ValueError(msg)
+        for name in ('sky', 'ambient', 'outline', 'occlusion', 'gloss'):
             if not 0.0 <= getattr(self, name) <= 1.0:
                 msg = f'{name} is a share between 0 and 1; got {getattr(self, name)}'
                 raise ValueError(msg)
@@ -163,14 +174,15 @@ def lit(rgb: np.ndarray, normals: np.ndarray, shading: Shading, *, field: bool) 
     if field:
         facing = _LIGHT[2]
         return rgb * (1.0 - FIELD_SHADE * (1.0 - np.minimum(diffuse / facing, 1.0)))
-    shaded = rgb * (shading.ambient + (1.0 - shading.ambient) * diffuse)
+    light = np.minimum(shading.key * diffuse + shading.sky * (0.5 + 0.5 * normals[:, 1:2]), 1.0)
+    shaded = rgb * (shading.ambient + (1.0 - shading.ambient) * light)
     if shading.gloss:
         shaded = shaded + shading.gloss * np.clip(normals @ _HALFWAY, 0.0, 1.0)[:, None] ** _TIGHT
     return shaded
 
 
 def breaks(body: np.ndarray, depth: np.ndarray, slope: np.ndarray, normals: np.ndarray, axis: int) -> np.ndarray:
-    """Which line runs between each pixel and the next along *axis*: none, a :data:`CREASE` or a :data:`SILHOUETTE`.
+    """Which line runs between each pixel and the next along *axis*: none, a crease or the outline of one of them.
 
     A surface ends where the body changes or where the depth steps further than both sides' own slopes explain; a
     crease is where the normal turns. *body* is ``-1`` where nothing is.
@@ -183,22 +195,70 @@ def breaks(body: np.ndarray, depth: np.ndarray, slope: np.ndarray, normals: np.n
         apart = np.abs(depth[one] - depth[two]) > allowed
     turned = np.einsum('ijk,ijk->ij', normals[one], normals[two]) < _BEND
     line = np.where(seen & turned, CREASE, 0).astype(np.uint8)
-    line[(body[one] != body[two]) | (seen & apart)] = SILHOUETTE
+    ends = (body[one] != body[two]) | (seen & apart)
+    line[ends] = np.where(depth[one] <= depth[two], SILHOUETTE, SILHOUETTE_NEXT)[ends]
     return line
 
 
-def thickened(lines: np.ndarray, width: int) -> np.ndarray:
-    """*lines* drawn *width* pixels wide; where two kinds meet the stronger is kept."""
+def thickened(values: np.ndarray, width: int, *, keep: np.ufunc = np.maximum) -> np.ndarray:
+    """*values* spread *width* pixels wide each way; where two meet *keep* chooses. Done in place."""
     for axis in range(2):
-        source = lines.copy()
+        source = values.copy()
         for shift in range(-(width // 2), width - width // 2):
             if shift == 0:
                 continue
             ahead, behind = slice(max(shift, 0), min(shift, 0) or None), slice(max(-shift, 0), min(-shift, 0) or None)
             into = (ahead, slice(None)) if axis == 0 else (slice(None), ahead)
             out_of = (behind, slice(None)) if axis == 0 else (slice(None), behind)
-            np.maximum(lines[into], source[out_of], out=lines[into])
-    return lines
+            keep(values[into], source[out_of], out=values[into])
+    return values
+
+
+def _runs(broken: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The unbroken runs along the second axis: where each starts (flat) and how long it is; *broken* ends one."""
+    first = np.ones(broken.shape, dtype=bool)
+    first[:, 1:] = broken[:, :-1]
+    start = np.flatnonzero(first)
+    return start, np.diff(start, append=first.size)
+
+
+def _widths(down: np.ndarray, across: np.ndarray) -> np.ndarray:
+    """How wide the strip is that each pixel lies in, *down* and *across* saying where it ends below and beside one.
+
+    A strip's runs along the row and along the column span its width, square to it, whatever way it lies. Where it is
+    cut short, by what crosses before it, the runs are short too: a pixel has the greatest width along its own runs.
+    """
+    beside, below = _runs(across), _runs(down.T)
+    along = np.repeat(beside[1].astype(np.float32), beside[1]).reshape(across.shape)
+    up = np.repeat(below[1].astype(np.float32), below[1]).reshape(down.T.shape).T
+    width = along * up / np.hypot(along, up)
+    for (start, length), turned in ((beside, False), (below, True)):
+        lying = width.T if turned else width
+        most = np.repeat(np.maximum.reduceat(lying.ravel(), start), length).reshape(lying.shape)
+        width = most.T if turned else most
+    return width
+
+
+def fading(down: np.ndarray, across: np.ndarray, *, none: float, full: float, crease: float) -> np.ndarray:
+    """How strongly a line is drawn after each pixel, 0 to 1, by the width on the page of what it runs along.
+
+    *down* and *across* are the lines :func:`breaks` found below and to the right of each pixel. An outline runs along
+    the nearer body, so a sliver of a far one takes nothing from it; a crease, drawn *crease* times as strongly, runs
+    along the narrower of its two sides. Under *none* pixels wide it takes no line, from *full* a whole one.
+    """
+    strength = np.zeros(down.shape, dtype=np.float32)
+    for least in (CREASE, SILHOUETTE):
+        share = np.clip((_widths(down >= least, across >= least) - none) / (full - none), 0.0, 1.0)
+        for line, axis in ((down, 0), (across, 1)):
+            one = (slice(None, -1), slice(None)) if axis == 0 else (slice(None), slice(None, -1))
+            two = (slice(1, None), slice(None)) if axis == 0 else (slice(None), slice(1, None))
+            kind, this, following = line[one], share[one], share[two]
+            if least == CREASE:
+                drawn = np.where(kind == CREASE, crease * np.minimum(this, following), 0.0)
+            else:
+                drawn = np.where(kind == SILHOUETTE, this, np.where(kind == SILHOUETTE_NEXT, following, 0.0))
+            np.maximum(strength[one], drawn, out=strength[one])
+    return strength
 
 
 def enclosed(depth: np.ndarray, slope_x: np.ndarray, slope_y: np.ndarray, reach: float) -> np.ndarray:
@@ -221,17 +281,24 @@ def enclosed(depth: np.ndarray, slope_x: np.ndarray, slope_y: np.ndarray, reach:
             before = plane[here] + slope_x[here] * dx + slope_y[here] * dy - depth[there]
             before = np.maximum(before / np.float32(np.hypot(dx, dy)) - 0.1, 0.0)
             dark[here] += np.minimum(before, 1.0) / (1.0 + (0.25 * before) ** 2)
-    return np.minimum(dark / 14.0, 1.0)
+    return _evened(np.minimum(dark / 14.0, 1.0), depth, max(1, round(reach / 8.0)))
 
 
-def crowding(lines: np.ndarray, reach: int) -> np.ndarray:
-    """The mean share *lines* take of the pixels within *reach* of each; near the border, of those there are."""
-    share = lines.astype(np.float32)
+def _evened(dark: np.ndarray, depth: np.ndarray, reach: int) -> np.ndarray:
+    """*dark* averaged over *reach* pixels each way, within one surface: a pixel whose depth steps away is another.
+
+    The few directions :func:`enclosed` looks in leave streaks behind slender bodies.
+    """
     for axis in range(2):
-        total = np.cumsum(share, axis=axis, dtype=np.float64)
-        total = np.insert(total, 0, 0.0, axis=axis)
-        place = np.arange(share.shape[axis])
-        high, low = np.minimum(place + reach + 1, len(place)), np.maximum(place - reach, 0)
-        width = (high - low).reshape((-1, 1) if axis == 0 else (1, -1))
-        share = ((np.take(total, high, axis) - np.take(total, low, axis)) / width).astype(np.float32)
-    return share
+        total, count = dark.copy(), np.ones_like(dark)
+        for shift in range(1, reach + 1):
+            one = (slice(None, -shift), slice(None)) if axis == 0 else (slice(None), slice(None, -shift))
+            two = (slice(shift, None), slice(None)) if axis == 0 else (slice(None), slice(shift, None))
+            with np.errstate(invalid='ignore'):
+                same = np.abs(depth[one] - depth[two]) <= 2.0 * _STEP * shift
+            total[one] += np.where(same, dark[two], 0.0)
+            total[two] += np.where(same, dark[one], 0.0)
+            count[one] += same
+            count[two] += same
+        dark = total / count
+    return dark
