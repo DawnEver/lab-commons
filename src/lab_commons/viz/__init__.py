@@ -68,7 +68,7 @@ sends it as, one of :data:`DISPLAY_DTYPES` -- the one public set a downstream re
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -86,6 +86,7 @@ from lab_commons.viz import style as _style
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DISPLAY_DTYPES, DisplayArray, FrameAxis, MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import PROJECTIONS, Rect, _page, _place, _place_3d, panel_rects
+from lab_commons.viz._text import TitleLine
 
 # THE 3D PROTOCOL IS THE SECOND SUCH SEAM, at the tier's other joint: a frame with a third axis is a
 # different contract with a different verb set, and it takes the module budget of one. See
@@ -124,6 +125,7 @@ __all__ = [
     'Series',
     'Style',
     'Ticks',
+    'TitleLine',
     'Vectors',
     'animate',
     'panel_rects',
@@ -493,6 +495,8 @@ class Label:
         unit: the unit *value* is stated in (``'mm'``, ``'deg'``), or ``None`` for a pure number.
         rotation: how far the text is turned about its anchor, in degrees counterclockwise; the anchor is that of
             the text as written, so a left anchor at 60 degrees leaves the point upward to the right.
+        values: for a *label_id* that names a template and no plain name, what each ``{name}`` of it stands for, as
+            *text* writes it; a client fills them into the template of its reader's language.
 
     THE ANCHORS ARE SPELLED OUT rather than left at matplotlib's ``ha``/``va``: a two-letter name is
     one unit symbol away from a quantity, and this vocabulary is data a producer reads without the
@@ -517,6 +521,7 @@ class Label:
     value: float | None = None
     unit: str | None = None
     rotation: float = 0.0
+    values: Mapping[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -914,11 +919,13 @@ class Frame(Protocol):
     rect: Rect | None
     projection: str
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set the figure's title.
 
         *label_id*, here and on every axis label, is a translation id naming *text* for a client that renders text
-        in its reader's language (as on :class:`Series`); a renderer that draws *text* itself ignores it.
+        in its reader's language (as on :class:`Series`); a renderer that draws *text* itself ignores it. *lines* are
+        the title's lines by themselves, unbroken, for a title that is more than one name: such a client reads each
+        :class:`TitleLine` in its reader's language and lays them out itself.
         """
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
@@ -1107,7 +1114,7 @@ class Figure(Protocol):
 
         """
 
-    def frame_3d(self, *, rect: Rect | None = None) -> Frame3D:
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> Frame3D:
         """Create a 3D coordinate system on this canvas and return it.
 
         WHY THIS IS NOT ``frame(projection='3d')``, and the refusal that spelling gets: a frame with a
@@ -1119,6 +1126,11 @@ class Figure(Protocol):
         panel. THE TWO VERBS THIS ONE HAS NOT are the shares and the projection — a shared axis is a
         relationship between two PLANE coordinate systems and a twin is a second axis on one of them,
         so neither has a meaning here.
+
+        ``unit`` (PROPOSED) is the one unit of the frame's three coordinates, spelled as an axis label's text ends
+        in it (``'mm'`` of ``'x (mm)'``) and a :class:`Label` states it. A client that measures bodies reads it here,
+        whether the axes are labeled or not; the labels stay the text a reader sees. ``None`` where the axes are of
+        different quantities, each then stating its own in its label, or where the producer states none.
         """
 
     @property
@@ -1158,7 +1170,7 @@ class NullFrame:
         self.rect = rect
         self.projection = projection
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Accepted and ignored."""
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
@@ -1320,7 +1332,7 @@ class NullRenderer:
         self._frames.append(frame)
         return frame
 
-    def frame_3d(self, *, rect: Rect | None = None) -> NullFrame3D:
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> NullFrame3D:
         """Create a 3D coordinate system that accepts every verb and draws nothing, and return it.
 
         THE BOX THAT DRAWS NOTHING IS WHERE THIS MATTERS MOST: a batch that renders conductor
@@ -1329,7 +1341,7 @@ class NullRenderer:
         read (:func:`_place_3d`).
         """
         placement = _place_3d(rect=rect)
-        frame = NullFrame3D(rect=placement.rect, projection=placement.projection)
+        frame = NullFrame3D(rect=placement.rect, projection=placement.projection, unit=unit)
         self._frames.append(frame)
         return frame
 

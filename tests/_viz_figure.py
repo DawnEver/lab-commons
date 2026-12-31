@@ -260,6 +260,7 @@ _CELL: Final = Mesh(
     color='#c8d8e8',
     edgecolor='black',
     label='cell',
+    groups={'kind': 'cell', 'end': 'near'},
 )
 
 
@@ -275,12 +276,13 @@ def draw_space(figure: Figure) -> None:
     merge into it rather than against a shape invented here. Every trace carries a ``z``; a 3D frame
     refuses one that does not, exactly as a plane frame refuses one that does.
     """
-    windings = figure.frame_3d()
+    windings = figure.frame_3d(unit='mm')
     windings.set_title('conductors in space')
     windings.set_xlabel('x (mm)')
     windings.set_ylabel('y (mm)')
     windings.set_zlabel('z (mm)')
     windings.set_limits(x=(0.0, 4.0), y=(0.0, 4.0), z=(0.0, 2.0))
+    windings.set_view(elev=90.0, azim=-90.0, name='top', label_id='terms.top')
     windings.set_view(elev=22.0, azim=35.0)
     windings.set_box_aspect((1.0, 1.0, 0.7))
     windings.draw_lines(_PHASE_U)

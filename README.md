@@ -73,7 +73,8 @@ The base installation is the standard library alone. Select capabilities explici
   SECOND PROTOCOL rather than a third projection: `Frame3D` (`figure.frame_3d()`) has verbs a plane
   frame does not (a camera, a box aspect, a z label) and lacks verbs it has, a trace in space is
   still a `Series` carrying a `z`, and `Mesh` is the one shape nothing else holds — a vertex set AND
-  the faces that index it, which is how meshed data arrives. `NullRenderer` is the default,
+  the faces that index it, which is how meshed data arrives; its `placement` stands one shape at many
+  places, each still a body of its own. `NullRenderer` is the default,
   so a solver batch describes its figures on a box where no plotting library is installed and draws
   nothing. A backend is an adapter whose own import is the opt-in — `from
   lab_commons.viz.mpl import MplRenderer` (`lab-commons[viz,viz-mpl]`) draws static figures, and
