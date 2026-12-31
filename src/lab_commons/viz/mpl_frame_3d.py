@@ -49,7 +49,7 @@ from lab_commons.viz._arrays import frame_count
 from lab_commons.viz.depth import Camera, Shading, Stamp, Stroke, Surface, render
 from lab_commons.viz.mpl_frame import Animations, _colorbar, _colormap, _next_color
 
-__all__ = ['DepthPicture', 'MplFrame3D']
+__all__ = ['DepthPicture', 'MplFrame3D', 'leave_room']
 
 #: The dash patterns this library states in its own settings, by the vocabulary's line styles.
 _DASHES = {'--': 'dashed', '-.': 'dashdot', ':': 'dotted'}
@@ -173,6 +173,17 @@ def _focal(matrix: np.ndarray) -> float:
     return 1.0 if square == 0.0 else float(np.sqrt(max(-(page @ away) / square, 0.0))) or 1.0
 
 
+def leave_room(axes: Axes, points: float) -> None:
+    """Set the numbers and the labels of a 3D *axes* *points* further off than this library does.
+
+    It draws a tick as a share of the axes and sets its number a fixed length away, so on a large page the tick runs
+    into the number.
+    """
+    for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+        axis.set_tick_params(pad=mpl.rcParams['xtick.major.pad'] + points)
+        axis.labelpad = mpl.rcParams['axes.labelpad'] + 2.0 * points
+
+
 class MplFrame3D:
     """One 3D coordinate system on a matplotlib canvas: an ``Axes3D`` and the verbs that draw in space.
 
@@ -255,16 +266,6 @@ class MplFrame3D:
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
         """Draw one x, y and z unit in the ratio *aspect* — the page's proportions, not the data's."""
         self.axes.set_box_aspect(aspect)
-
-    def leave_room(self, points: float) -> None:
-        """Set the numbers and the labels of the axes *points* further off than this library does.
-
-        It draws a tick as a share of the axes and sets its number a fixed length away, so on a large page the tick
-        runs into the number.
-        """
-        for axis in (self.axes.xaxis, self.axes.yaxis, self.axes.zaxis):
-            axis.set_tick_params(pad=mpl.rcParams['xtick.major.pad'] + points)
-            axis.labelpad = mpl.rcParams['axes.labelpad'] + 2.0 * points
 
     def legend(self, *, on: bool = True) -> None:
         """Show the legend of everything labeled on this frame at its upper right, or remove it."""

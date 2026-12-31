@@ -36,7 +36,7 @@ from matplotlib.figure import Figure
 from lab_commons.viz import Frame, FrameAxis, Style
 from lab_commons.viz._placement import Rect, _page, _place, _place_3d, _stacked
 from lab_commons.viz.mpl_frame import Animations, MplFrame
-from lab_commons.viz.mpl_frame_3d import MplFrame3D
+from lab_commons.viz.mpl_frame_3d import MplFrame3D, leave_room
 from lab_commons.viz.style import plot_style
 
 __all__ = [
@@ -433,13 +433,13 @@ class MplRenderer:
         if spacious and len(self._frames) == 1:
             side = max(*self.style.figure_size, _SPACE_PIXELS / self.style.dpi)
             self.figure.set_size_inches(side, side)
-            first.leave_room(_SPACE_ROOM)
+            leave_room(first.axes, _SPACE_ROOM)
             if first.rect is None:
                 first.axes.set_position(_SPACE_PANEL)
                 first.axes.set_in_layout(True)
             return
         if spacious:
-            first.leave_room(0.0)
+            leave_room(first.axes, 0.0)
             if first.rect is None and len(self._placed) == 1:
                 first.axes.set_position(first.axes.get_subplotspec().get_position(self.figure))
                 first.axes.set_in_layout(True)
