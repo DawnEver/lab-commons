@@ -63,6 +63,12 @@ _LEGEND_PLACE = 'upper right'
 _BAR_ROOM = 0.16
 
 
+#: How a picture is made while the axes are being turned: so many times fewer pixels each way, one sample in each, flat
+#: faces, and none of what is found from a pixel's neighbors.
+_COARSE = 2
+_TURNING = {'supersample': 1, 'crease': 0.0, 'outline': 0.0, 'occlusion': 0.0}
+
+
 class DepthPicture(Artist):
     """Everything one 3D frame draws, as one artist: the depth raster's picture of it, made when the figure is drawn.
 
@@ -82,6 +88,7 @@ class DepthPicture(Artist):
         self.stamps: list[Stamp] = []
         self.shading = Shading()
         self._made: tuple[object, np.ndarray] | None = None
+        self._coarse = False
         self.set_zorder(2)  # over the panes and the grid, under a text this library draws
 
     def recolor(self, index: int, values: np.ndarray) -> None:
@@ -117,19 +124,31 @@ class DepthPicture(Artist):
         """Put the picture where the axes are, in the resolution *renderer* gives a picture.
 
         A tight save draws a figure twice, once to measure it: the picture is kept for as long as nothing it is made
-        of has changed.
+        of has changed. While a mouse button turns the axes the picture is a coarse one, and :meth:`settle` asks for
+        the whole one when it is let go.
         """
         if not self.get_visible() or not (self.surfaces or self.strokes or self.stamps):
             return
         dots = renderer.get_image_magnification()
-        camera = self.camera(dots)
+        self._coarse = bool(getattr(self.axes, 'button_pressed', None))
+        shading = replace(self.shading, **_TURNING) if self._coarse else self.shading
+        full = self.camera(dots)
+        camera = self.camera(dots / _COARSE) if self._coarse else full
         dpi = self.get_figure(root=True).dpi * dots
         drawn = (*map(id, self.surfaces), *map(id, self.strokes), *map(id, self.stamps))
-        made = camera.matrix.round(6).tobytes(), camera.size, dpi, self.shading, drawn
+        made = camera.matrix.round(6).tobytes(), camera.size, dpi, shading, drawn
         if self._made is None or self._made[0] != made:
             picture = render(
-                self.surfaces, camera, strokes=self.strokes, stamps=self.stamps, shading=self.shading, dpi=dpi
+                self.surfaces,
+                camera,
+                strokes=self.strokes,
+                stamps=self.stamps,
+                shading=shading,
+                dpi=dpi / (_COARSE if self._coarse else 1),
             )
+            if self._coarse:
+                (width, height), (columns, rows) = full.size, camera.size
+                picture = picture[np.arange(height) * rows // height][:, np.arange(width) * columns // width]
             self._made = made, picture
         graphics = renderer.new_gc()
         self._set_gc_clip(graphics)
@@ -137,6 +156,12 @@ class DepthPicture(Artist):
         renderer.draw_image(graphics, self.axes.bbox.x0, self.axes.bbox.y0, self._made[1][::-1])
         graphics.restore()
         self.stale = False
+
+    def settle(self, event: object) -> None:
+        """Draw the whole picture again when the button that turned the axes is let go."""
+        del event  # which button, and where, makes no difference
+        if self._coarse:
+            self.get_figure(root=True).canvas.draw_idle()
 
 
 def _focal(matrix: np.ndarray) -> float:
@@ -184,6 +209,7 @@ class MplFrame3D:
         axes.set_proj_type('ortho')
         self.picture = DepthPicture()
         axes.add_artist(self.picture)
+        axes.get_figure(root=True).canvas.mpl_connect('button_release_event', self.picture.settle)
         self._legend: list[Artist] = []
         self._reached = False
 
@@ -229,6 +255,16 @@ class MplFrame3D:
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
         """Draw one x, y and z unit in the ratio *aspect* — the page's proportions, not the data's."""
         self.axes.set_box_aspect(aspect)
+
+    def leave_room(self, points: float) -> None:
+        """Set the numbers and the labels of the axes *points* further off than this library does.
+
+        It draws a tick as a share of the axes and sets its number a fixed length away, so on a large page the tick
+        runs into the number.
+        """
+        for axis in (self.axes.xaxis, self.axes.yaxis, self.axes.zaxis):
+            axis.set_tick_params(pad=mpl.rcParams['xtick.major.pad'] + points)
+            axis.labelpad = mpl.rcParams['axes.labelpad'] + 2.0 * points
 
     def legend(self, *, on: bool = True) -> None:
         """Show the legend of everything labeled on this frame at its upper right, or remove it."""

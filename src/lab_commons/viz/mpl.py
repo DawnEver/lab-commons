@@ -187,6 +187,13 @@ def is_interactive_backend() -> bool:
     return mpl.get_backend().lower() not in _NONINTERACTIVE_BACKENDS
 
 
+#: The longer side of the page a figure of one 3D frame is given, in pixels at the style's resolution, and the panel
+#: the frame fills of it: all but the line of the title; and how much further off (points) its axes' numbers stand.
+_SPACE_PIXELS = 1600.0
+_SPACE_ROOM = 6.0
+_SPACE_PANEL: Final[Rect] = (0.0, 0.0, 1.0, 0.95)
+
+
 #: A range narrower than this share of its own values holds round-off alone: what it plots is constant.
 _FLAT = 1e-9
 
@@ -295,6 +302,7 @@ class MplRenderer:
         self._drawn: Iterator[int] = count()
         self._frames: list[MplFrame | MplFrame3D] = []
         self._placed: list[MplFrame | MplFrame3D] = []
+        self._grown = 1.0
         self._animations: Animations = []
         self.fps = fps
         self.frame_axis: FrameAxis | None = None
@@ -358,6 +366,7 @@ class MplRenderer:
         self._frames.append(frame)
         if placement.rect is None and placement.twin_of is None:
             self._stack(frame)
+        self._give_page()
         return frame
 
     def frame_3d(self, *, rect: Rect | None = None) -> MplFrame3D:
@@ -394,24 +403,49 @@ class MplRenderer:
         self._frames.append(frame)
         if placement.rect is None:
             self._stack(frame)
+        self._give_page()
         return frame
 
     def _stack(self, frame: MplFrame | MplFrame3D) -> None:
-        """Place *frame* among those the canvas places: a lone one keeps matplotlib's panel, several form a column.
+        """Place *frame* among those the canvas places: a lone one keeps its panel, several form a column.
 
-        A figure that states no page takes the height the column needs. An axes moved by ``set_position`` leaves the
-        layout, which a tight save reads to find what to keep, so it is put back.
+        An axes moved by ``set_position`` leaves the layout, which a tight save reads to find what to keep, so it is
+        put back.
         """
         self._placed.append(frame)
         if len(self._placed) == 1:
             return
-        rects, grown = _stacked(len(self._placed))
-        if self.page is None:
-            width, height = self.style.figure_size
-            self.figure.set_size_inches(width, height * grown)
+        rects, self._grown = _stacked(len(self._placed))
         for placed, rect in zip(self._placed, rects, strict=True):
             placed.axes.set_position(rect)
             placed.axes.set_in_layout(True)
+
+    def _give_page(self) -> None:
+        """Size a page nobody stated: the style's, as many times as high as the column needs.
+
+        A LONE 3D FRAME HAS A PAGE OF ITS OWN and fills it: a body in space is read by its small parts, and a chart's
+        page left it some five hundred pixels. A second frame of any kind gives the page back.
+        """
+        if self.page is not None:
+            return
+        first = self._frames[0]
+        spacious = self.style.figure_size == Style.figure_size and isinstance(first, MplFrame3D)
+        if spacious and len(self._frames) == 1:
+            side = max(*self.style.figure_size, _SPACE_PIXELS / self.style.dpi)
+            self.figure.set_size_inches(side, side)
+            first.leave_room(_SPACE_ROOM)
+            if first.rect is None:
+                first.axes.set_position(_SPACE_PANEL)
+                first.axes.set_in_layout(True)
+            return
+        if spacious:
+            first.leave_room(0.0)
+            if first.rect is None and len(self._placed) == 1:
+                first.axes.set_position(first.axes.get_subplotspec().get_position(self.figure))
+                first.axes.set_in_layout(True)
+        if spacious or len(self._placed) > 1:
+            width, height = self.style.figure_size
+            self.figure.set_size_inches(width, height * self._grown)
 
     @property
     def frames(self) -> tuple[MplFrame | MplFrame3D, ...]:

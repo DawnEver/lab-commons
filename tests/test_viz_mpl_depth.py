@@ -11,10 +11,12 @@ from lab_commons.viz import Colorbar, FrameAxis, Mesh, PerFrame, Scale, Series, 
 
 pytest.importorskip('matplotlib')
 
+from matplotlib.backend_bases import MouseEvent
 from mpl_toolkits.mplot3d import proj3d
 from PIL import Image as PILImage
 
 from lab_commons.viz import mpl_frame_3d
+from lab_commons.viz.depth import Shading
 from lab_commons.viz.mpl import MplRenderer
 from lab_commons.viz.mpl_frame_3d import MplFrame3D
 
@@ -217,3 +219,57 @@ def test_every_marker_is_drawn_about_its_point(renderer: MplRenderer, marker: st
     assert (rows.min() + rows.max()) / 2 == pytest.approx(row, abs=4.0)
     assert (columns.min() + columns.max()) / 2 == pytest.approx(column, abs=1.5)
     assert 20 <= np.ptp(columns) <= 46
+
+
+def test_a_figure_of_one_space_frame_has_a_page_to_be_read_on(tmp_path: Path) -> None:
+    """Its picture is some 1600 pixels at any resolution of the style, and its text the same size in points."""
+    for dpi in (100, 250):
+        renderer = MplRenderer(Style(dpi=dpi))
+        frame = renderer.frame_3d()
+        frame.set_title('one')
+        assert max(renderer.figure.get_size_inches()) * dpi == pytest.approx(max(1600, 8 * dpi))
+        assert frame.axes.title.get_fontsize() == pytest.approx(MplRenderer().frame().axes.title.get_fontsize())
+        frame.draw_meshes([_bar(0.0, along=0, color='#ff0000')])
+        with PILImage.open(renderer.save(tmp_path / f'{dpi}.png')) as picture:
+            assert 0.9 * 1600 < max(picture.size) < 1.3 * 1600
+
+
+def test_the_page_is_given_back_and_a_stated_one_is_kept() -> None:
+    """A second frame, a style with a size of its own and a stated page each leave the figure as it was."""
+    renderer = MplRenderer()
+    space = renderer.frame_3d()
+    renderer.frame(rect=(0.7, 0.7, 0.2, 0.2))
+    assert tuple(renderer.figure.get_size_inches()) == Style().figure_size
+    chart = MplRenderer().frame_3d(rect=None)
+    assert space.axes.get_position().width < chart.axes.get_position().width
+    assert tuple(MplRenderer(Style(figure_size=(4.0, 3.0))).frame_3d().axes.figure.get_size_inches()) == (4.0, 3.0)
+    stated = MplRenderer()
+    stated.set_page(width=12.0, height=4.0)
+    stated.frame_3d()
+    assert tuple(stated.figure.get_size_inches()) == (12.0, 4.0)
+    stacked = MplRenderer()
+    first, second = stacked.frame_3d(), stacked.frame_3d()
+    assert first.axes.get_position().y0 > second.axes.get_position().y1
+    assert stacked.figure.get_size_inches()[0] == Style().figure_size[0]
+
+
+def test_a_window_draws_a_coarse_picture_while_it_turns(renderer: MplRenderer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mouse goes down and moves: fewer pixels, one sample each. It is let go: the whole picture again."""
+    asked = []
+    real = mpl_frame_3d.render
+    monkeypatch.setattr(
+        mpl_frame_3d, 'render', lambda *a, **k: asked.append((a[1].size[0], k['shading'].supersample)) or real(*a, **k)
+    )
+    frame = _from_above(renderer)
+    frame.draw_meshes([_bar(0.0, along=0, color='#ff0000')])
+    canvas = renderer.figure.canvas
+    canvas.draw()
+    for name, x in (('button_press_event', 150), ('motion_notify_event', 170), ('button_release_event', 170)):
+        event = MouseEvent(name, canvas, x, 150, button=1)
+        canvas.callbacks.process(name, event)
+        canvas.draw()
+    whole = Shading().supersample
+    assert asked[0] == (300, whole)
+    assert (150, 1) in asked
+    assert asked[-1] == (300, whole)
+    assert asked.index((150, 1)) > 0
