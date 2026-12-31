@@ -26,6 +26,7 @@ __all__ = [
     'face_normals',
     'fading',
     'lit',
+    'sight',
     'thickened',
 ]
 
@@ -56,6 +57,10 @@ _STEP = 2.0
 
 #: The angle between two neighboring pixels' normals that draws a crease (its cosine: 30 degrees).
 _BEND = np.cos(np.radians(30.0))
+
+
+#: A run is followed so many times the width of a whole line's body, and a greater width is looked for so far.
+_LONG, _NEAR = 4.0, 2.0
 
 
 @dataclass(frozen=True)
@@ -214,29 +219,46 @@ def thickened(values: np.ndarray, width: int, *, keep: np.ufunc = np.maximum) ->
     return values
 
 
-def _runs(broken: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The unbroken runs along the second axis: where each starts (flat) and how long it is; *broken* ends one."""
+def _spans(broken: np.ndarray, longest: float) -> tuple[np.ndarray, np.ndarray]:
+    """The unbroken run along the second axis each pixel lies in: its number and its length, *longest* at most."""
     first = np.ones(broken.shape, dtype=bool)
     first[:, 1:] = broken[:, :-1]
     start = np.flatnonzero(first)
-    return start, np.diff(start, append=first.size)
+    length = np.diff(start, append=first.size)
+    number = np.repeat(np.arange(len(start), dtype=np.int32), length)
+    held = np.repeat(np.minimum(length, longest).astype(np.float32), length)
+    return number.reshape(broken.shape), held.reshape(broken.shape)
 
 
-def _widths(down: np.ndarray, across: np.ndarray) -> np.ndarray:
+def _greatest(values: np.ndarray, number: np.ndarray, reach: int) -> np.ndarray:
+    """The greatest of *values* within *reach* pixels along the second axis, in the same run (*number*)."""
+    shift, left = 1, reach
+    while left > 0:
+        shift = min(shift, left)
+        most = values.copy()
+        same = number[:, :-shift] == number[:, shift:]
+        np.maximum(most[:, :-shift], np.where(same, values[:, shift:], 0.0), out=most[:, :-shift])
+        np.maximum(most[:, shift:], np.where(same, values[:, :-shift], 0.0), out=most[:, shift:])
+        values, left, shift = most, left - shift, 2 * shift
+    return values
+
+
+def _widths(down: np.ndarray, across: np.ndarray, full: float) -> np.ndarray:
     """How wide the strip is that each pixel lies in, *down* and *across* saying where it ends below and beside one.
 
     A strip's runs along the row and along the column span its width, square to it, whatever way it lies. Where it is
-    cut short, by what crosses before it, the runs are short too: a pixel has the greatest width along its own runs.
+    cut short, by what crosses before it, the runs are short too: a pixel has the greatest width found near it along
+    its own runs. Nothing further than :func:`sight` of *full* counts, so rows can be worked some at a time.
     """
-    beside, below = _runs(across), _runs(down.T)
-    along = np.repeat(beside[1].astype(np.float32), beside[1]).reshape(across.shape)
-    up = np.repeat(below[1].astype(np.float32), below[1]).reshape(down.T.shape).T
-    width = along * up / np.hypot(along, up)
-    for (start, length), turned in ((beside, False), (below, True)):
-        lying = width.T if turned else width
-        most = np.repeat(np.maximum.reduceat(lying.ravel(), start), length).reshape(lying.shape)
-        width = most.T if turned else most
-    return width
+    (beside, along), (below, up) = _spans(across, _LONG * full), _spans(down.T, _LONG * full)
+    width = along * up.T / np.hypot(along, up.T)
+    reach = min(int(_NEAR * full), min(width.shape) - 1)
+    return _greatest(_greatest(width, beside, reach).T, below, reach).T
+
+
+def sight(full: float) -> int:
+    """How many rows away the width at a pixel depends on, *full* being the width from which a line is whole."""
+    return int(np.ceil((_LONG + _NEAR) * full)) + 1
 
 
 def fading(down: np.ndarray, across: np.ndarray, *, none: float, full: float, crease: float) -> np.ndarray:
@@ -248,7 +270,7 @@ def fading(down: np.ndarray, across: np.ndarray, *, none: float, full: float, cr
     """
     strength = np.zeros(down.shape, dtype=np.float32)
     for least in (CREASE, SILHOUETTE):
-        share = np.clip((_widths(down >= least, across >= least) - none) / (full - none), 0.0, 1.0)
+        share = np.clip((_widths(down >= least, across >= least, full) - none) / (full - none), 0.0, 1.0)
         for line, axis in ((down, 0), (across, 1)):
             one = (slice(None, -1), slice(None)) if axis == 0 else (slice(None), slice(None, -1))
             two = (slice(1, None), slice(None)) if axis == 0 else (slice(None), slice(1, None))

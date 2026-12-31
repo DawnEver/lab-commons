@@ -225,6 +225,22 @@ def test_a_picture_twice_as_fine_looks_the_same() -> None:
     assert across.sum() == pytest.approx(twice.sum(), rel=0.01)
 
 
+def test_the_rows_worked_at_once_leave_no_seam(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bars slender along their length and broad at one end: no line begins where a band of rows does."""
+    bodies = [_plate(0.0, half=4.9, color=_BLUE)]
+    for x in (-3.0, 0.0, 3.0):
+        head = _box((x - 1.0, -4.5, 1.0), (x + 1.0, -3.0, 2.0), color=_RED)
+        bodies += [head, _box((x - 0.06, -3.0, 1.0), (x + 0.06, 4.5, 2.0), color=_RED)]
+    leaning = [
+        replace(body, vertices=body.vertices @ np.array([[1.0, 0.3, 0], [-0.3, 1.0, 0], [0, 0, 1]])) for body in bodies
+    ]
+    for scene in (bodies, leaning):
+        monkeypatch.setattr(depth, '_BAND', 1 << 20)
+        whole = render(scene, replace(_DOWN.finer(5), view=_DOWN.view), dpi=100.0)
+        monkeypatch.setattr(depth, '_BAND', 1000)
+        assert np.array_equal(render(scene, replace(_DOWN.finer(5), view=_DOWN.view), dpi=100.0), whole)
+
+
 def test_a_transparent_body_keeps_a_faint_outline() -> None:
     """The coat of a bar: seen through, and its rim told from the bar and from the page."""
     core, coat = _strip(20.0), _box((-1.6, -4.4, 0.9), (1.6, 4.4, 2.1), color=_GREEN, alpha=0.2)

@@ -47,6 +47,7 @@ from lab_commons.viz._shading import (
     face_normals,
     fading,
     lit,
+    sight,
     thickened,
 )
 
@@ -479,8 +480,7 @@ class _Front:
         """How dark a line is at each sample, from the breaks below and beside it, some rows at a time."""
         wide, width = self.shading.outline_width * self.point, self.line
         none, full = _FINE * self.point, _BROAD * self.point
-        # a strip as wide as *full* square to itself is told from a wider one within this many rows
-        margin = int(np.ceil(2.0 * full))
+        margin = sight(full)
         dark = np.zeros(down.shape, dtype=np.uint8)
         step = max(margin, _BAND // self.width)
         for top in range(0, self.height, step):
