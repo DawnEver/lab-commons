@@ -73,12 +73,16 @@ The base installation is the standard library alone. Select capabilities explici
   SECOND PROTOCOL rather than a third projection: `Frame3D` (`figure.frame_3d()`) has verbs a plane
   frame does not (a camera, a box aspect, a z label) and lacks verbs it has, a trace in space is
   still a `Series` carrying a `z`, and `Mesh` is the one shape nothing else holds — a vertex set AND
-  the faces that index it, which is how meshed data arrives. `NullRenderer` is the default,
+  the faces that index it, which is how meshed data arrives; its `placement` stands one shape at many
+  places, each still a body of its own. `NullRenderer` is the default,
   so a solver batch describes its figures on a box where no plotting library is installed and draws
   nothing. A backend is an adapter whose own import is the opt-in — `from
   lab_commons.viz.mpl import MplRenderer` (`lab-commons[viz,viz-mpl]`) draws static figures, and
   `lab_commons.viz.scene` records the same description as a JSON scene document that interactive
-  viewers draw for themselves. A figure that cannot be drawn by a backend raises with the reason,
+  viewers draw for themselves. What a 3D frame draws is rendered by `lab_commons.viz.depth`, a depth
+  raster in NumPy alone: every pixel shows the body nearest to it, whatever crosses or encloses what,
+  and the matplotlib frame puts that picture inside its axes. A producer that wants the bare picture of
+  an assembly calls `depth.render` itself, with no plotting library installed. A figure that cannot be drawn by a backend raises with the reason,
   never a silent substitution.
 
 - `lab_commons.proc` (**tier 1**) — what a BOX is doing: `system_memory()` (the one home for

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from types import MappingProxyType
 
 import numpy as np
 import pytest
@@ -28,6 +29,7 @@ from lab_commons.viz import (
     Scale,
     Segment,
     Series,
+    TitleLine,
 )
 from lab_commons.viz.scene import SCHEMA, SceneRenderer, decoded, scene
 
@@ -47,7 +49,7 @@ def test_every_verb_of_a_description_is_recorded_in_call_order() -> None:
     frame.legend()
     (recorded,) = scene(renderer)['frames']
     assert [verb['verb'] for verb in recorded['verbs']] == ['set_title', 'draw_line', 'legend']
-    assert recorded['verbs'][0]['arguments'] == {'text': 'a title', 'label_id': None}
+    assert recorded['verbs'][0]['arguments'] == {'text': 'a title', 'label_id': None, 'lines': []}
     assert recorded['verbs'][2]['arguments'] == {'on': True}
 
 
@@ -273,11 +275,62 @@ def test_every_axis_text_carries_its_label_id_into_the_scene() -> None:
     document = json.loads(json.dumps(scene(renderer), allow_nan=False))
     plane, solid = (frame['verbs'] for frame in document['frames'])
     assert [(verb['verb'], verb['arguments']) for verb in plane] == [
-        ('set_title', {'text': 'Torque', 'label_id': 'quantities.torque'}),
+        ('set_title', {'text': 'Torque', 'label_id': 'quantities.torque', 'lines': []}),
         ('set_xlabel', {'text': 'angle (deg)', 'label_id': 'terms.rotor_angle'}),
         ('set_ylabel', {'text': 'torque (N m)', 'label_id': None}),
     ]
     assert solid[0]['arguments'] == {'text': 'height (mm)', 'label_id': 'terms.height'}
+
+
+def test_a_title_of_several_lines_carries_each_with_its_template_and_values() -> None:
+    renderer = SceneRenderer()
+    lines = [
+        TitleLine('a machine'),
+        TitleLine('points not reached: 3', label_id='terms.messages.unreached', values={'count': '3'}),
+    ]
+    text = 'a machine\npoints not\nreached: 3'  # broken to the width of the page
+    renderer.frame().set_title(text, lines=lines)
+    renderer.frame_3d().set_title('a machine')
+    document = json.loads(json.dumps(scene(renderer), allow_nan=False))
+    plane, solid = (frame['verbs'][0]['arguments'] for frame in document['frames'])
+    assert (plane['text'], plane['label_id']) == (text, None)
+    assert plane['lines'] == [
+        {'type': 'TitleLine', 'text': 'a machine', 'label_id': None, 'values': None},
+        {
+            'type': 'TitleLine',
+            'text': 'points not reached: 3',
+            'label_id': 'terms.messages.unreached',
+            'values': {'count': '3'},
+        },
+    ]
+    assert solid == {'text': 'a machine', 'label_id': None, 'lines': []}
+
+
+def test_a_label_that_is_a_template_carries_its_values_into_the_scene() -> None:
+    renderer = SceneRenderer()
+    said = Label(
+        x=0.0, y=0.0, text='points: 3', label_id='terms.messages.points', values=MappingProxyType({'count': '3'})
+    )
+    renderer.frame().draw_labels([said, Label(x=1.0, y=1.0, text='plain')])
+    (verb,) = json.loads(json.dumps(scene(renderer), allow_nan=False))['frames'][0]['verbs']
+    assert [label['values'] for label in verb['arguments']['labels']] == [{'count': '3'}, None]
+
+
+def test_a_space_frame_carries_its_unit_its_named_views_and_what_a_body_is_of() -> None:
+    renderer = SceneRenderer()
+    draw_space(renderer)
+    renderer.frame_3d()
+    renderer.frame()
+    stated, silent, plane = json.loads(json.dumps(scene(renderer), allow_nan=False))['frames']
+    assert (stated['unit'], silent['unit']) == ('mm', None)
+    assert 'unit' not in plane, 'the axes of a plane frame each state their own'
+    views = [verb['arguments'] for verb in stated['verbs'] if verb['verb'] == 'set_view']
+    assert views == [
+        {'elev': 90.0, 'azim': -90.0, 'name': 'top', 'label_id': 'terms.top'},
+        {'elev': 22.0, 'azim': 35.0, 'name': None, 'label_id': None},
+    ]
+    (mesh,) = next(verb['arguments']['meshes'] for verb in stated['verbs'] if verb['verb'] == 'draw_meshes')
+    assert mesh['groups'] == {'kind': 'cell', 'end': 'near'}
 
 
 def test_a_label_carries_the_id_of_its_name_and_its_value_with_unit_into_the_scene() -> None:

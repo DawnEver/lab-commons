@@ -163,7 +163,8 @@ class MeshLevel:
 
     Attributes:
         points: the level's nodes, ``(n, d)`` -- ``d`` the parent's coordinate count (3 for a
-            :class:`~lab_commons.viz.Mesh`, 2 for a :class:`~lab_commons.viz.MeshField`).
+            :class:`~lab_commons.viz.Mesh`, 2 for a :class:`~lab_commons.viz.MeshField`), in the coordinates the
+            parent's own points are in: a placed mesh places its levels too.
         triangles: the level's connectivity, ``(m, 3)`` indices into *points*.
         values: one value per node or per face of THIS level, as the parent's ``at`` says (a :class:`PerFrame`
             when the parent's values are one), or ``None`` exactly when the parent carries no values.

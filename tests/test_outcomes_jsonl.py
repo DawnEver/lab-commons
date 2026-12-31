@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from lab_commons.outcomes import TornRecord, read_jsonl
-from lab_commons.outcomes.jsonl import append_line
+from lab_commons.outcomes.jsonl import append_line, append_lines
 
 
 def test_a_missing_file_is_empty(tmp_path: Path) -> None:
@@ -94,3 +94,18 @@ def test_append_line_refuses_anything_but_one_terminated_line(tmp_path: Path) ->
     for bad in (b'{"a":1}', b'{"a":1}\n{"a":2}\n'):
         with pytest.raises(ValueError, match='exactly one newline-terminated line'):
             append_line(tmp_path / 'r.jsonl', bad)
+
+
+def test_lines_appended_together_stand_in_order_after_a_killed_writers_tail(tmp_path: Path) -> None:
+    path = tmp_path / 'r.jsonl'
+    path.write_bytes(b'{"a":1}\n{"a":')
+    append_lines(path, (b'{"a":2}\n', b'{"a":3}\n'))
+    append_lines(path, ())
+    assert path.read_bytes() == b'{"a":1}\n{"a":2}\n{"a":3}\n'
+
+
+def test_a_bad_line_among_several_writes_none_of_them(tmp_path: Path) -> None:
+    path = tmp_path / 'r.jsonl'
+    with pytest.raises(ValueError, match='exactly one newline-terminated line'):
+        append_lines(path, (b'{"a":1}\n', b'{"a":2}'))
+    assert not path.exists()

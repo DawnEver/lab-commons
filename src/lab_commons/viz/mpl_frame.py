@@ -52,6 +52,7 @@ from lab_commons.viz import (
     Series,
     Style,
     Ticks,
+    TitleLine,
     Vectors,
     _affordances,
     layers,
@@ -123,13 +124,15 @@ def _next_color(drawn: Iterator[int], style: Style, explicit: str | None) -> str
 type Animations = list[tuple[int, Callable[[int], None]]]
 
 
-def _colorbar(axes: Axes, bar: Colorbar) -> None:
+def _colorbar(axes: Axes, bar: Colorbar, *, pad: float = 0.05) -> None:
     """Draw *bar* beside *axes* -- the one color-bar rule of the plane and the 3D frame.
 
     THE RANGE IS THE BAR'S OWN AND MUST BE PINNED: :class:`~lab_commons.viz.Colorbar` says why a bar
     over nothing cannot derive one. A DISCRETE BAR SAMPLES ITS COLORS AT THE BAND CENTERS: the palette
     is quantized to one color per tick and the boundaries sit half a step outside the outermost ticks,
     so a tick's label names the band it is centered in.
+
+    *pad* is the room between *axes* and the bar, as a share of the axes' width.
     """
     scale = bar.scale
     if scale.vmin is None or scale.vmax is None:
@@ -141,13 +144,13 @@ def _colorbar(axes: Axes, bar: Colorbar) -> None:
     if bar.ticks is None:
         mappable = ScalarMappable(cmap=_colormap(scale), norm=Normalize(vmin=scale.vmin, vmax=scale.vmax))
         mappable.set_array([])
-        axes.figure.colorbar(mappable, ax=axes, label=scale.label)
+        axes.figure.colorbar(mappable, ax=axes, pad=pad, label=scale.label)
         return
     edges, centers = bar.bands()
     cmap = ListedColormap(_colormap(scale)(np.linspace(0.0, 1.0, len(centers) + 2)[1:-1]))
     mappable = ScalarMappable(cmap=cmap, norm=BoundaryNorm(np.asarray(edges, dtype=float), cmap.N))
     mappable.set_array([])
-    drawn = axes.figure.colorbar(mappable, ax=axes, ticks=centers, label=scale.label)
+    drawn = axes.figure.colorbar(mappable, ax=axes, pad=pad, ticks=centers, label=scale.label)
     if bar.tick_labels is not None:
         drawn.set_ticklabels([str(text) for text in bar.tick_labels])
 
@@ -200,9 +203,9 @@ class MplFrame:
         self._drawn = drawn
         self._animations = animations
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set this frame's title."""
-        del label_id  # a translation id is a client's; this renderer draws *text*
+        del label_id, lines  # what a client translates; this renderer draws *text*
         self.axes.set_title(text)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:

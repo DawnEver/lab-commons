@@ -75,7 +75,7 @@ def test_a_surface_field_colors_its_faces_and_takes_a_bar() -> None:
         scale = Scale(cmap='plasma', label='T', vmin=0.0, vmax=1.0)
         space.draw_meshes([Mesh(vertices=np.eye(3), faces=[[0, 1, 2]], values=[0.0, 0.5, 1.0], scale=scale)])
         space.draw_colorbar(Colorbar(scale=scale))
-        assert space.axes.collections[0].get_array().tolist() == [0.5]
+        assert space.picture.surfaces[0].values.tolist() == [0.0, 0.5, 1.0]
         assert len(renderer.figure.axes) == 2
     finally:
         renderer.close()
@@ -94,6 +94,7 @@ def test_a_gif_steps_every_per_frame_artist_through_the_axis(tmp_path: Path) -> 
     with PILImage.open(written) as movie:
         assert movie.n_frames == len(_AXIS)
     assert frame.axes.lines[0].get_ydata().tolist() == (_Y * 3).tolist(), 'the last frame was shown last'
+    assert space.picture.surfaces[0].values.tolist() == [1.0]
 
 
 def test_a_static_file_of_an_animated_canvas_shows_frame_zero(tmp_path: Path) -> None:

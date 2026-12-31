@@ -234,6 +234,67 @@ def test_a_mesh_records_levels_finer_first_and_null_values_when_it_has_none() ->
     assert [decoded(document, level['triangles']).shape[0] for level in levels] == [2, 1]
 
 
+def test_a_shape_at_many_places_is_sent_once_and_each_place_is_a_body_of_its_own() -> None:
+    vertices, faces = np.random.default_rng(5).uniform(size=(4, 3)), np.asarray(_TRIANGLES)
+    level = MeshLevel(points=vertices[:3], triangles=np.array([[0, 1, 2]]))
+    turned = np.array([[0.0, -1.0, 0.0, 5.0], [1.0, 0.0, 0.0, 6.0], [0.0, 0.0, 1.0, 7.0]])
+    bodies = [
+        Mesh(vertices, faces, color='#ff0000', label='first', groups={'row': '1'}, levels=(level,), placement=turned),
+        # equal numbers in another array are the same entry
+        Mesh(vertices.copy(), faces.copy(), color='#0000ff', label='second', levels=(level,), placement=np.eye(4)[:3]),
+        Mesh(vertices, faces, color='#00ff00', label='third'),
+    ]
+    renderer = SceneRenderer(floats='uint16')
+    frame = renderer.frame_3d()
+    frame.draw_meshes(bodies)
+    for body in bodies:
+        frame.pickable(body, f'key of {body.label}')
+    document = json.loads(json.dumps(scene(renderer), allow_nan=False))
+    (recorded,) = document['frames']
+    meshes = recorded['verbs'][0]['arguments']['meshes']
+    assert len(document['arrays']) == 4, 'the vertices, the faces and the two of the level'
+    assert all((mesh['vertices'], mesh['faces']) == (meshes[0]['vertices'], meshes[0]['faces']) for mesh in meshes)
+    assert [mesh['placement'] for mesh in meshes] == [turned.tolist(), np.eye(4)[:3].tolist(), None], 'never quantized'
+    assert [(mesh['label'], mesh['color'], mesh['groups']) for mesh in meshes] == [
+        ('first', '#ff0000', {'row': '1'}),
+        ('second', '#0000ff', None),
+        ('third', '#00ff00', None),
+    ]
+    assert [(each['item']['element'], each['key']) for each in recorded['affordances']] == [
+        (0, 'key of first'),
+        (1, 'key of second'),
+        (2, 'key of third'),
+    ]
+
+
+def test_an_array_written_into_between_two_verbs_is_sent_as_it_was_at_each() -> None:
+    renderer = SceneRenderer()
+    frame, vertices = renderer.frame_3d(), np.eye(3)
+    frame.draw_meshes([Mesh(vertices, [[0, 1, 2]], color='C0')])
+    vertices[0, 0] = 9.0
+    frame.draw_meshes([Mesh(vertices, [[0, 1, 2]], color='C0')])
+    document = scene(renderer)
+    first, second = (verb['arguments']['meshes'][0]['vertices'] for verb in document['frames'][0]['verbs'])
+    assert (decoded(document, first)[0, 0], decoded(document, second)[0, 0]) == (1.0, 9.0)
+
+
+@pytest.mark.parametrize(
+    ('placement', 'match'),
+    [
+        (np.eye(4), 'first three rows'),
+        (np.full((3, 4), np.nan), 'not finite'),
+        (0.001 * np.eye(4)[:3], 'at the size they have'),
+        (np.diag([1.0, 1.0, -1.0, 1.0])[:3], 'the other way round'),
+    ],
+    ids=['homogeneous', 'not finite', 'scaled', 'mirrored'],
+)
+def test_a_placement_that_does_not_just_turn_and_shift_is_refused_naming_the_way_on(
+    placement: np.ndarray, match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        Mesh(np.eye(3), [[0, 1, 2]], color='C0', placement=placement)
+
+
 def test_a_level_follows_the_parents_face_kind() -> None:
     face = MeshLevel(points=_LEVEL_POINTS_2D, triangles=_LEVEL_TRIANGLE, values=np.array([5.0]))
     MeshField(x=_X, y=_Y, triangles=_TRIANGLES, values=np.arange(2.0), at='face', levels=(face,))

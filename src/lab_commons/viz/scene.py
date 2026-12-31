@@ -20,6 +20,7 @@ WHAT A SCENE IS (schema 2, PROPOSED; the viz owner rules the words)::
                              "levels": ["<sha256>", ...]},      # coarser levels of detail, finer first; optional
                 ...},
      "frames": [{"kind": "plane" | "space", "rect": [l, b, w, h] | null, "projection": "...",
+                 "unit": "mm" | null,                         # a space frame only: its three coordinates' one unit
                  "sharex": <frame index> | null, "sharey": <frame index> | null,
                  "verbs": [{"verb": "draw_line", "arguments": {"series": {"type": "Series", ...}}}, ...],
                  "affordances": [{"kind": "pickable" | "handle" | "port",
@@ -72,11 +73,32 @@ TEXT BY ID. Every primitive that carries a ``label`` (``Series``, ``Bars``, ``Pa
 reader's language shows the text its own table holds for the id and falls back to ``label``; the drawing adapters
 draw ``label`` and ignore the id. A ``Label`` (whose text is ``text``) carries ``label_id`` too, the id of the
 name it states, with ``value`` and ``unit``: a client with the id shows ``<its name> = <value> <unit>``, the value
-in its reader's number format, and falls back to ``text``.
+in its reader's number format, and falls back to ``text``. ``set_title`` carries ``label_id`` for a title that is one
+name, and ``lines`` for one that is more: each a ``TitleLine`` with its ``text`` and, where it is a template, the
+``label_id`` of that and its ``values`` by name, which the client fills into the template its own table holds.
 
 LAYERS BY ID. ``draw_circles``, ``draw_segments`` and ``draw_labels`` record ``layer``: a word of
 :mod:`lab_commons.viz.layers` (``data/layers.toml``) naming what the verb's items show, or ``null``. A client
 lists and names a layer by it, in its reader's language through :func:`~lab_commons.viz.layers.layer_name`.
+
+BODIES IN SPACE (PROPOSED). What a client needs to work with them, and what an older scene lacks: a key that is not
+there reads as ``null``.
+
+* A space frame carries ``unit``, the unit its three coordinates are in, spelled as an axis label ends in it
+  (``"mm"`` of ``"x (mm)"``); ``null`` where none was stated, and the axis labels are then the only place that may
+  tell. A plane frame has no such key: its axes are often of two quantities, and each says its own in its label.
+* A ``Mesh`` carries ``groups``, ``{"role": "cap", "phase": "A"}``: the groups the body is of, each under what it
+  groups by, or ``null``. The words are the producer's.
+* ``set_view`` carries ``name`` and ``label_id``, both ``null`` for a view without a name. A frame may hold several
+  ``set_view``: the LAST is the one the figure opens on, and each with a ``name`` is a view a reader goes back to.
+
+EQUAL BODIES ARE SENT ONCE (PROPOSED). A ``Mesh`` carries ``placement``, three rows ``[r, r, r, t]`` or ``null``: point
+``p`` of ``vertices``, and of every level's ``points``, stands at ``R p + t`` in the frame. It is written as numbers in
+the mesh itself, exact, never as an array reference and never quantized. ``R`` is a rotation without mirror or scale,
+so a normal turns by ``R`` alone. A shape at a thousand places is a thousand ``Mesh`` with one ``vertices`` and one
+``faces`` hash between them, because equal arrays are one entry of the table: a client that meets the same hashes again
+draws one more instance, and each occurrence is picked, colored, named and grouped as itself. ``values`` are the
+occurrence's own. A handle's ``axis`` stays in the frame's coordinates.
 
 A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
 has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
@@ -98,6 +120,7 @@ import dataclasses
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -107,6 +130,7 @@ from lab_commons.viz import _affordances, layers
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame
 from lab_commons.viz._placement import _page, _place, _place_3d
+from lab_commons.viz._text import TitleLine
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -158,28 +182,41 @@ class _Arrays:
         self.floats = floats
         self.records: dict[str, dict[str, Any]] = {}
 
-    def encoded(self, value: object) -> object:  # noqa: PLR0911 -- one return per kind of value
-        """*value* as plain JSON-able data: a primitive by its fields, an array by reference into the table."""
-        if isinstance(value, DisplayArray):
-            return self._referenced(np.asarray(value.data), value.dtype, value.levels)
+    def encoded(self, value: object) -> Any:  # noqa: ANN401 -- JSON
+        """*value* as plain JSON-able data: a primitive by its fields, an array by reference into the table.
+
+        An array OBJECT that *value* holds many times (one shape at many places) is read once; between two calls its
+        owner may write into it, so nothing is remembered beyond one.
+        """
+        return self._plain(value, {})
+
+    def _plain(self, value: object, known: dict[int, dict[str, str]]) -> object:  # noqa: PLR0911 -- one per kind
+        """*value* as :meth:`encoded` says; *known* holds the reference of each array object met so far, by identity."""
+        if isinstance(value, np.ndarray) and value.dtype.kind not in 'biuf':
+            return self._plain(value.tolist(), known)
+        if isinstance(value, (DisplayArray, np.ndarray)):
+            if id(value) not in known:
+                known[id(value)] = self._array(value)
+            return dict(known[id(value)])
         if isinstance(value, bytes):
             return self._referenced(np.frombuffer(value, dtype=np.uint8), 'uint8', ())
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
-            fields = {field.name: self.encoded(getattr(value, field.name)) for field in dataclasses.fields(value)}
+            fields = {field.name: self._plain(getattr(value, field.name), known) for field in dataclasses.fields(value)}
             return {'type': type(value).__name__, **fields}
         if isinstance(value, np.generic):
-            return self.encoded(value.item())
-        if isinstance(value, np.ndarray):
-            if value.dtype.kind not in 'biuf':
-                return self.encoded(value.tolist())
-            return self._referenced(value, None, ())
+            return self._plain(value.item(), known)
         if isinstance(value, float):
             return value if math.isfinite(value) else None
         if isinstance(value, (list, tuple)):
-            return [self.encoded(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
-        if isinstance(value, dict):
-            return {str(key): self.encoded(item) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
+            return [self._plain(item, known) for item in value]  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(value, Mapping):
+            return {str(key): self._plain(item, known) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
         return value.as_posix() if isinstance(value, Path) else value
+
+    def _array(self, value: DisplayArray | np.ndarray) -> dict[str, str]:
+        if isinstance(value, DisplayArray):
+            return self._referenced(np.asarray(value.data), value.dtype, value.levels)
+        return self._referenced(value, None, ())
 
     def _referenced(self, array: np.ndarray, dtype: str | None, levels: Sequence[object]) -> dict[str, str]:
         record = _typed(array, dtype or self._default(array))
@@ -242,8 +279,7 @@ class _Recording:
 
     def _record(self, verb: str, **arguments: object) -> None:
         self.drawn.append(arguments if verb.startswith('draw_') else {})
-        encoded = {name: self._arrays.encoded(value) for name, value in arguments.items()}
-        self.verbs.append({'verb': verb, 'arguments': encoded})
+        self.verbs.append({'verb': verb, 'arguments': self._arrays.encoded(arguments)})
 
     def _annotate(self, affordance: dict[str, object]) -> None:
         """Record *affordance* with its item resolved to WHERE it was drawn, refusing an item never drawn here."""
@@ -270,9 +306,9 @@ class SceneFrame(_Recording):
 
     kind = _PLANE
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Record ``set_title``; nothing is drawn."""
-        self._record('set_title', text=text, label_id=label_id)
+        self._record('set_title', text=text, label_id=label_id, lines=lines)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_xlabel``; nothing is drawn."""
@@ -390,9 +426,14 @@ class SceneFrame3D(_Recording):
 
     kind = _SPACE
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def __init__(self, *, rect: Rect | None, projection: str, arrays: _Arrays, unit: str | None = None) -> None:
+        """Record in *arrays*, with the unit the three coordinates are in."""
+        super().__init__(rect=rect, projection=projection, arrays=arrays)
+        self.unit = unit
+
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Record ``set_title``; nothing is drawn."""
-        self._record('set_title', text=text, label_id=label_id)
+        self._record('set_title', text=text, label_id=label_id, lines=lines)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_xlabel``; nothing is drawn."""
@@ -416,9 +457,9 @@ class SceneFrame3D(_Recording):
         """Record ``set_limits``; nothing is drawn."""
         self._record('set_limits', x=x, y=y, z=z)
 
-    def set_view(self, *, elev: float, azim: float) -> None:
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
         """Record ``set_view``; nothing is drawn."""
-        self._record('set_view', elev=elev, azim=azim)
+        self._record('set_view', elev=elev, azim=azim, name=name, label_id=label_id)
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
         """Record ``set_box_aspect``; nothing is drawn."""
@@ -473,6 +514,7 @@ def scene(canvas: SceneRenderer) -> dict[str, Any]:
             'kind': frame.kind,
             'rect': None if frame.rect is None else list(frame.rect),
             'projection': frame.projection,
+            **({'unit': frame.unit} if isinstance(frame, SceneFrame3D) else {}),
             'sharex': frame.sharex,
             'sharey': frame.sharey,
             'verbs': list(frame.verbs),
@@ -521,7 +563,7 @@ def _check_frames(value: object, axis: FrameAxis | None) -> None:
     elif isinstance(value, (list, tuple)):
         for item in value:  # pyright: ignore[reportUnknownVariableType]
             _check_frames(item, axis)
-    elif isinstance(value, dict):
+    elif isinstance(value, Mapping):
         for item in value.values():  # pyright: ignore[reportUnknownVariableType]
             _check_frames(item, axis)
 
@@ -578,10 +620,10 @@ class SceneRenderer:
         self._frames.append(frame)
         return frame
 
-    def frame_3d(self, *, rect: Rect | None = None) -> SceneFrame3D:
-        """Create a recording 3D frame, placed by the shared rule, and return it."""
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> SceneFrame3D:
+        """Create a recording 3D frame in *unit*, placed by the shared rule, and return it."""
         placement = _place_3d(rect=rect)
-        frame = SceneFrame3D(rect=placement.rect, projection=placement.projection, arrays=self.arrays)
+        frame = SceneFrame3D(rect=placement.rect, projection=placement.projection, arrays=self.arrays, unit=unit)
         self._frames.append(frame)
         return frame
 

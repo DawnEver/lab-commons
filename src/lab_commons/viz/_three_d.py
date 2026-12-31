@@ -27,6 +27,10 @@ WHAT THIS MODULE IS NOT: a place to BUILD geometry. Sweeping a circle along a ce
 one consumer's 3D backend computes — is a surface GENERATOR, and nothing here draws one: a generator
 belongs with the geometry it generates (a mesh layer), and what reaches a frame is the
 :class:`Mesh` it produced.
+
+A SHAPE THAT STANDS AT MANY PLACES IS ONE ARRAY AND MANY MESHES, each with a ``placement`` of its own. The occurrence
+stays a :class:`Mesh`, so it keeps its color, its label, its groups, its values and its pick key like any other body,
+and nothing that takes a mesh learns a second kind of thing. What is shared is the array it points to.
 """
 
 from __future__ import annotations
@@ -41,13 +45,14 @@ from lab_commons.viz import _affordances
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import Rect
+from lab_commons.viz._text import TitleLine
 
 if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and a cycle is not a type
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from lab_commons.viz import Colorbar, Scale, Series
 
-#: The three axes a :class:`Mesh` has, BY NAME — so the rank check in :meth:`Mesh.polygons` compares
+#: The three axes a :class:`Mesh` has, BY NAME — so the rank check in :meth:`Mesh.indexed` compares
 #: against names rather than a literal, and the refusal can say what a vertex is a point IN.
 _AXES: Final = ('x', 'y', 'z')
 
@@ -58,6 +63,12 @@ _VERTEX_AXES: Final = ('point', 'coordinate')
 #: The two axes a mesh's CONNECTIVITY has, BY NAME for the same reason: one row per face, one column
 #: per corner of it. A face list of any other rank has no corners to resolve.
 _FACE_AXES: Final = ('face', 'corner')
+
+#: The shape of a placement: one row per axis of the frame, a rotation's three columns and then the shift.
+_PLACEMENT: Final = (3, 4)
+
+#: How far a placement's rotation may be from one: a matrix that went through ``float32`` is within it.
+_RIGID: Final = 1e-6
 
 
 @dataclass(frozen=True)
@@ -85,14 +96,27 @@ class Mesh:
         values: PROPOSED (scene schema 2) -- a SURFACE FIELD: a value per vertex or per face (as *at*
             says) colored through *scale* instead of one *color*; a :class:`~lab_commons.viz.PerFrame`
             of such arrays runs over the canvas's frames. ``None`` for a plain surface.
-        at: ``'node'`` or ``'face'``, where *values* sit. A per-vertex value is drawn on each face as
-            the mean of its corners where a library colors only faces.
+        at: ``'node'`` or ``'face'``, where *values* sit. A per-vertex value is interpolated over
+            each face, and is the mean of its corners where a library colors only faces.
         scale: what the color means, when *values* is given; its bar is :meth:`Frame3D.draw_colorbar`.
         levels: PROPOSED (scene schema 2) -- coarser TRIANGULATED versions of the whole surface, finer first,
             each a :class:`~lab_commons.viz.MeshLevel` with ``(n, 3)`` points and values at *at* exactly when the
             mesh has values; a client draws one while zoomed out or orbiting. A drawing adapter ignores them.
         label_id: a translation id naming *label* for a client that renders text in its reader's
             language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
+        groups: PROPOSED -- the groups the body is of, each under what it groups by: ``{'role': 'cap', 'phase':
+            'A'}``. A client lists, hides and looks through bodies by them; the words are the producer's. A
+            drawing adapter ignores them.
+        placement: PROPOSED -- where the shape stands, ``(3, 4)`` rows ``[R | t]``: a point ``p`` of *vertices*, or of
+            a level, is at ``R p + t`` in the frame. ``R`` is a rotation and ``t`` a shift in the frame's unit.
+            ``None`` for vertices that are in the frame's coordinates already. Kept as plain numbers. Give every
+            occurrence of a shape THE SAME arrays and its own placement, and a scene holds the shape once::
+
+                bar = Mesh(vertices, faces, color='#cc7744')
+                frame.draw_meshes([replace(bar, placement=p, label=f'bar {n}') for n, p in enumerate(places)])
+
+            A mirror is refused: it turns every face inside out, which a client that draws all the occurrences of
+            a shape at once cannot turn back for some of them. The mirrored shape is a second shape.
 
     """
 
@@ -107,9 +131,13 @@ class Mesh:
     scale: Scale | None = None
     levels: tuple[MeshLevel, ...] = ()
     label_id: str | None = None
+    groups: Mapping[str, str] | None = None
+    placement: ArrayLike | None = None
 
     def __post_init__(self) -> None:
-        """Refuse a surface field that also names one color, a location a mesh has not, or a level unlike it."""
+        """Refuse a field that also names one color, a location a mesh has not, a level unlike it, a place not rigid."""
+        if self.placement is not None:
+            object.__setattr__(self, 'placement', _rigid(self.placement))
         if self.values is not None and self.color is not None:
             msg = 'a Mesh colored by its values takes no color as well -- pass one of values or color'
             raise ValueError(msg)
@@ -118,26 +146,33 @@ class Mesh:
             raise ValueError(msg)
         check_levels(self.levels, dimensions=3, at=self.at, valued=self.values is not None)
 
-    def face_values(self, index: int = 0) -> np.ndarray:
-        """Frame *index*'s values, one per face: a per-face array as is, a per-vertex one as each face's mean."""
+    def values_at(self, index: int = 0) -> np.ndarray:
+        """Frame *index*'s values as numbers, one per vertex or per face as *at* says."""
         if self.values is None:
             msg = 'this Mesh carries no values to color its faces by'
             raise ValueError(msg)
         values = np.asarray(at_frame(self.values, index), dtype=float)
-        faces = np.asarray(self.faces, dtype=int)
-        expected = len(faces) if self.at == 'face' else len(np.asarray(self.vertices))
+        expected = len(np.asarray(self.faces)) if self.at == 'face' else len(np.asarray(self.vertices))
         if values.size != expected:
             msg = f'a Mesh with values at {self.at!r} carries {expected} per frame; frame {index} has {values.size}'
             raise ValueError(msg)
-        return values if self.at == 'face' else values[faces].mean(axis=1)
+        return values.reshape(-1)
 
-    def polygons(self) -> np.ndarray:
-        """The faces as point lists, shape ``(m, k, 3)`` — THE ONE PLACE THE TWO ARRAYS ARE READ.
+    def face_values(self, index: int = 0) -> np.ndarray:
+        """Frame *index*'s values, one per face: a per-face array as is, a per-vertex one as each face's mean."""
+        values = self.values_at(index)
+        return values if self.at == 'face' else values[np.asarray(self.faces, dtype=int)].mean(axis=1)
 
-        A face's corners are named by index, so resolving them is the step from the mesh's own form
-        to a drawing's, and it is done HERE rather than in an adapter: the arithmetic is one
-        indexing operation today and would be one picture per implementation the moment two of them
-        spelled it, which is the failure this tier exists to prevent.
+    def placed(self, points: ArrayLike) -> np.ndarray:
+        """*points* of this mesh's own, its vertices or a level's, where they stand in the frame."""
+        own = np.asarray(points, dtype=float)
+        if self.placement is None:
+            return own
+        table = np.asarray(self.placement)
+        return own @ table[:, :3].T + table[:, 3]
+
+    def indexed(self) -> tuple[np.ndarray, np.ndarray]:
+        """The points WHERE THEY STAND and the faces that index them, as arrays -- THE ONE PLACE THE TWO ARE READ.
 
         Raises:
             ValueError: when the vertices are not ``(n, 3)``, or the faces are not ``(m, k)`` — a
@@ -159,7 +194,35 @@ class Mesh:
                 f'{" x ".join(_FACE_AXES)}; got {faces.shape}'
             )
             raise ValueError(msg)
+        return self.placed(vertices), faces
+
+    def polygons(self) -> np.ndarray:
+        """The faces as point lists, shape ``(m, k, 3)``, for a drawing that takes each face by itself."""
+        vertices, faces = self.indexed()
         return vertices[faces]
+
+
+def _rigid(placement: ArrayLike) -> tuple[tuple[float, ...], ...]:
+    """*placement* as rows of plain numbers, refusing what is no rotation and shift."""
+    table = np.asarray(placement, dtype=float)
+    if table.shape != _PLACEMENT or not np.isfinite(table).all():
+        msg = (
+            f'a placement is {_PLACEMENT} finite numbers, a rotation and in the last column a shift; got '
+            f'{table.shape if table.shape != _PLACEMENT else "a number that is not finite"}. Of a (4, 4) matrix pass '
+            'its first three rows'
+        )
+        raise ValueError(msg)
+    turn = table[:, :3]
+    if np.abs(turn @ turn.T - np.eye(len(turn))).max() > _RIGID:
+        msg = 'a placement turns and shifts, and this one scales or shears: write the vertices at the size they have'
+        raise ValueError(msg)
+    if np.linalg.det(turn) < 0.0:
+        msg = (
+            'a placement turns and shifts, and this one mirrors, which turns every face inside out: draw the mirrored '
+            'shape as a shape of its own, its vertices mirrored and the corners of each face listed the other way round'
+        )
+        raise ValueError(msg)
+    return tuple(tuple(row) for row in table.tolist())
 
 
 @runtime_checkable
@@ -181,13 +244,16 @@ class Frame3D(Protocol):
             :attr:`~lab_commons.viz.Frame.rect` means it.
         projection: this frame's coordinate system — ``'3d'``, the one a
             :class:`~lab_commons.viz.Frame` is never built in and ``frame()`` refuses by name.
+        unit: the one unit all three coordinates are in, as :meth:`~lab_commons.viz.Figure.frame_3d` was told it, or
+            ``None``.
 
     """
 
     rect: Rect | None
     projection: str
+    unit: str | None
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set the panel's title."""
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
@@ -208,8 +274,13 @@ class Frame3D(Protocol):
     ) -> None:
         """Fix the axis limits; a pair given high-to-low INVERTS that axis — one more axis, same verb."""
 
-    def set_view(self, *, elev: float, azim: float) -> None:
-        """Point the camera: *elev* above the xy plane and *azim* around it, both in degrees."""
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
+        """Point the camera: *elev* above the xy plane and *azim* around it, both in degrees.
+
+        THE LAST CALL IS THE VIEW THE FIGURE OPENS ON. A call with a *name* also keeps its view, PROPOSED, for a
+        client whose reader turns the bodies and goes back to a view by that name; *label_id* is a translation id
+        naming *name*, as on every axis label. A drawing adapter shows the last view and ignores the names.
+        """
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
         """Draw the axes in the ratio *aspect* — the length of one x, y and z unit on the page."""
@@ -263,17 +334,18 @@ class NullFrame3D:
     it built rather than by a branch at every drawing call. A batch that renders conductor previews
     must run on the box that has no plotting library at all.
 
-    THE RECT AND THE PROJECTION ARE KEPT and not the camera: what the production code asked for is
+    THE RECT, THE PROJECTION AND THE UNIT ARE KEPT and not the camera: what the production code asked for is
     the placement and the coordinate system, while a view and a box aspect are DRAWING decisions this
     class has nothing to resolve them for.
     """
 
-    def __init__(self, *, rect: Rect, projection: str) -> None:
+    def __init__(self, *, rect: Rect | None, projection: str, unit: str | None = None) -> None:
         """Carry the placement and the coordinate system nothing is drawn on."""
         self.rect = rect
         self.projection = projection
+        self.unit = unit
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Accepted and ignored."""
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
@@ -294,7 +366,7 @@ class NullFrame3D:
     ) -> None:
         """Accepted and ignored."""
 
-    def set_view(self, *, elev: float, azim: float) -> None:
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
