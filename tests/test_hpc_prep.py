@@ -595,6 +595,17 @@ def test_a_job_already_queued_for_the_artifact_is_joined(monkeypatch: pytest.Mon
     assert login.jobs == 0
 
 
+def test_a_shared_build_that_gave_no_facts_is_said_never_a_key_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-31: a second caller of one commit joined its build and read a log with neither facts nor a failure.
+
+    It raised ``KeyError: 'artifact'``. PLANTED CONTROL: the joined build that ends with its facts still returns them.
+    """
+    unfinished = _Builds('RUNNING', 'COMPLETED', queued='900\n', log='Compiling a crate v0.1\n')
+    with pytest.raises(NotSubmitted, match=r'is not built yet: the shared job artifact-.* run the same command again'):
+        _artifact(unfinished, monkeypatch)
+    assert _artifact(_Builds('RUNNING', 'COMPLETED', queued='900\n'), monkeypatch) == '/r/artifacts/x.tar.gz'
+
+
 def test_an_artifact_job_that_waits_or_dies_is_said_with_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
     waits = _Builds(*(['PENDING'] * 100))
     with pytest.raises(NotSubmitted, match='still waits for a node after 60 min'):
