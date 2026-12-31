@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import importlib
 import json
+import shutil
+import subprocess
 import sys
 import types
 from dataclasses import replace
@@ -23,7 +25,7 @@ from lab_commons.hpc.builds import Builds
 from lab_commons.hpc.gather import gather_run
 from lab_commons.hpc.prep import prep_dir
 from lab_commons.hpc.run import submit_run
-from lab_commons.hpc.shell import ENTRY_MODULE, RunSpec, collect_command, parse_entry_items
+from lab_commons.hpc.shell import ENTRY_MODULE, TASK_CARGO_TARGET, RunSpec, collect_command, parse_entry_items
 from lab_commons.hpc.tree import NotSubmitted
 
 sys.modules.setdefault('lab_ci_pytest_item', pytest_item)  # the shipped name the entry runner imports
@@ -192,6 +194,29 @@ def test_gather_records_each_entry_item_as_a_cell_named_by_its_node(tmp_path: Pa
     assert script.index('\ncd ') < target < script.index('lab_commons.hpc.worker'), 'each task builds in its own target'
     debug = script.index('CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"')
     assert target < debug < script.index('lab_commons.hpc.worker'), 'and without debug info'
+
+
+def test_a_tasks_build_output_goes_with_the_task(tmp_path: Path) -> None:
+    """2026-12-31: kept until the whole run ended, the targets of five runs filled an account in three hours."""
+    if (bash := shutil.which('bash')) is None:
+        pytest.skip('no bash on this host to run the task lines')
+    (tmp_path / 'task.sh').write_text(
+        """set -eo pipefail
+LAB_EXIT_CLEANUP='touch earlier'; SLURM_ARRAY_TASK_ID=3
+trap 'eval "$LAB_EXIT_CLEANUP"' EXIT
+"""
+        + TASK_CARGO_TARGET
+        + """
+mkdir -p "$CARGO_TARGET_DIR/debug" output/cache/cargo/task-4; touch "$CARGO_TARGET_DIR/debug/lib"
+unset CARGO_TARGET_DIR; exit 101
+""",
+        encoding='utf-8',
+        newline='\n',
+    )
+    done = subprocess.run([bash, 'task.sh'], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=60)
+    assert done.returncode == 101, done.stderr
+    assert [one.name for one in (tmp_path / 'output/cache/cargo').iterdir()] == ['task-4'], "another task's stays"
+    assert (tmp_path / 'earlier').is_file(), "the set-up's own cleanup still runs"
 
 
 class _NodelessCluster(_EntryCluster):
