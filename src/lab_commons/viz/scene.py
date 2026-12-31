@@ -72,7 +72,9 @@ TEXT BY ID. Every primitive that carries a ``label`` (``Series``, ``Bars``, ``Pa
 reader's language shows the text its own table holds for the id and falls back to ``label``; the drawing adapters
 draw ``label`` and ignore the id. A ``Label`` (whose text is ``text``) carries ``label_id`` too, the id of the
 name it states, with ``value`` and ``unit``: a client with the id shows ``<its name> = <value> <unit>``, the value
-in its reader's number format, and falls back to ``text``.
+in its reader's number format, and falls back to ``text``. ``set_title`` carries ``label_id`` for a title that is one
+name, and ``lines`` for one that is more: each a ``TitleLine`` with its ``text`` and, where it is a template, the
+``label_id`` of that and its ``values`` by name, which the client fills into the template its own table holds.
 
 LAYERS BY ID. ``draw_circles``, ``draw_segments`` and ``draw_labels`` record ``layer``: a word of
 :mod:`lab_commons.viz.layers` (``data/layers.toml``) naming what the verb's items show, or ``null``. A client
@@ -98,6 +100,7 @@ import dataclasses
 import hashlib
 import json
 import math
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -107,6 +110,7 @@ from lab_commons.viz import _affordances, layers
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import DisplayArray, FrameAxis, PerFrame
 from lab_commons.viz._placement import _page, _place, _place_3d
+from lab_commons.viz._text import TitleLine
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -177,7 +181,7 @@ class _Arrays:
             return value if math.isfinite(value) else None
         if isinstance(value, (list, tuple)):
             return [self.encoded(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             return {str(key): self.encoded(item) for key, item in value.items()}  # pyright: ignore[reportUnknownVariableType]
         return value.as_posix() if isinstance(value, Path) else value
 
@@ -270,9 +274,9 @@ class SceneFrame(_Recording):
 
     kind = _PLANE
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Record ``set_title``; nothing is drawn."""
-        self._record('set_title', text=text, label_id=label_id)
+        self._record('set_title', text=text, label_id=label_id, lines=lines)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_xlabel``; nothing is drawn."""
@@ -390,9 +394,9 @@ class SceneFrame3D(_Recording):
 
     kind = _SPACE
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Record ``set_title``; nothing is drawn."""
-        self._record('set_title', text=text, label_id=label_id)
+        self._record('set_title', text=text, label_id=label_id, lines=lines)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
         """Record ``set_xlabel``; nothing is drawn."""
@@ -521,7 +525,7 @@ def _check_frames(value: object, axis: FrameAxis | None) -> None:
     elif isinstance(value, (list, tuple)):
         for item in value:  # pyright: ignore[reportUnknownVariableType]
             _check_frames(item, axis)
-    elif isinstance(value, dict):
+    elif isinstance(value, Mapping):
         for item in value.values():  # pyright: ignore[reportUnknownVariableType]
             _check_frames(item, axis)
 

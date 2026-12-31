@@ -41,6 +41,7 @@ from lab_commons.viz import _affordances
 from lab_commons.viz._affordances import Axis, Bounds
 from lab_commons.viz._arrays import MeshLevel, PerFrame, at_frame, check_levels
 from lab_commons.viz._placement import Rect
+from lab_commons.viz._text import TitleLine
 
 if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and a cycle is not a type
     from collections.abc import Sequence
@@ -191,7 +192,7 @@ class Frame3D(Protocol):
     rect: Rect | None
     projection: str
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set the panel's title."""
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
@@ -277,7 +278,7 @@ class NullFrame3D:
         self.rect = rect
         self.projection = projection
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Accepted and ignored."""
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:

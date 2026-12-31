@@ -52,6 +52,7 @@ from lab_commons.viz import (
     Series,
     Style,
     Ticks,
+    TitleLine,
     Vectors,
     _affordances,
     layers,
@@ -202,9 +203,9 @@ class MplFrame:
         self._drawn = drawn
         self._animations = animations
 
-    def set_title(self, text: str, *, label_id: str | None = None) -> None:
+    def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set this frame's title."""
-        del label_id  # a translation id is a client's; this renderer draws *text*
+        del label_id, lines  # what a client translates; this renderer draws *text*
         self.axes.set_title(text)
 
     def set_xlabel(self, text: str, *, label_id: str | None = None) -> None:
