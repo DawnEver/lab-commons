@@ -53,6 +53,7 @@ from lab_commons.viz import (
     Series,
     Style,
     Ticks,
+    Vectors,
 )
 
 pytest.importorskip('matplotlib')
@@ -96,6 +97,28 @@ def test_the_shared_description_reaches_the_canvas() -> None:
     assert axes.quiver, 'the vector field is its own artist, not a pile of annotations'
     assert len(renderer.figure.axes) == 5, 'the grid and the cloud each owe a color bar'
     renderer.close()
+
+
+def test_a_vectors_width_is_in_points_and_not_a_share_of_the_axes() -> None:
+    """A shaft of 0.6 points was drawn 0.6 of the axes wide: one patch over the whole figure, whatever lay under it."""
+
+    def inked(vectors: Vectors | None) -> int:
+        renderer = viz_mpl.MplRenderer()
+        frame = renderer.frame()
+        frame.set_limits(x=(0.0, 4.0), y=(0.0, 4.0))
+        if vectors is not None:
+            frame.draw_vectors(vectors)
+        renderer.figure.canvas.draw()
+        page = np.asarray(renderer.figure.canvas.buffer_rgba())[..., :3]
+        renderer.close()
+        return int((page != 255).any(axis=-1).sum())
+
+    arrows = Vectors(x=[1.0, 2.0], y=[1.0, 2.0], u=[1.0, 1.0], v=[0.0, 0.0], color='#000000', width=0.6)
+    drawn = inked(arrows) - inked(None)
+    page = viz_mpl.MplRenderer()
+    pixels = float(np.prod(page.figure.canvas.get_width_height()))
+    page.close()
+    assert 0 < drawn < 0.01 * pixels
 
 
 def test_a_panel_grid_shares_the_axes_every_panel_named() -> None:
