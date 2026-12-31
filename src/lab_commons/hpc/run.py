@@ -313,6 +313,7 @@ def submit_round(
             {
                 'shards': [first, first + len(plan.shards)],
                 'mem_mb': plan.mem_mb,
+                'cpus': plan.cpus,
                 'minutes': plan.minutes,
                 'throttle': plan.throttle,
                 'at_ceiling': at_ceiling,

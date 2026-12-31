@@ -12,6 +12,9 @@ A billed Slurm account (``[hpc.clusters.<name>.slurm_accounts.<account>] billed 
   WHOLE, so a running job's elapsed part is counted twice. The bound errs toward refusing, never toward overspending;
 * ``ask``: this submission's tasks x CPUs x wall.
 
+A declared ``daily`` is the same sum over today alone: the jobs that ran today, those still open, and this ask. A job
+that began yesterday counts whole, so this bound errs toward refusing too.
+
 A billed account with no budget is refused: an undeclared limit is never read as unlimited. A FREE account is
 never charged and never read. Nothing here submits; the callers (:mod:`lab_commons.hpc.jobs`,
 :mod:`lab_commons.hpc.run`) charge before their ``sbatch``.
@@ -40,13 +43,17 @@ class OverBudget(ValueError):
     """A billed submission would pass its account's declared budget, or the account declares none."""
 
 
-def ledger_command(grant: Grant, *, today: date) -> str:
-    """The ONE ``sacct`` read of *grant*'s login on its Slurm account inside its window, up to *today*: parent rows."""
+def ledger_command(grant: Grant, *, today: date, since: str = '') -> str:
+    """The ONE ``sacct`` read of *grant*'s login on its Slurm account, its window's (or *since*'s) start to *today*.
+
+    Parent rows only.
+    """
     assert grant.budget is not None  # noqa: S101 -- charge() refuses a missing budget first
     account = shlex.quote(grant.slurm_account)
     user = shlex.quote(grant.user)
     last = min(today, date.fromisoformat(grant.budget.until) - timedelta(days=1))
-    return f'sacct -n -P -X -u {user} -A {account} -S {grant.budget.since}T00:00:00 -E {last}T23:59:59 -o {FIELDS}'
+    first = since or grant.budget.since
+    return f'sacct -n -P -X -u {user} -A {account} -S {first}T00:00:00 -E {last}T23:59:59 -o {FIELDS}'
 
 
 def _number(text: str) -> float:
@@ -103,12 +110,21 @@ def charge(run: Runner, grant: Grant, ask_core_hours: float, *, today: date | No
     if day >= date.fromisoformat(budget.until):
         msg = f'{grant.name}: its allocation has ended (until {budget.until}, exclusive) -- refused before sbatch'
         raise OverBudget(msg)
-    spent, committed = spent_and_committed(run(ledger_command(grant, today=day), None))
-    left = grant.budget.core_hours - spent - committed
+    window = f'[{budget.since}, {budget.until})'
+    _fits(run(ledger_command(grant, today=day), None), grant, ask_core_hours, budget.core_hours, window)
+    if budget.daily is not None:
+        spent_today = run(ledger_command(grant, today=day, since=day.isoformat()), None)
+        _fits(spent_today, grant, ask_core_hours, budget.daily / _HOUR, f'the day {day}')
+
+
+def _fits(ledger: str, grant: Grant, ask_core_hours: float, limit: float, over: str) -> None:
+    """Refuse an ask that *ledger*'s spent and committed core-hours leave no room for under *limit* over *over*."""
+    spent, committed = spent_and_committed(ledger)
+    left = limit - spent - committed
     if ask_core_hours > left:
         msg = (
             f'{grant.name}: this submission asks {ask_core_hours:.1f} core-h and the budget of '
-            f'{grant.budget.core_hours:g} core-h in [{budget.since}, {budget.until}) has {left:.1f} left '
+            f'{limit:g} core-h in {over} has {left:.1f} left '
             f'({spent:.1f} spent, {committed:.1f} committed to queued and running jobs) -- refused before sbatch'
         )
         raise OverBudget(msg)

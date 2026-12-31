@@ -34,6 +34,7 @@ from typing import Any, Final
 
 import lab_commons.launch as _door
 from lab_commons.dimensions import GPU
+from lab_commons.hpc import heldlogin
 from lab_commons.hpc import reach as reach_module
 from lab_commons.hpc.config import Config, JobSpec
 from lab_commons.hpc.grants import Grant
@@ -168,12 +169,17 @@ def _completed(argv: Sequence[str], stdin: str | None, timeout: float = _TIMEOUT
         said = _ssh_said(err) or f'the connection ended after {time.monotonic() - started:.0f} s and ssh named no cause'
         msg = f'ssh could not reach {argv[-2]}: {said}'
         raise Unreachable(msg)
+    return _said(argv[0], done.returncode, out, err)
+
+
+def _said(program: str, status: int, out: str, err: str) -> str:
+    """*out* after a success; a failure raised with what it said, one over the account's quota named as that."""
     said = err.strip() or out.strip()
-    if done.returncode != 0 and _OVER_QUOTA in said:
-        msg = f'the account is over its filesystem quota ({argv[0]} exited {done.returncode}: {said}); {_QUOTA_DOOR}'
+    if status != 0 and _OVER_QUOTA in said:
+        msg = f'the account is over its filesystem quota ({program} exited {status}: {said}); {_QUOTA_DOOR}'
         raise QuotaExceeded(msg)
-    if done.returncode != 0:
-        msg = f'{argv[0]} exited {done.returncode}: {said}'
+    if status != 0:
+        msg = f'{program} exited {status}: {said}'
         raise RuntimeError(msg)
     return out
 
@@ -212,11 +218,20 @@ def ssh_runner(host: str, timeout: float = _TIMEOUT, *, gate: Gate | None = None
     command passes the host's :class:`~lab_commons.hpc.sshgate.Gate`: one shared connection, a machine-wide rate.
     A declared cluster's host is checked against this machine's reach FIRST (:func:`lab_commons.hpc.reach.require`:
     undeclared is refused before any ssh); over a VPN, a silent host's :class:`Unreachable` names the VPN door.
+    A host with a held login (:mod:`lab_commons.hpc.heldlogin`: key + TOTP) is asked on it, with no ssh of its own.
     """
     reach = require(host)
     held = gate or Gate(host)
 
     def run(command: str, stdin: str | None = None) -> str:
+        if heldlogin.held(host) is not None:
+            try:
+                return _said('ssh', *heldlogin.run_held(host, command, stdin, timeout))
+            except heldlogin.HeldLoginEnded as gone:
+                raise Unreachable(str(gone)) from gone
+            except subprocess.TimeoutExpired as slow:
+                said = f'`{_probe_name(command)}` did not end within {timeout:.0f} s on the held login of {host}'
+                raise Unreachable(said) from slow
         argv = [
             'ssh',
             '-o',
@@ -344,7 +359,7 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
         '--exclusive' if plan.exclusive else '',
         f'--ntasks={plan.tasks}',
         f'--cpus-per-task={plan.cpus // plan.tasks}',
-        f'--mem={plan.mem_mb}M',
+        plan.mem_asked,
         f'--gres={GPU.name}:{plan.gpus}' if plan.gpus else '',  # Slurm's GRES name is the dimension's
         f'--time={plan.minutes + plan.stall_minutes}',
         f'--comment={plan.comment}' if plan.comment else '',
@@ -480,7 +495,7 @@ def submit_bands(
         indices = range(first, first + len(plan.shards))
         first += len(plan.shards)
         own = [
-            f'--mem={plan.mem_mb}M',
+            plan.mem_asked or f'--cpus-per-task={plan.cpus // plan.tasks}',  # the band's memory, however it is had
             f'--time={plan.minutes + plan.stall_minutes}',
             f'--partition={",".join(plan.partitions)}',
             *([f'--qos={plan.qos}'] if plan.qos else []),

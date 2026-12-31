@@ -451,3 +451,28 @@ def test_items_packed_past_longest_shard_are_refused_with_the_remedy_and_a_long_
         make_plan(5, Cost(seconds=30 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=1))
     alone = make_plan(1, Cost(seconds=90 * 60), snap, cluster=CLUSTER, policy=policy, limits=Limits(cpus=1))
     assert (alone.shards, alone.minutes) == (((0, 1),), 90)
+
+
+def test_where_memory_comes_with_the_cpus_it_is_asked_through_them() -> None:
+    """2026-12-31, Cirrus: "Please do not specify memory". 20 GB at 2586 MB a CPU is 8 CPUs; ranks still divide them.
+
+    PLANTED CONTROL: a partition that states no share is asked for the memory itself, on the CPUs written.
+    """
+    snap = parse_snapshot(IDLE_CALLER)
+    own = make_plan(4, Cost(cpus=2, mem_gb=20), snap, cluster=CLUSTER, policy=Policy(), limits=Limits())
+    assert (own.cpus, own.mem_asked) == (2, f'--mem={20 * 1024}M')
+    shared = replace(snap, partitions={n: replace(p, mem_per_cpu_mb=2586) for n, p in snap.partitions.items()})
+    plan = make_plan(4, Cost(cpus=2, mem_gb=20), shared, cluster=CLUSTER, policy=Policy(), limits=Limits())
+    assert (plan.cpus, plan.mem_asked, plan.mem_mb) == (8, '', 20 * 1024)
+    ranks = make_plan(1, Cost(cpus=6, tasks=3, mem_gb=20), shared, cluster=CLUSTER, policy=Policy(), limits=Limits())
+    assert ranks.cpus == 9
+    script = render_script(plan, Config(job=JobSpec(name='j', entry='m:f', workdir='/w')), '/r')
+    assert '--mem' not in script
+    assert '--cpus-per-task=8' in script
+
+
+def test_a_partitions_memory_share_is_read_and_unlimited_is_none() -> None:
+    line = 'PartitionName=p State=UP MaxTime=UNLIMITED MaxMemPerCPU={}'
+    for said, read in (('2586', 2586), ('UNLIMITED', None), ('0', None)):
+        text = IDLE_CALLER.replace('@@@ partitions\n', '@@@ partitions\n' + line.format(said) + '\n')
+        assert parse_snapshot(text).partitions['p'].mem_per_cpu_mb == read

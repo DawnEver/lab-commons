@@ -164,12 +164,13 @@ def _head(plan: Plan, name: str, output: str, *more: str) -> list[str]:
         '--nodes=1',
         '--ntasks=1',
         f'--cpus-per-task={plan.cpus}',
-        f'--mem={plan.mem_mb}M',
+        plan.mem_asked,
         f'--time={plan.minutes}',
         f'--output={output}',
         *more,
     ]
-    return ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -u', *plan.setup]
+    kept = [] if plan.mem_asked else [f'#MEM {plan.mem_mb}M']  # what a killed job had, for :func:`_asked_gb`
+    return ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), *kept, 'set -u', *plan.setup]
 
 
 def _step(name: str, script: str) -> list[str]:
@@ -532,7 +533,7 @@ def submit_env_prep(
 
 def _asked_gb(run: Runner, sbatch: str) -> float:
     """The memory in GiB a job asked, off its script *sbatch* (a path as the shell reads it); 0: it names none."""
-    asked = re.search(r'^#SBATCH --mem=(\d+)M$', run(f'cat {sbatch} 2>/dev/null || true', None), re.MULTILINE)
+    asked = re.search(r'^#(?:SBATCH --mem=|MEM )(\d+)M$', run(f'cat {sbatch} 2>/dev/null || true', None), re.MULTILINE)
     return int(asked[1]) / 1024 if asked else 0.0
 
 
