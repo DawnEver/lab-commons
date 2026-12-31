@@ -86,6 +86,9 @@ def _colormap(scale: Scale) -> ListedColormap:
 #: made a file of 413 MB that took two minutes to write.
 _VECTOR_TRIANGLES = 5_000
 
+#: The vocabulary gives a width in points; this library's quiver takes its shaft's in the unit it is told.
+_POINTS_PER_INCH = 72.0
+
 
 def _cut_ends(values: object, scale: Scale) -> str:
     """Which ends of *scale* the *values* pass, in matplotlib's words: the bar is drawn pointed at those.
@@ -531,7 +534,8 @@ class MplFrame:
             angles='xy',
             scale_units='xy',
             scale=vectors.scale,
-            width=vectors.width,
+            units='inches',  # of the shaft's width alone; the library's own unit is a share of the axes
+            width=None if vectors.width is None else vectors.width / _POINTS_PER_INCH,
             color=_next_color(self._drawn, self._style, vectors.color),
             alpha=vectors.alpha,
         )
