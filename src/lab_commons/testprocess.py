@@ -6,16 +6,20 @@ programs. So the OWNER of a shared service asks :func:`require` before it writes
 process the call is refused unless the running test declares the resource (:func:`declaring`, entered by the
 consumer's autouse fixture with the test's resource markers).
 
-A process is a test's when it has loaded ``pytest`` (every test module does, called directly or not) or was started
-by a test (pytest's own ``PYTEST_CURRENT_TEST``, inherited: :class:`lab_commons.hostenv.Host`). Production is neither.
+A process is a test's when it has loaded a test module (:data:`_TEST_FILE`, run by pytest or called by hand) or was
+started by a test (pytest's own ``PYTEST_CURRENT_TEST``, inherited: :class:`lab_commons.hostenv.Host`). Production is
+neither. ``pytest`` itself says nothing: scipy 1.18 loads it through ``numpy.testing``, and an upload of a production
+command was refused as a test's (2026-12-31).
 A declaration holds in its own process alone, so a process a test starts is refused.
 """
 
 from __future__ import annotations
 
 import contextlib
+import re
 import sys
 from contextvars import ContextVar
+from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from lab_commons import hostenv
@@ -25,6 +29,8 @@ if TYPE_CHECKING:
 
 __all__ = ['UndeclaredInTest', 'declaring', 'inside', 'require']
 
+#: The file name of a test module, or of the ``conftest.py`` pytest loads before any.
+_TEST_FILE: Final = re.compile(r'(?:test_.*|.*_test|conftest)\.py')
 #: The resources the running test declares.
 _DECLARED: Final[ContextVar[frozenset[str]]] = ContextVar('lab_commons_test_resources', default=frozenset())
 
@@ -34,8 +40,11 @@ class UndeclaredInTest(RuntimeError):
 
 
 def inside() -> bool:
-    """Whether this process runs a test: it loaded ``pytest``, or a test started it."""
-    return 'pytest' in sys.modules or bool(hostenv.context().current_test)
+    """Whether this process runs a test: it loaded a test module, or a test started it."""
+    if hostenv.context().current_test:
+        return True
+    files = (getattr(module, '__file__', None) for module in tuple(sys.modules.values()))
+    return any(isinstance(file, str) and _TEST_FILE.fullmatch(Path(file).name) for file in files)
 
 
 @contextlib.contextmanager
