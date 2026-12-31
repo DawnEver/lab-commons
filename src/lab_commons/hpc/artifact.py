@@ -224,6 +224,14 @@ def build_artifact(spec: RunSpec, run: Runner, grant: Grant, fmt: str = TARBALL)
         tail = built.split(BUILD_FAILED, 1)[1].strip()
         msg = f'the artifact for {spec.sha[:12]} failed to build on {grant.name}; {tail}'
         raise NotSubmitted(msg)
+    if '@@@ facts' not in built:
+        last = built.strip().splitlines()[-1:] or ['(empty)']
+        msg = (
+            f'the artifact for {spec.sha[:12]} is not built yet: the shared job artifact-{spec.sha[:12]} on '
+            f'{grant.name} gave neither its facts nor {BUILD_FAILED} (last line: {last[0]}); run the same command '
+            'again once that job ends'
+        )
+        raise NotSubmitted(msg)
     return facts(built)['artifact']
 
 
