@@ -159,8 +159,9 @@ def test_a_vector_file_holds_the_bodies_as_one_picture_and_the_text_as_text(
         assert b'<!-- x (mm) -->' in held
         return
     assert held.count(b'/Subtype /Image') == 2, 'the picture and its opacity'
+    # the last byte of a stream may be the carriage return the pattern takes for a line's end: what is there is enough
     pages = [
-        zlib.decompress(part)
+        zlib.decompressobj().decompress(part)
         for part in re.findall(rb'stream\r?\n(.*?)\r?\nendstream', held, re.DOTALL)
         if part[:1] == b'x'
     ]
