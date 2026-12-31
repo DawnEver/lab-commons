@@ -44,7 +44,7 @@ from lab_commons.viz._placement import Rect
 from lab_commons.viz._text import TitleLine
 
 if TYPE_CHECKING:  # a type-only import: the vocabulary imports THIS module, and a cycle is not a type
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from lab_commons.viz import Colorbar, Scale, Series
 
@@ -94,6 +94,9 @@ class Mesh:
             mesh has values; a client draws one while zoomed out or orbiting. A drawing adapter ignores them.
         label_id: a translation id naming *label* for a client that renders text in its reader's
             language, or ``None``; *label* stays the text a drawing adapter draws, so the id only ADDS.
+        groups: PROPOSED -- the groups the body is of, each under what it groups by: ``{'role': 'cap', 'phase':
+            'A'}``. A client lists, hides and looks through bodies by them; the words are the producer's. A
+            drawing adapter ignores them.
 
     """
 
@@ -108,6 +111,7 @@ class Mesh:
     scale: Scale | None = None
     levels: tuple[MeshLevel, ...] = ()
     label_id: str | None = None
+    groups: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         """Refuse a surface field that also names one color, a location a mesh has not, or a level unlike it."""
@@ -186,11 +190,14 @@ class Frame3D(Protocol):
             :attr:`~lab_commons.viz.Frame.rect` means it.
         projection: this frame's coordinate system — ``'3d'``, the one a
             :class:`~lab_commons.viz.Frame` is never built in and ``frame()`` refuses by name.
+        unit: the one unit all three coordinates are in, as :meth:`~lab_commons.viz.Figure.frame_3d` was told it, or
+            ``None``.
 
     """
 
     rect: Rect | None
     projection: str
+    unit: str | None
 
     def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Set the panel's title."""
@@ -213,8 +220,13 @@ class Frame3D(Protocol):
     ) -> None:
         """Fix the axis limits; a pair given high-to-low INVERTS that axis — one more axis, same verb."""
 
-    def set_view(self, *, elev: float, azim: float) -> None:
-        """Point the camera: *elev* above the xy plane and *azim* around it, both in degrees."""
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
+        """Point the camera: *elev* above the xy plane and *azim* around it, both in degrees.
+
+        THE LAST CALL IS THE VIEW THE FIGURE OPENS ON. A call with a *name* also keeps its view, PROPOSED, for a
+        client whose reader turns the bodies and goes back to a view by that name; *label_id* is a translation id
+        naming *name*, as on every axis label. A drawing adapter shows the last view and ignores the names.
+        """
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
         """Draw the axes in the ratio *aspect* — the length of one x, y and z unit on the page."""
@@ -268,15 +280,16 @@ class NullFrame3D:
     it built rather than by a branch at every drawing call. A batch that renders conductor previews
     must run on the box that has no plotting library at all.
 
-    THE RECT AND THE PROJECTION ARE KEPT and not the camera: what the production code asked for is
+    THE RECT, THE PROJECTION AND THE UNIT ARE KEPT and not the camera: what the production code asked for is
     the placement and the coordinate system, while a view and a box aspect are DRAWING decisions this
     class has nothing to resolve them for.
     """
 
-    def __init__(self, *, rect: Rect, projection: str) -> None:
+    def __init__(self, *, rect: Rect | None, projection: str, unit: str | None = None) -> None:
         """Carry the placement and the coordinate system nothing is drawn on."""
         self.rect = rect
         self.projection = projection
+        self.unit = unit
 
     def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Accepted and ignored."""
@@ -299,7 +312,7 @@ class NullFrame3D:
     ) -> None:
         """Accepted and ignored."""
 
-    def set_view(self, *, elev: float, azim: float) -> None:
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
         """Accepted and ignored."""
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:

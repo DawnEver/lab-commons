@@ -110,6 +110,13 @@ def test_a_frame_opens_with_parallel_sight_lines(renderer: MplRenderer) -> None:
     other.close()
 
 
+def test_the_last_of_several_views_is_the_one_drawn(renderer: MplRenderer) -> None:
+    frame = renderer.frame_3d(unit='mm')
+    frame.set_view(elev=90.0, azim=-90.0, name='top')
+    frame.set_view(elev=20.0, azim=-35.0, name='side', label_id='terms.side')
+    assert (frame.axes.elev, frame.axes.azim, frame.unit) == (20.0, -35.0, 'mm')
+
+
 def test_limits_nobody_stated_hold_everything_drawn(renderer: MplRenderer) -> None:
     frame = renderer.frame_3d()
     frame.draw_lines([Series(x=[-3.0, 0.0], y=[1.0, 2.0], z=[0.0, 0.5])])

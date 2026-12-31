@@ -1114,7 +1114,7 @@ class Figure(Protocol):
 
         """
 
-    def frame_3d(self, *, rect: Rect | None = None) -> Frame3D:
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> Frame3D:
         """Create a 3D coordinate system on this canvas and return it.
 
         WHY THIS IS NOT ``frame(projection='3d')``, and the refusal that spelling gets: a frame with a
@@ -1126,6 +1126,11 @@ class Figure(Protocol):
         panel. THE TWO VERBS THIS ONE HAS NOT are the shares and the projection — a shared axis is a
         relationship between two PLANE coordinate systems and a twin is a second axis on one of them,
         so neither has a meaning here.
+
+        ``unit`` (PROPOSED) is the one unit of the frame's three coordinates, spelled as an axis label's text ends
+        in it (``'mm'`` of ``'x (mm)'``) and a :class:`Label` states it. A client that measures bodies reads it here,
+        whether the axes are labeled or not; the labels stay the text a reader sees. ``None`` where the axes are of
+        different quantities, each then stating its own in its label, or where the producer states none.
         """
 
     @property
@@ -1327,7 +1332,7 @@ class NullRenderer:
         self._frames.append(frame)
         return frame
 
-    def frame_3d(self, *, rect: Rect | None = None) -> NullFrame3D:
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> NullFrame3D:
         """Create a 3D coordinate system that accepts every verb and draws nothing, and return it.
 
         THE BOX THAT DRAWS NOTHING IS WHERE THIS MATTERS MOST: a batch that renders conductor
@@ -1336,7 +1341,7 @@ class NullRenderer:
         read (:func:`_place_3d`).
         """
         placement = _place_3d(rect=rect)
-        frame = NullFrame3D(rect=placement.rect, projection=placement.projection)
+        frame = NullFrame3D(rect=placement.rect, projection=placement.projection, unit=unit)
         self._frames.append(frame)
         return frame
 

@@ -369,7 +369,7 @@ class MplRenderer:
         self._give_page()
         return frame
 
-    def frame_3d(self, *, rect: Rect | None = None) -> MplFrame3D:
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> MplFrame3D:
         """Create a 3D coordinate system on this canvas — see :meth:`lab_commons.viz.Figure.frame_3d`.
 
         THE AXES ARE BUILT WITH ``projection='3d'``, which is matplotlib's own name for the system —
@@ -384,7 +384,8 @@ class MplRenderer:
 
         THE PLACEMENT IS NOT DECIDED HERE, for the reason :meth:`frame` gives: a stated rect is this
         axes' box and one that named none gets the canvas's own panel, resolved once in
-        :func:`lab_commons.viz._placement._place_3d` for every canvas that can build one.
+        :func:`lab_commons.viz._placement._place_3d` for every canvas that can build one. The unit is kept on the
+        frame and drawn nowhere: a reader of the picture is told it by the axis labels.
         """
         placement = _place_3d(rect=rect)
         axes = (
@@ -396,6 +397,7 @@ class MplRenderer:
             axes=axes,
             rect=placement.rect,
             projection=placement.projection,
+            unit=unit,
             style=self.style,
             drawn=self._drawn,
             animations=self._animations,

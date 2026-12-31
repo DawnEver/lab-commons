@@ -20,6 +20,7 @@ WHAT A SCENE IS (schema 2, PROPOSED; the viz owner rules the words)::
                              "levels": ["<sha256>", ...]},      # coarser levels of detail, finer first; optional
                 ...},
      "frames": [{"kind": "plane" | "space", "rect": [l, b, w, h] | null, "projection": "...",
+                 "unit": "mm" | null,                         # a space frame only: its three coordinates' one unit
                  "sharex": <frame index> | null, "sharey": <frame index> | null,
                  "verbs": [{"verb": "draw_line", "arguments": {"series": {"type": "Series", ...}}}, ...],
                  "affordances": [{"kind": "pickable" | "handle" | "port",
@@ -79,6 +80,17 @@ name, and ``lines`` for one that is more: each a ``TitleLine`` with its ``text``
 LAYERS BY ID. ``draw_circles``, ``draw_segments`` and ``draw_labels`` record ``layer``: a word of
 :mod:`lab_commons.viz.layers` (``data/layers.toml``) naming what the verb's items show, or ``null``. A client
 lists and names a layer by it, in its reader's language through :func:`~lab_commons.viz.layers.layer_name`.
+
+BODIES IN SPACE (PROPOSED). What a client needs to work with them, and what an older scene lacks: a key that is not
+there reads as ``null``.
+
+* A space frame carries ``unit``, the unit its three coordinates are in, spelled as an axis label ends in it
+  (``"mm"`` of ``"x (mm)"``); ``null`` where none was stated, and the axis labels are then the only place that may
+  tell. A plane frame has no such key: its axes are often of two quantities, and each says its own in its label.
+* A ``Mesh`` carries ``groups``, ``{"role": "cap", "phase": "A"}``: the groups the body is of, each under what it
+  groups by, or ``null``. The words are the producer's.
+* ``set_view`` carries ``name`` and ``label_id``, both ``null`` for a view without a name. A frame may hold several
+  ``set_view``: the LAST is the one the figure opens on, and each with a ``name`` is a view a reader goes back to.
 
 A primitive is ``{"type": <its class name>, <its fields>}``; a non-finite Python float is ``null``, because JSON
 has no spelling for it. Arguments are keyed by PARAMETER NAME, so a verb called positionally and the same
@@ -394,6 +406,11 @@ class SceneFrame3D(_Recording):
 
     kind = _SPACE
 
+    def __init__(self, *, rect: Rect | None, projection: str, arrays: _Arrays, unit: str | None = None) -> None:
+        """Record in *arrays*, with the unit the three coordinates are in."""
+        super().__init__(rect=rect, projection=projection, arrays=arrays)
+        self.unit = unit
+
     def set_title(self, text: str, *, label_id: str | None = None, lines: Sequence[TitleLine] = ()) -> None:
         """Record ``set_title``; nothing is drawn."""
         self._record('set_title', text=text, label_id=label_id, lines=lines)
@@ -420,9 +437,9 @@ class SceneFrame3D(_Recording):
         """Record ``set_limits``; nothing is drawn."""
         self._record('set_limits', x=x, y=y, z=z)
 
-    def set_view(self, *, elev: float, azim: float) -> None:
+    def set_view(self, *, elev: float, azim: float, name: str | None = None, label_id: str | None = None) -> None:
         """Record ``set_view``; nothing is drawn."""
-        self._record('set_view', elev=elev, azim=azim)
+        self._record('set_view', elev=elev, azim=azim, name=name, label_id=label_id)
 
     def set_box_aspect(self, aspect: tuple[float, float, float]) -> None:
         """Record ``set_box_aspect``; nothing is drawn."""
@@ -477,6 +494,7 @@ def scene(canvas: SceneRenderer) -> dict[str, Any]:
             'kind': frame.kind,
             'rect': None if frame.rect is None else list(frame.rect),
             'projection': frame.projection,
+            **({'unit': frame.unit} if isinstance(frame, SceneFrame3D) else {}),
             'sharex': frame.sharex,
             'sharey': frame.sharey,
             'verbs': list(frame.verbs),
@@ -582,10 +600,10 @@ class SceneRenderer:
         self._frames.append(frame)
         return frame
 
-    def frame_3d(self, *, rect: Rect | None = None) -> SceneFrame3D:
-        """Create a recording 3D frame, placed by the shared rule, and return it."""
+    def frame_3d(self, *, rect: Rect | None = None, unit: str | None = None) -> SceneFrame3D:
+        """Create a recording 3D frame in *unit*, placed by the shared rule, and return it."""
         placement = _place_3d(rect=rect)
-        frame = SceneFrame3D(rect=placement.rect, projection=placement.projection, arrays=self.arrays)
+        frame = SceneFrame3D(rect=placement.rect, projection=placement.projection, arrays=self.arrays, unit=unit)
         self._frames.append(frame)
         return frame
 

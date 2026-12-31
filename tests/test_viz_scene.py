@@ -316,6 +316,23 @@ def test_a_label_that_is_a_template_carries_its_values_into_the_scene() -> None:
     assert [label['values'] for label in verb['arguments']['labels']] == [{'count': '3'}, None]
 
 
+def test_a_space_frame_carries_its_unit_its_named_views_and_what_a_body_is_of() -> None:
+    renderer = SceneRenderer()
+    draw_space(renderer)
+    renderer.frame_3d()
+    renderer.frame()
+    stated, silent, plane = json.loads(json.dumps(scene(renderer), allow_nan=False))['frames']
+    assert (stated['unit'], silent['unit']) == ('mm', None)
+    assert 'unit' not in plane, 'the axes of a plane frame each state their own'
+    views = [verb['arguments'] for verb in stated['verbs'] if verb['verb'] == 'set_view']
+    assert views == [
+        {'elev': 90.0, 'azim': -90.0, 'name': 'top', 'label_id': 'terms.top'},
+        {'elev': 22.0, 'azim': 35.0, 'name': None, 'label_id': None},
+    ]
+    (mesh,) = next(verb['arguments']['meshes'] for verb in stated['verbs'] if verb['verb'] == 'draw_meshes')
+    assert mesh['groups'] == {'kind': 'cell', 'end': 'near'}
+
+
 def test_a_label_carries_the_id_of_its_name_and_its_value_with_unit_into_the_scene() -> None:
     renderer = SceneRenderer()
     frame = renderer.frame()
