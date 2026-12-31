@@ -44,6 +44,7 @@ from the cluster) has free, bounded by the tasks still to run.
 from __future__ import annotations
 
 import math
+import shlex
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
@@ -481,7 +482,9 @@ def plan_on(
         msg = f'{grant.name}: the home has {snapshot.inodes_free} free inodes, the array writes {FILES_PER_RUN}'
         raise Unplaceable(msg)
     comment = COMMENT_PREFIX + session.name if session else ''
-    return replace(plan, comment=comment, setup=grant.setup, cores_from=unit.source)
+    # A site may start a job without the submitter's environment, so a declared root is said in the job itself.
+    rooted = (f'export LAB_ROOT={shlex.quote(grant.root)}',) if grant.root else ()
+    return replace(plan, comment=comment, setup=(*rooted, *grant.setup), cores_from=unit.source)
 
 
 def allocate(

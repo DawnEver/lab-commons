@@ -405,6 +405,18 @@ def test_a_grants_setup_runs_first_in_every_task(tmp_path: Path) -> None:
     assert lines.index('module load git/2.42.0') < lines.index('source .venv/bin/activate')
 
 
+def test_a_declared_root_is_said_in_the_job_before_the_setup_that_reads_it(tmp_path: Path) -> None:
+    """2026-12-31: a site started jobs without the submitter's environment, so ``$LAB_ROOT`` was unbound."""
+    setup = ('export PATH=$LAB_ROOT/bin:$PATH',)
+    config = Config(job=JobSpec(name='j'), source=tmp_path / 'h.toml')
+    for root, said in (('/work/p/u', True), ('', False)):
+        grant = replace(GRANT, root=root, setup=setup)
+        _, plan = allocate(10, Cost(seconds=60), [(grant, _snap())], session=WIDE, policy=Policy())
+        lines = render_script(plan, config, '~/r').splitlines()
+        assert ('export LAB_ROOT=/work/p/u' in lines) is said
+        assert not said or lines.index('export LAB_ROOT=/work/p/u') < lines.index(setup[0])
+
+
 def test_the_grant_table_reads_setup() -> None:
     table = tomllib.loads(_grant().replace('hosts = ["h"]', 'hosts = ["h"]\nsetup = ["module load git"]'))
     assert load_grants(table).grants[0].setup == ('module load git',), "the cluster's set-up reaches its grants"
