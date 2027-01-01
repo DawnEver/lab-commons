@@ -504,6 +504,42 @@ def test_a_show_with_nothing_to_show_returns_no_path() -> None:
     assert viz_mpl.show_or_save(viz_mpl.MplRenderer().figure, None, interactive=True) is None
 
 
+@pytest.mark.parametrize(
+    ('here', 'wanted', 'drawn'),
+    [
+        (('Times New Roman', 'STFangsong', 'SimSun'), None, ['Times New Roman', 'STFangsong']),
+        (('Times New Roman', 'SimSun', 'Microsoft YaHei'), None, ['Times New Roman', 'SimSun']),
+        (('Arial', 'Noto Sans SC'), ('Arial',), ['Arial', 'Noto Sans SC']),
+        (('Arial', 'SimHei', 'SimSun'), ('SimHei', 'Arial'), ['SimHei', 'Arial']),
+        (('Arial',), ('Arial', 'Gone'), ['Arial']),
+        (('DejaVu Sans',), None, ['Times New Roman', 'STFangsong']),
+    ],
+)
+def test_a_figure_is_drawn_in_the_families_the_box_has_and_one_that_holds_chinese(
+    here: tuple[str, ...], wanted: tuple[str, ...] | None, drawn: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box without Office has no STFangsong: its Chinese was drawn as empty boxes though it had six other families."""
+    monkeypatch.setattr(viz_mpl.font_manager, 'get_font_names', lambda: list(here))
+    before = dict(mpl.rcParams)
+    try:
+        viz_mpl.apply_style(Style() if wanted is None else Style(font_family=wanted))
+        assert mpl.rcParams['font.family'] == drawn
+    finally:
+        mpl.rcParams.update(before)
+
+
+def test_chinese_is_drawn_with_letters_wherever_the_box_has_a_family_for_it(
+    tmp_path: Path, recwarn: pytest.WarningsRecorder
+) -> None:
+    """The saved picture misses no glyph; a box with no Chinese family at all cannot, and is told so by matplotlib."""
+    renderer = viz_mpl.MplRenderer(Style(font_family=('Times New Roman',)))
+    renderer.frame().draw_labels([Label(0.5, 0.5, '\u6548\u7387')])
+    renderer.save(tmp_path / 'text.png')
+    missing = [str(w.message) for w in recwarn if 'missing from' in str(w.message)]
+    holds = set(viz_mpl.font_manager.get_font_names()) & set(viz_mpl._CHINESE)
+    assert bool(missing) is not bool(holds)
+
+
 def test_a_style_sets_the_weight_of_every_text_of_a_figure() -> None:
     """Labels, axis names, ticks and titles are drawn in the one weight; the next style sets it back."""
     try:
