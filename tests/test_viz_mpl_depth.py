@@ -295,16 +295,18 @@ def test_every_marker_is_drawn_about_its_point(renderer: MplRenderer, marker: st
 
 
 def test_a_figure_of_one_space_frame_has_a_page_to_be_read_on(tmp_path: Path) -> None:
-    """Its picture is some 1600 pixels at any resolution of the style, and its text the same size in points."""
+    """It fills a square as wide as the style's page, no larger file than a chart's by default; its text is as large."""
+    wide = max(Style().figure_size)
     for dpi in (100, 250):
         renderer = MplRenderer(Style(dpi=dpi))
         frame = renderer.frame_3d()
         frame.set_title('one')
-        assert max(renderer.figure.get_size_inches()) * dpi == pytest.approx(max(1600, 8 * dpi))
+        assert renderer.figure.get_size_inches().tolist() == [wide, wide]
+        assert frame.axes.get_position().width > 0.9
         assert frame.axes.title.get_fontsize() == pytest.approx(MplRenderer().frame().axes.title.get_fontsize())
         frame.draw_meshes([_bar(0.0, along=0, color='#ff0000')])
         with PILImage.open(renderer.save(tmp_path / f'{dpi}.png')) as picture:
-            assert 0.9 * 1600 < max(picture.size) < 1.3 * 1600
+            assert 0.9 * wide * dpi < max(picture.size) < 1.3 * wide * dpi
 
 
 def test_the_page_is_given_back_and_a_stated_one_is_kept() -> None:
@@ -320,6 +322,9 @@ def test_the_page_is_given_back_and_a_stated_one_is_kept() -> None:
     stated.set_page(width=12.0, height=4.0)
     stated.frame_3d()
     assert tuple(stated.figure.get_size_inches()) == (12.0, 4.0)
+    large = MplRenderer()
+    large.set_page(width=16.0, height=16.0)
+    assert large.frame_3d().axes.get_position().width > 0.9  # a stated page is filled as the given one is
     stacked = MplRenderer()
     first, second = stacked.frame_3d(), stacked.frame_3d()
     assert first.axes.get_position().y0 > second.axes.get_position().y1

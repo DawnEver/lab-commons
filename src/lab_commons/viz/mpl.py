@@ -187,9 +187,8 @@ def is_interactive_backend() -> bool:
     return mpl.get_backend().lower() not in _NONINTERACTIVE_BACKENDS
 
 
-#: The longer side of the page a figure of one 3D frame is given, in pixels at the style's resolution, and the panel
-#: the frame fills of it: all but the line of the title; and how much further off (points) its axes' numbers stand.
-_SPACE_PIXELS = 1600.0
+#: The panel a lone 3D frame fills of its page: all but the line of the title; and how much further off (points) its
+#: axes' numbers stand.
 _SPACE_ROOM = 6.0
 _SPACE_PANEL: Final[Rect] = (0.0, 0.0, 1.0, 0.95)
 
@@ -425,16 +424,17 @@ class MplRenderer:
     def _give_page(self) -> None:
         """Size a page nobody stated: the style's, as many times as high as the column needs.
 
-        A LONE 3D FRAME HAS A PAGE OF ITS OWN and fills it: a body in space is read by its small parts, and a chart's
-        page left it some five hundred pixels. A second frame of any kind gives the page back.
+        A LONE 3D FRAME FILLS ITS PAGE, a square as wide as the style's: a body in space is read by its small parts, and
+        a chart's panel left it some five hundred pixels. Only the producer knows that a body needs more of them, and
+        states the page (:meth:`set_page`): a library that enlarged every picture would enlarge every file and every
+        image of a movie. A second frame of any kind gives the page back.
         """
-        if self.page is not None:
-            return
         first = self._frames[0]
-        spacious = self.style.figure_size == Style.figure_size and isinstance(first, MplFrame3D)
+        stated = self.page is not None
+        spacious = isinstance(first, MplFrame3D) and (stated or self.style.figure_size == Style.figure_size)
         if spacious and len(self._frames) == 1:
-            side = max(*self.style.figure_size, _SPACE_PIXELS / self.style.dpi)
-            self.figure.set_size_inches(side, side)
+            if not stated:
+                self.figure.set_size_inches(*[max(self.style.figure_size)] * 2)
             leave_room(first.axes, _SPACE_ROOM)
             if first.rect is None:
                 first.axes.set_position(_SPACE_PANEL)
@@ -445,7 +445,7 @@ class MplRenderer:
             if first.rect is None and len(self._placed) == 1:
                 first.axes.set_position(first.axes.get_subplotspec().get_position(self.figure))
                 first.axes.set_in_layout(True)
-        if spacious or len(self._placed) > 1:
+        if not stated and (spacious or len(self._placed) > 1):
             width, height = self.style.figure_size
             self.figure.set_size_inches(width, height * self._grown)
 
