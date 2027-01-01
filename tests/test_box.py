@@ -173,6 +173,25 @@ def test_a_wait_never_exceeds_queue_s_and_names_the_holder(box: Path) -> None:
     assert time.monotonic() - start < 1.0 + 1.0
 
 
+@pytest.mark.usefixtures('box')
+def test_a_wait_says_what_it_waits_on_once_it_lasts(
+    box: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2026-12-31: a wait that said nothing until it gave up could not be told from a hang."""
+    _row(box, pid=os.getppid(), created=None, deadline=time.time() + 600)
+
+    def waits(quiet_s: float) -> list[str]:
+        monkeypatch.setattr('lab_commons.box.ledger.SAY_AFTER_S', quiet_s)
+        with pytest.raises(Refused), hold(*_demand(cpu=1), 'late', queue_s=1.2, **_ON):
+            pass
+        return [line for line in capsys.readouterr().err.splitlines() if 'box: waiting' in line]
+
+    assert waits(30.0) == [], 'PLANTED CONTROL: a short wait stays quiet'
+    (said,) = waits(0.2)
+    assert 'late' in said
+    assert 'ghost' in said, 'it names the holder'
+
+
 def test_the_holders_own_nested_ask_is_admitted_from_its_own_unused_claim() -> None:
     """ISSUE #5 through the ledger: a holder's nested hold fits its own headroom."""
     with (

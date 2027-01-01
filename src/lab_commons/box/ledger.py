@@ -148,6 +148,11 @@ GRACE_S: Final = 60.0
 #: Seconds between a waiter's looks at the ledger.
 POLL_S: Final = 0.5
 
+#: Seconds a wait stays quiet before it first says what it waits on, and then between two such lines. A wait that
+#: said nothing until it gave up could not be told from a hang (2026-12-31).
+SAY_AFTER_S: Final = 30.0
+SAY_EVERY_S: Final = 600.0
+
 
 def inside_a_claim() -> bool:
     """Whether this tree runs inside a claim LIVE on this box: :data:`INSIDE_ENV` names one held claim's key.
@@ -663,6 +668,7 @@ def _wait(
     roots: Lineage = (),
 ) -> Claim:
     warned = False
+    says_at = time.time() + SAY_AFTER_S
     while True:
         if (lost := gone_from(roots)) is not None:
             msg = (
@@ -690,7 +696,15 @@ def _wait(
                 f'holder runs past it), and every later ticket that would delay it waits behind it: {outcome}',
                 err=True,
             )
-        left = gives_up - time.time()
+        now = time.time()
+        if now >= says_at:
+            says_at = now + SAY_EVERY_S
+            emit(
+                f'box: waiting -- {what} until {_when(gives_up)} at most: {outcome}. Every claim: '
+                'python -m lab_commons.box claims',
+                err=True,
+            )
+        left = gives_up - now
         if left <= 0:
             msg = f'{what}: {NOT_ADMITTED} -- no room within the queue limit -- {outcome}{_scope()}'
             raise NotAdmitted(msg)
