@@ -275,8 +275,8 @@ def _folded_round(
         limit_mb=limits,
         wall_ceiling_s=float(state['item_wall']['ceiling_s']),
     )
-    unjudged = set(state.get('unjudged', ())).difference(state['cells'])
-    long = set_aside({**state, 'measured': measured.record()}, unjudged)
+    bounded = {node: over for node, over in state.get('bounded', {}).items() if node not in state['cells']}
+    long = set_aside(measured.floors, bounded)  # no cell: it did not finish, so its floor is what this run saw
     state['awaiting'] = {**state.get('awaiting', {}), **long}
     pending = [rest for group in pending if (rest := [node for node in group if node not in long])]
     numbered = {m: ended[n] for m, n in here.items() if n in ended}

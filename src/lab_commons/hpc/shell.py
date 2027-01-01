@@ -175,9 +175,9 @@ class RunSpec:
     #: in the prep. Empty: pytest.
     entry: str = ''
     items: str = ''
-    #: ``(marker, seconds)``: an id carrying *marker* whose learned time is over *seconds* is set aside, not run, and
-    #: named in the record's ``awaiting`` (:func:`lab_commons.hpc.run.set_aside`). ``None`` sets nothing aside.
-    awaiting: tuple[str, float] | None = None
+    #: ``(marker, seconds)`` pairs: an id carrying *marker* whose learned time is over *seconds* is set aside, not run,
+    #: and named in the record's ``awaiting`` (:func:`lab_commons.hpc.run.set_aside`). Empty sets nothing aside.
+    awaiting: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         """A run is bound to a full commit id, never to a branch name that moves under it."""
