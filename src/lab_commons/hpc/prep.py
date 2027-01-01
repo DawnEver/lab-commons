@@ -170,7 +170,8 @@ def _head(plan: Plan, name: str, output: str, *more: str) -> list[str]:
         *more,
     ]
     kept = [] if plan.mem_asked else [f'#MEM {plan.mem_mb}M']  # what a killed job had, for :func:`_asked_gb`
-    return ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), *kept, 'set -u', *plan.setup]
+    rooted = [plan.rooted] if plan.rooted else []
+    return ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), *kept, 'set -u', *rooted, *plan.setup]
 
 
 def _step(name: str, script: str) -> list[str]:
