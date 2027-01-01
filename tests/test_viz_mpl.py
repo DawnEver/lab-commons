@@ -45,6 +45,7 @@ from lab_commons.viz import (
     Frame,
     Frame3D,
     Grid,
+    Label,
     MeshField,
     Patch,
     PerFrame,
@@ -501,6 +502,25 @@ def test_saving_and_showing_are_not_alternatives(tmp_path: Path) -> None:
 def test_a_show_with_nothing_to_show_returns_no_path() -> None:
     """``None`` means "there was nothing to write", and a dead canvas is not an exception."""
     assert viz_mpl.show_or_save(viz_mpl.MplRenderer().figure, None, interactive=True) is None
+
+
+def test_a_style_sets_the_weight_of_every_text_of_a_figure() -> None:
+    """Labels, axis names, ticks and titles are drawn in the one weight; the next style sets it back."""
+    try:
+        for weight in ('bold', 'normal'):
+            renderer = viz_mpl.MplRenderer(Style(font_weight=weight))
+            frame = renderer.frame()
+            frame.draw_labels([Label(0.5, 0.5, 'a')])
+            frame.set_title('t')
+            frame.set_xlabel('x')
+            axes = renderer.figure.axes[0]
+            assert {text.get_fontweight() for text in (*axes.texts, axes.title, axes.xaxis.label)} == {weight}
+            assert axes.xaxis.get_major_ticks()[0].label1.get_fontweight() == weight
+            renderer.close()
+    finally:
+        viz_mpl.apply_style()
+    with pytest.raises(ValueError, match='font weight'):
+        Style(font_weight='heavy')
 
 
 def test_apply_style_is_the_one_place_rcparams_are_set() -> None:
