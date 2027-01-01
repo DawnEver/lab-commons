@@ -175,9 +175,9 @@ class RunSpec:
     #: in the prep. Empty: pytest.
     entry: str = ''
     items: str = ''
-    #: ``(marker, seconds)``: an id carrying *marker* whose learned time is over *seconds* is set aside, not run, and
-    #: named in the record's ``awaiting`` (:func:`lab_commons.hpc.run.set_aside`). ``None`` sets nothing aside.
-    awaiting: tuple[str, float] | None = None
+    #: ``(marker, seconds)`` pairs: an id carrying *marker* whose learned time is over *seconds* is set aside, not run,
+    #: and named in the record's ``awaiting`` (:func:`lab_commons.hpc.run.set_aside`). Empty sets nothing aside.
+    awaiting: tuple[tuple[str, float], ...] = ()
 
     def __post_init__(self) -> None:
         """A run is bound to a full commit id, never to a branch name that moves under it."""
@@ -381,8 +381,9 @@ def native_lines(builds: Builds, check_log: str) -> list[str]:
         check = shlex.quote(f'{_ACTIVATE}\nexport LAB_CI_NATIVE="$N"\n{builds.native_check}')
         cause = (
             f'is unstamped or stamped for other inputs than this tree (declared check: {builds.native_check}; output '
-            f'{check_log}). Door: fix the declared [tool.lab_commons.hpc] native stamp, or remove the native directory '
-            'so its key is rebuilt and stamped'
+            f'{check_log}). Door: another commit with the same key built it, so name the file that key leaves out in '
+            '[tool.lab_commons.hpc] native = { inputs = [...] }, and this commit builds its own; if it was never '
+            'stamped, fix the declared stamp. Never remove the directory: runs of the other commit read it'
         )
         lines += [
             f'mkdir -p "$(dirname {check_log})"',
