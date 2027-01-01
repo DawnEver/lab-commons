@@ -2,14 +2,17 @@
 
 lab-commons 6c0a95241 moved callers to ``[storage] objects``/``objects_cap`` while hosts-config declared only
 ``runs``: uploads refused for hours and nothing refused at land time. The required keys are this checkout's own
-``lab_commons.storage.FAMILY_KEYS``; the body is :mod:`dev_lab.dev.famtests.familykeys` (unreached: skipped with
-one warning, user ruling 2026-12-09).
+``lab_commons.storage.FAMILY_KEYS``; the body is :mod:`dev_lab.dev.famtests.familykeys`, read through the
+clone the LIVE machine file declares; a public runner has none, so it is a part of its own, ``tests/hostsconfig``.
 """
 
 from __future__ import annotations
 
+import pytest
 from dev_lab.dev.famtests.familykeys import assert_family_keys_declared
 
 
+@pytest.mark.hostsconfig
+@pytest.mark.usefixtures('live_machine_file')
 def test_every_required_family_key_is_declared_on_hosts_config_main() -> None:
     assert_family_keys_declared(clone=None)
