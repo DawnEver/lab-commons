@@ -160,7 +160,8 @@ class Style:
     Attributes:
         figure_size: inches, ``(width, height)``.
         dpi: dots per inch for raster output.
-        font_family: families in preference order — the first one the box actually has is used.
+        font_family: families in preference order — those the box has are used, and after them one of its own that
+            holds Chinese where none of them does.
         font_size: the base type size every other size is derived from.
         font_weight: how heavy every text is drawn, one of :data:`FONT_WEIGHTS`.
         palette: the categorical color cycle, index-stable so a series keeps its color -- by default

@@ -22,14 +22,14 @@ from __future__ import annotations
 
 import math
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from itertools import count
 from pathlib import Path
 from typing import Final
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-from matplotlib import animation
+from matplotlib import animation, font_manager
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
@@ -92,6 +92,28 @@ def _twin_of(base: Frame) -> Axes:
     return base.axes.twinx()
 
 
+#: Families that hold Chinese, those drawn with a brush first as the default's Times is: Office, Windows, Linux, macOS.
+_CHINESE: Final = (
+    'STFangsong', 'FangSong', 'SimSun', 'Noto Serif SC', 'Noto Serif CJK SC', 'Songti SC', 'Source Han Serif SC',
+    'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', 'PingFang SC', 'Source Han Sans SC', 'WenQuanYi Zen Hei',
+    'SimHei',
+)  # fmt: skip
+
+
+def _families(wanted: Sequence[str]) -> list[str]:
+    """Those of *wanted* this box has, in their order, and a family of its own that holds Chinese where none does.
+
+    A family the box lacks is no error to matplotlib: each of its letters becomes an empty box in the saved picture.
+    So a text in Chinese is drawn with what the box has, whichever family was asked for. A box with none of *wanted*
+    gets the names as they are, for matplotlib to put its own in their place.
+    """
+    here = set(font_manager.get_font_names())
+    held = [family for family in wanted if family in here]
+    if not any(family in _CHINESE for family in held):
+        held += [family for family in _CHINESE if family in here][:1]
+    return held or list(wanted)
+
+
 def apply_style(style: Style | None = None) -> None:
     """Apply *style* to matplotlib's ``rcParams`` — the ONE place the family's figure style is set.
 
@@ -122,7 +144,7 @@ def apply_style(style: Style | None = None) -> None:
             'figure.constrained_layout.use': True,
             'figure.figsize': chosen.figure_size,
             'figure.dpi': chosen.dpi,
-            'font.family': list(chosen.font_family),
+            'font.family': _families(chosen.font_family),
             'font.size': chosen.font_size,
             'font.weight': chosen.font_weight,
             'axes.labelweight': chosen.font_weight,
