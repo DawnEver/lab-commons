@@ -448,6 +448,20 @@ def test_every_frame_of_a_canvas_reaches_the_saved_file(tmp_path: Path) -> None:
     assert len(renderer.figure.axes) == 4, 'the saved figure lost the panels it was asked for'
 
 
+@pytest.mark.parametrize('suffix', ['.svg', '.pdf', '.png'])
+def test_one_description_is_one_file(suffix: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same picture saved twice, at two times, is the same bytes: no time of making, no random id."""
+    written = []
+    for index, epoch in enumerate(('1700000000', '1800000000')):  # the time matplotlib would write
+        monkeypatch.setenv('SOURCE_DATE_EPOCH', epoch)
+        renderer = viz_mpl.MplRenderer()
+        draw_panels(renderer)
+        out = tmp_path / f'{index}{suffix}'
+        renderer.save(out)
+        written.append(out.read_bytes())
+    assert written[0] == written[1]
+
+
 def test_one_description_takes_the_same_colors_every_time() -> None:
     """The palette position is a function of one figure, not of what an earlier figure did."""
     first, second = viz_mpl.MplRenderer(), viz_mpl.MplRenderer()
