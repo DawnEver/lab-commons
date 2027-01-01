@@ -66,6 +66,19 @@ def test_a_command_ended_by_its_own_bound_leaves_the_login(monkeypatch: pytest.M
     assert heldlogin.held(DEST) is not None
 
 
+def test_a_command_the_holder_gave_up_is_a_timeout_and_never_a_lost_login(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PLANTED CONTROL: any other error of the holder says the login ended and names the door."""
+    _holder(monkeypatch, tmp_path, {'error': 'no reply within 65 s', 'timed_out': True})
+    with pytest.raises(subprocess.TimeoutExpired):
+        heldlogin.run_held(DEST, 'x', None, 5)
+    (tmp_path / 'other').mkdir()
+    _holder(monkeypatch, tmp_path / 'other', {'error': 'the ssh connection ended', 'fatal': True})
+    with pytest.raises(heldlogin.HeldLoginEnded, match='sshhold open'):
+        heldlogin.run_held(DEST, 'x', None, 5)
+
+
 def test_a_host_without_one_names_the_door(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(heldlogin, 'part', lambda _name: tmp_path)
     assert heldlogin.held(DEST) is None
