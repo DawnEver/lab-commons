@@ -88,6 +88,8 @@ def run_held(dest: str, command: str, stdin: str | None, timeout: float) -> tupl
     except OSError as gone:
         msg = f'the held login of {dest} is gone ({gone}); {door}'
         raise HeldLoginEnded(msg) from gone
+    if reply.get('timed_out'):  # the holder gave this command up and goes on serving the others
+        raise subprocess.TimeoutExpired(command, timeout)
     if 'error' in reply:
         msg = f'the held login of {dest}: {reply["error"]}; {door}'
         raise HeldLoginEnded(msg)
