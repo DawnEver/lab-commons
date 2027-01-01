@@ -138,6 +138,8 @@ _GRID_AXES: Final = ('rows', 'columns')
 MESH_LOCATIONS: Final = ('node', 'face')
 #: The encodings an :class:`Image` may carry.
 IMAGE_FORMATS: Final = ('png', 'jpeg')
+#: The weights a :class:`Style` may set its text in.
+FONT_WEIGHTS: Final = ('normal', 'bold')
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,7 @@ class Style:
         dpi: dots per inch for raster output.
         font_family: families in preference order — the first one the box actually has is used.
         font_size: the base type size every other size is derived from.
+        font_weight: how heavy every text is drawn, one of :data:`FONT_WEIGHTS`.
         palette: the categorical color cycle, index-stable so a series keeps its color -- by default
             ``tab10`` of ``data/palettes.toml``, the cycle matplotlib itself defaults to.
         theme: the row of ``data/plot_style.toml`` the figure's background, axes, grid, ticks and
@@ -171,11 +174,15 @@ class Style:
     dpi: int = 100
     font_family: tuple[str, ...] = ('Times New Roman', 'STFangsong')
     font_size: float = 10.0
+    font_weight: str = 'normal'
     palette: tuple[str, ...] = _style.palette('tab10')
     theme: str = 'light'
 
     def __post_init__(self) -> None:
-        """Refuse a theme ``plot_style.toml`` states no style for, naming the ones it does."""
+        """Refuse a theme ``plot_style.toml`` states no style for, or a weight that is none, naming those there are."""
+        if self.font_weight not in FONT_WEIGHTS:
+            msg = f'no font weight {self.font_weight!r}; give one of: {", ".join(FONT_WEIGHTS)}'
+            raise ValueError(msg)
         if self.theme not in _style.themes():
             msg = f'no plot style for theme {self.theme!r}; plot_style.toml states: {", ".join(_style.themes())}'
             raise ValueError(msg)
