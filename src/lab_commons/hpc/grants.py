@@ -241,7 +241,7 @@ class Budget:
     """A billed Slurm account's TOTAL allocation: *core_time* (seconds of one core) over ``[since, until)``.
 
     Declared ``core_time = "20000 h"``. Both ends are ISO dates (a TOML date or its string); *until* is EXCLUSIVE --
-    the first day the allocation is over. *daily* (``daily = "600 h"``) is the most of it one calendar day may spend.
+    the first day the allocation is over. *daily* (``daily = "600 h"``) is the most of it any 24 hours may spend.
     """
 
     core_time: float
