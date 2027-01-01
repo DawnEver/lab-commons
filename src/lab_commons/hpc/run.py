@@ -120,6 +120,7 @@ __all__ = [
     'NoRoom',
     'admission',
     'admission_lock',
+    'bounds_of',
     'cancel_run',
     'drop_state',
     'item_seconds',
@@ -234,15 +235,15 @@ def item_walls(ids: Sequence[str], state: Mapping[str, Any]) -> dict[str, int]:
     """Each id's wall in seconds: the run's declared :class:`ItemWall` over what the id was MEASURED to take.
 
     The measurement is the larger of its recorded duration and its floor (a kill's lower bound); an id with
-    neither is unmeasured. One that awaits its reference (``state['unjudged']``) is cut at the bound past which it is
+    neither is unmeasured. One a marker may set aside (``state['bounded']``) is cut at the bound past which it is
     :func:`set_aside`. *state* is current (:func:`lab_commons.hpc.records.current_state`).
     """
     wall = ItemWall(**state['item_wall'])
     measured = planned(state)
     seen = {**measured.floors, **{n: max(s, measured.floors.get(n, 0.0)) for n, s in measured.durations.items()}}
-    over, unjudged = state['prep_job'].get('awaiting_over_s'), set(state.get('unjudged', ()))
-    bounds = {node: wall.bound(seen.get(node)) for node in ids}
-    return {node: min(s, math.ceil(over)) if over and node in unjudged else s for node, s in bounds.items()}
+    bounded = state.get('bounded', {})
+    walls = {node: wall.bound(seen.get(node)) for node in ids}
+    return {node: min(s, math.ceil(bounded[node])) if node in bounded else s for node, s in walls.items()}
 
 
 @_no_room()
@@ -457,7 +458,7 @@ def submit_run(
             'only': None if spec.only is None else sorted(spec.only),
             'resources': list(spec.vocabulary.resources),
             'entry': spec.entry,
-            'awaiting_over_s': spec.awaiting[1] if spec.awaiting else None,
+            'awaiting': [list(one) for one in spec.awaiting],
         },
         'handed': {},
         'awaiting': {},
@@ -522,26 +523,43 @@ def selected(ids: list[str], errored: list[str], only: Iterable[str] | None) -> 
     return [n for n in ids if n in named or n.split('::', 1)[0] in named], [p for p in errored if p in files]
 
 
-def set_aside(state: Mapping[str, Any], marked: Iterable[str]) -> dict[str, float]:
-    """``{id: learned seconds}`` of the *marked* ids this run does not run: each awaits its reference and is long.
+def bounds_of(state: Mapping[str, Any], said: Mapping[str, str]) -> dict[str, float]:
+    """``{id: seconds}`` of the ids a marker of ``RunSpec.awaiting`` may set aside, each at the least of its bounds.
 
-    A result nothing judges yet is worth its time only when somebody asks for it: an id is set aside when its learned
-    time -- what it took, or the least a cut run of it held -- is over the run's bound (``RunSpec.awaiting``). One
-    without a learned time runs up to that bound, and so learns it: cut there it is set aside by the gather, never red
-    and never tried again (integrator ruling 2026-12-30: a map of 486 points ran 4 h in five rounds, judged by nothing).
-    One the run names itself (``RunSpec.only``) runs. The marker is the tested repo's and is read at every collection,
-    so an id whose reference arrived is back by itself.
+    *said* is the prep's output (``awaiting-<i>``: the ids carrying the marker of pair *i*). An id the run names itself
+    (``RunSpec.only``) has no bound. The marker is the tested repo's and is read at every collection, so an id whose
+    reference arrived is back by itself.
     """
-    over = state['prep_job'].get('awaiting_over_s')
-    if over is None:
-        return {}
-    learned, named = state['measured'], set(state['prep_job']['only'] or ())
-    took = {
-        node: max(learned['durations'].get(node, 0.0), learned['floors'].get(node, 0.0))
-        for node in marked
-        if node not in named
-    }
-    return {node: seconds for node, seconds in sorted(took.items()) if seconds > over}
+    named = set(state['prep_job']['only'] or ())
+    found: dict[str, float] = {}
+    for index, (_marker, seconds) in enumerate(state['prep_job'].get('awaiting', ())):
+        for node in parse_ids(said.get(f'awaiting-{index}', '')):
+            if node not in named:
+                found[node] = min(seconds, found.get(node, seconds))
+    return found
+
+
+def set_aside(learned: Mapping[str, float], bounded: Mapping[str, float]) -> dict[str, float]:
+    """``{id: its learned seconds}`` of the *bounded* ids this run does not run: each took over its bound by *learned*.
+
+    What a repo marks so is worth its time only when somebody asks for it. One without a learned time runs up to its
+    bound, and so learns it: cut there it is set aside by the gather, never red and never tried again (integrator
+    ruling 2026-12-30: a map of 486 points ran 4 h in five rounds, judged by nothing). The times are the run's own
+    (``state['measured']``, read once at its submission), never the account's live table: on 2027-01-01 a batch left
+    out two cells of 145 s and 426 s that its plan had priced right, and no record said so.
+    """
+    return {node: learned[node] for node, over in sorted(bounded.items()) if learned.get(node, 0.0) > over}
+
+
+def _known(measured: dict[str, dict[str, float]], bounded: Mapping[str, float]) -> dict[str, float]:
+    """Each id's learned seconds; a *bounded* id that once finished drops its floor from *measured*.
+
+    A kill floors every id of its item, so what a finished run took is the better word, and a floor the gather finds
+    on such an id is then this run's own.
+    """
+    for node in bounded.keys() & measured['durations'].keys():
+        measured['floors'].pop(node, None)
+    return {**measured['floors'], **measured['durations']}
 
 
 def plan_first_round(
@@ -600,8 +618,8 @@ def plan_first_round(
         node: held for node, held in offered.items() if node in present and node not in cells and node not in handed
     }
     cells.update({node: held[0] for node, held in taken.items()})
-    marked = present.intersection(parse_ids(said.get('awaiting', ''))).difference(cells, handed)
-    awaiting = set_aside(state, marked)
+    bounded = {n: s for n, s in bounds_of(state, said).items() if n in present and n not in cells and n not in handed}
+    awaiting = set_aside(_known(state['measured'], bounded), bounded)
     state.update(
         {
             'system': told.get('platform', ''),
@@ -611,7 +629,7 @@ def plan_first_round(
             'prep': {**state['prep'], **parse_times(said['built']), **parse_times(collected)},
             'handed': handed,
             'awaiting': awaiting,
-            'unjudged': sorted(marked.difference(awaiting, state['prep_job']['only'] or ())),
+            'bounded': {node: over for node, over in sorted(bounded.items()) if node not in awaiting},
             'cells': cells,
             'carried': {node: held[1] for node, held in taken.items()},
         }

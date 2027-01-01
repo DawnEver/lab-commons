@@ -18,7 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -58,7 +58,7 @@ from lab_commons.hpc.records import (
     stream_sources,
     write_record,
 )
-from lab_commons.hpc.run import OOM_ROUNDS, RETRIES, NoRoom, load_state, set_aside, submit_run
+from lab_commons.hpc.run import OOM_ROUNDS, RETRIES, NoRoom, bounds_of, load_state, set_aside, submit_run
 from lab_commons.hpc.shards import balance
 from lab_commons.hpc.shell import (
     BUILD_FAILED,
@@ -773,7 +773,7 @@ def _submit(
     fake: FakeRunCluster,
     prep: PrepAsk | None = None,
     *,
-    awaiting: tuple[str, float] | None = None,
+    awaiting: tuple[tuple[str, float], ...] = (),
     **kw: object,
 ) -> dict:
     """*prep*: the declared prep ask, the family default unless the test's grant can only hold a smaller one."""
@@ -2376,17 +2376,35 @@ def test_a_run_whose_every_id_is_carried_writes_its_record_without_a_job() -> No
     assert _gather(fake) == state['record']
 
 
-def _awaiting(learned: dict[str, float], *, only: list[str] | None = None, over: float | None = 300.0) -> dict:
-    state = {'prep_job': {'awaiting_over_s': over, 'only': only}, 'measured': {'durations': learned, 'floors': {}}}
-    return set_aside(state, ['t::long', 't::short', 't::new'])
+def _bounds(*, only: list[str] | None = None, awaiting: Sequence[tuple[str, float]] = (('a', 300.0),)) -> dict:
+    said = {'awaiting-0': 't::long\nt::short\n', 'awaiting-1': 't::long\nt::map\n'}
+    return bounds_of({'prep_job': {'awaiting': awaiting, 'only': only}}, said)
 
 
-def test_a_long_id_awaiting_its_reference_is_set_aside_and_any_other_runs() -> None:
+def test_each_marker_bounds_its_own_ids_and_the_least_bound_holds() -> None:
+    assert _bounds() == {'t::long': 300.0, 't::short': 300.0}
+    both = _bounds(awaiting=(('a', 300.0), ('b', 900.0)))
+    assert both == {'t::long': 300.0, 't::short': 300.0, 't::map': 900.0}
+    assert _bounds(only=['t::long']) == {'t::short': 300.0}, 'named, it runs'
+    assert _bounds(only=['t']) == _bounds(), 'its file named is not the id named'
+    assert _bounds(awaiting=()) == {}, 'a run that sets nothing aside runs all'
+
+
+def test_a_bounded_id_is_set_aside_by_its_own_learned_time_and_any_other_runs() -> None:
     learned = {'t::long': 900.0, 't::short': 20.0, 't::judged': 5000.0}
-    assert _awaiting(learned) == {'t::long': 900.0}, 'a short one runs, and one never timed runs to learn its time'
-    assert _awaiting(learned, only=['t::long']) == {}, 'named, it runs'
-    assert _awaiting(learned, only=['t']) == {'t::long': 900.0}, 'its file named is not the id named'
-    assert _awaiting(learned, over=None) == {}, 'a run that sets nothing aside runs all'
+    bounded = dict.fromkeys(['t::long', 't::short', 't::new'], 300.0)
+    assert set_aside(learned, bounded) == {'t::long': 900.0}, 'a short one runs, and a new one runs to learn its time'
+
+
+def test_a_finished_run_outweighs_the_floor_a_kill_left() -> None:
+    """2027-01-01: a cell of 9 s stood at a floor of 14,400 s, left by the kill of the item it was in."""
+    fake = FakeRunCluster()
+    fake.awaiting = ('tests/a.py::t1', 'tests/a.py::t2')
+    floors = {'tests/a.py::t1': 14400.0, 'tests/a.py::t2': 14400.0}
+    history = {'durations': {'tests/a.py::t1': 9.0}, 'floors': floors}
+    record = _run(fake, awaiting=(('awaits', 300.0),), history=history)
+    assert record['awaiting'] == {'tests/a.py::t2': 14400.0}, 'PLANTED CONTROL: one that never finished is set aside'
+    assert _words(record['cells'])['tests/a.py::t1'] == 'ok', 'it ran, and the gather did not take the old floor'
 
 
 def test_a_set_aside_id_is_never_submitted_and_the_record_counts_it_apart() -> None:
@@ -2394,7 +2412,7 @@ def test_a_set_aside_id_is_never_submitted_and_the_record_counts_it_apart() -> N
     fake.awaiting = ('tests/a.py::t1', 'tests/a.py::t2', 'tests/b.py::t3')
     history = {'durations': {'tests/a.py::t1': 900.0, 'tests/a.py::t2': 900.0}}
     carry = {'tests/a.py::t2': (OK_CELL, A_SHA, A_SHA)}
-    record = _run(fake, awaiting=('awaits', 300.0), history=history, carry=lambda _env: carry)
+    record = _run(fake, awaiting=(('awaits', 300.0),), history=history, carry=lambda _env: carry)
     submitted = {node for item in fake.manifests[0]['items'] for node in item['ids']}
     assert submitted == {'tests/b.py::t3', 'tests/b.py::t4', 'tests/b.py::t5'}
     assert record['awaiting'] == {'tests/a.py::t1': 900.0}
@@ -2406,11 +2424,11 @@ def test_an_untimed_id_awaiting_its_reference_is_cut_at_the_bound_and_set_aside_
     """2026-12-30: a map of 486 points no reference judges ran five rounds, for 4 core hours, and stood unanswered."""
     fake = FakeRunCluster()
     fake.awaiting = ('tests/a.py::t1', 'tests/a.py::t2')
-    state = _submit(fake, awaiting=('awaits', 300.0))
+    state = _submit(fake, awaiting=(('awaits', 300.0),))
     walls = {node: s for item in fake.manifests[0]['items'] for node, s in item['walls'].items()}
     assert walls['tests/a.py::t1'] == 300
     assert walls['tests/b.py::t3'] > 300, 'PLANTED CONTROL: a judged test keeps its wall'
-    assert state['unjudged'] == ['tests/a.py::t1', 'tests/a.py::t2']
+    assert state['bounded'] == {'tests/a.py::t1': 300.0, 'tests/a.py::t2': 300.0}
     streams = fake._streams().splitlines()
     said = [n for n, line in enumerate(streams) if '"tests/a.py::t1"' in line]
     cut = {'id': 'tests/a.py::t1', 'status': 'timeout', 'reason': {'kind': 'timeout', 'text': 'cut'}, 'bound_s': 300.0}
