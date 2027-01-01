@@ -12,6 +12,7 @@ import math
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from lab_commons.graph_layout._held import hold
 from lab_commons.graph_layout._motif import Motif, leg_motifs
 from lab_commons.graph_layout._ordering import arrange_island, causal_ranks, connected_islands, physical_ranks
 from lab_commons.graph_layout._shelves import MAX_ASPECT, pack_bands
@@ -54,13 +55,18 @@ class Net:
 
 @dataclass(frozen=True)
 class Placement:
-    """Box centers, column ranks, the canvas, and the links set aside as feedback."""
+    """Box centers, column ranks, the canvas, and the links set aside as feedback.
+
+    The canvas starts at ``(left, top)``: zero, unless a place set by hand lies before it.
+    """
 
     positions: dict[str, tuple[float, float]]
     ranks: dict[str, int]
     width: float
     height: float
     feedback_edges: tuple[_Link, ...]
+    left: float = 0.0
+    top: float = 0.0
 
 
 def _refuse(message: str) -> None:
@@ -154,6 +160,7 @@ def place_graph(
     margin: float = 32.0,
     band_gap: float = 96.0,
     refine: bool = False,
+    fixed: Mapping[str, tuple[float, float]] | None = None,
 ) -> Placement:
     """Arrange exact identities by physical flow and causal flow in separate bands; deterministic.
 
@@ -161,10 +168,19 @@ def place_graph(
     are ignored ONLY for ranking. ``refine`` searches each island's row order harder; a caller draws both and
     keeps the refined placement only when its ROUTED drawing crosses less (:func:`nets.fewest_crossings`).
     ``gap``, ``margin`` and ``band_gap`` are in the drawing unit. A malformed graph is refused by name.
+
+    ``fixed`` holds the centers set by hand: those boxes stand there, a box in their way moves clear, and every other
+    one stays where it is without them (:mod:`._held`).
     """
     nodes, nets, links = tuple(nodes), tuple(nets), tuple(sorted(set(directed_links)))
     by_key = {node.key: node for node in nodes}
     _validate(nodes, by_key, nets, links, (gap, margin, band_gap))
+    if fixed:
+        if any(key not in by_key or not all(math.isfinite(v) for v in place) for key, place in fixed.items()):
+            _refuse('layout requires finite fixed places of nodes that are there')
+        free = place_graph(nodes, nets, links, gap=gap, margin=margin, band_gap=band_gap, refine=refine)
+        held = hold(free.positions, (free.width, free.height), by_key, fixed, gap=gap, margin=margin)
+        return replace(free, **held._asdict())
     if motifs := leg_motifs(by_key, nets, gap):
         return _place_motifs(nodes, nets, links, motifs, gap=gap, margin=margin, band_gap=band_gap, refine=refine)
     adjacency = _adjacency(by_key, nets, links)
