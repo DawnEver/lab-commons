@@ -381,8 +381,9 @@ def native_lines(builds: Builds, check_log: str) -> list[str]:
         check = shlex.quote(f'{_ACTIVATE}\nexport LAB_CI_NATIVE="$N"\n{builds.native_check}')
         cause = (
             f'is unstamped or stamped for other inputs than this tree (declared check: {builds.native_check}; output '
-            f'{check_log}). Door: fix the declared [tool.lab_commons.hpc] native stamp, or remove the native directory '
-            'so its key is rebuilt and stamped'
+            f'{check_log}). Door: another commit with the same key built it, so name the file that key leaves out in '
+            '[tool.lab_commons.hpc] native = { inputs = [...] }, and this commit builds its own; if it was never '
+            'stamped, fix the declared stamp. Never remove the directory: runs of the other commit read it'
         )
         lines += [
             f'mkdir -p "$(dirname {check_log})"',
