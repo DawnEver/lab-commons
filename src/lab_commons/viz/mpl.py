@@ -60,6 +60,8 @@ _NONINTERACTIVE_BACKENDS: Final = frozenset({'agg', 'pdf', 'ps', 'svg', 'cairo',
 #: cannot resolve is an error, so the absence of a name is the spelling.
 #: The file suffixes an animation is written as, and the matplotlib writer each needs.
 _MOVIES: Final[dict[str, str]] = {'.gif': 'pillow', '.mp4': 'ffmpeg'}
+#: The metadata key a saved vector picture holds its time under, by suffix: left out, so that one picture is one file.
+_TIME_STAMP: Final[dict[str, str]] = {'.svg': 'Date', '.pdf': 'CreationDate'}
 _MPL_PROJECTIONS: Final[dict[str, str | None]] = {'cartesian': None, 'polar': 'polar'}
 
 
@@ -239,6 +241,9 @@ def show_or_save(
     the window is closed, so a figure saved afterwards is one a Ctrl-C at the window never gets.
     Written first, the file is on disk before the caller is handed a window they may kill.
 
+    ONE PICTURE IS ONE FILE: a vector file holds no time of its making and no random id, so a picture
+    of unchanged facts is the same file again and a store or a comparison by content sees it is.
+
     Returns the saved path when a file was written -- INCLUDING when a window was also shown -- and
     ``None`` when there was nothing to write. A show that was asked for and could not happen is not
     reported here: this function returns where the figure went, not whether a window appeared, and
@@ -248,7 +253,10 @@ def show_or_save(
     if out_path is not None:
         out = Path(out_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out, dpi=dpi, bbox_inches='tight')
+        stamp = _TIME_STAMP.get(out.suffix.lower())
+        # an SVG's ids are random unless salted: with one salt they follow the content alone
+        with mpl.rc_context({'svg.hashsalt': 'lab_commons.viz'}):
+            fig.savefig(out, dpi=dpi, bbox_inches='tight', metadata={stamp: None} if stamp else None)
 
     if interactive and is_interactive_backend():
         # `plt.show()` blocks and then the window owns the figure's lifetime, so this branch does

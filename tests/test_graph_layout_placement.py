@@ -59,6 +59,60 @@ def test_placement_is_deterministic_never_overlaps_and_ignores_input_order(seed)
     assert not _overlap(nodes, result.positions)
 
 
+def _chain() -> tuple[list[Node], list[Net]]:
+    nodes = [Node(key, 40, 20, source=key == 'a') for key in 'abcd']
+    return nodes, [Net(f'n{i}', pair) for i, pair in enumerate(pairwise('abcd'))]
+
+
+def test_a_place_set_by_hand_moves_nothing_that_is_not_in_its_way() -> None:
+    nodes, nets = _chain()
+    free = place_graph(nodes, nets)
+    far = (free.positions['c'][0], free.positions['c'][1] + 200.0)
+    held = place_graph(nodes, nets, fixed={'c': far})
+    assert held.positions == {**free.positions, 'c': far}
+    assert (held.left, held.top, held.width) == (0.0, 0.0, free.width)
+    assert held.height == far[1] + 10 + 32
+
+
+def test_a_box_in_the_way_of_a_set_place_moves_a_gap_clear_by_the_shortest_way() -> None:
+    nodes, nets = _chain()
+    free = place_graph(nodes, nets)
+    x, y = free.positions['d']
+    held = place_graph(nodes, nets, fixed={'a': (x + 5.0, y)}, gap=32.0)
+    assert held.positions['a'] == (x + 5.0, y)
+    assert held.positions['d'] in ((x, y - 52.0), (x, y + 52.0)), 'a box is 20 high: 20 + 32 is the shortest way'
+    assert {k: held.positions[k] for k in 'bc'} == {k: free.positions[k] for k in 'bc'}
+    assert not _overlap(nodes, held.positions)
+
+
+def test_a_place_before_the_canvas_moves_its_corner_and_not_the_places() -> None:
+    nodes, nets = _chain()
+    free = place_graph(nodes, nets)
+    held = place_graph(nodes, nets, fixed={'b': (-100.0, -50.0)}, margin=32.0)
+    assert held.positions == {**free.positions, 'b': (-100.0, -50.0)}
+    assert (held.left, held.top) == (-100.0 - 20 - 32, -50.0 - 10 - 32)
+    assert (held.left + held.width, held.top + held.height) == (free.width, free.height)
+
+
+@pytest.mark.parametrize('seed', range(4))
+def test_many_set_places_leave_no_automatic_box_upon_another(seed) -> None:
+    rng = random.Random(seed)  # noqa: S311 -- a reproducible graph, not a secret
+    nodes = [Node(f'n{i}', 40, 30) for i in range(25)]
+    nets = [Net(f'e{i}', tuple(sorted({n.key for n in rng.sample(nodes, 3)}))) for i in range(12)]
+    fixed = {f'n{i}': (100.0 * i, 20.0) for i in range(6)}
+    held = place_graph(nodes, nets, fixed=fixed)
+    assert {key: held.positions[key] for key in fixed} == fixed
+    assert not _overlap(nodes, held.positions)
+    assert held == place_graph(reversed(nodes), reversed(nets), fixed=fixed)
+
+
+@pytest.mark.parametrize('fixed', [{'gone': (0.0, 0.0)}, {'a': (float('nan'), 0.0)}])
+def test_a_set_place_of_no_node_or_no_number_is_refused(fixed) -> None:
+    nodes, nets = _chain()
+    with pytest.raises(ValueError, match='fixed places'):
+        place_graph(nodes, nets, fixed=fixed)
+
+
 def test_feedback_is_layout_metadata_not_removed_connectivity() -> None:
     nodes = [Node(k, 96, 56, 'causal') for k in ('a', 'b', 'c')]
     links = [('a', 'b'), ('b', 'c'), ('c', 'a')]
