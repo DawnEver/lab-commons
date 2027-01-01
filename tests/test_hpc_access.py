@@ -244,8 +244,11 @@ def test_a_budget_carries_its_unit_and_the_old_key_is_refused_with_its_new_line(
         load_grants(bare)
 
 
-def test_a_daily_budget_holds_one_day_beside_the_total() -> None:
-    """The total has room and the day has none: refused naming the day. PLANTED CONTROL: without ``daily`` it passes."""
+def test_a_daily_budget_holds_the_last_24_hours_beside_the_total() -> None:
+    """The total has room and the last 24 hours have none: refused naming them, whatever day it is.
+
+    PLANTED CONTROL: without ``daily`` it passes.
+    """
     asked: list[str] = []
 
     def run(command: str, _stdin: str | None) -> str:
@@ -257,6 +260,7 @@ def test_a_daily_budget_holds_one_day_beside_the_total() -> None:
     today = date(2026, 12, 31)
     charge(run, billed, 30.0, today=today)
     assert len(asked) == 1
-    with pytest.raises(OverBudget, match=r'600 core-h in the day 2026-12-31 has 20\.0 left'):
+    with pytest.raises(OverBudget, match=r'600 core-h in the last 24 hours has 20\.0 left'):
         charge(run, replace(billed, budget=replace(total, daily=600 * 3600)), 30.0, today=today)
-    assert '-S 2026-12-31T00:00:00' in asked[-1]
+    assert '-S 2026-09-01T00:00:00 ' in asked[-2]
+    assert '-S now-24hours ' in asked[-1], 'the last 24 hours of the cluster, not its calendar day'
