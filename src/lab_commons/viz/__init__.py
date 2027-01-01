@@ -1105,9 +1105,9 @@ class Figure(Protocol):
         """PROPOSED. State the size (inches) this figure needs, for one whose panels do not fit the canvas's own.
 
         A figure that states none takes the style's ``figure_size``, grown by the frames the canvas stacks -- but one
-        whose only frame is a 3D one, in the style's default size, which a drawing adapter gives a square page of some
-        1600 pixels a side: a body in space is read by its small parts. Text keeps its size in points. A stated
-        page is the size, whatever is stacked on it. Stated once: a second call replaces the first.
+        whose only frame is a 3D one, in the style's default size, which fills a square page of the style's width. A
+        body of many small parts is given the page it needs here: text keeps its size in points. A stated page is
+        the size, whatever is stacked on it. Stated once: a second call replaces the first.
 
         Raises:
             ValueError: a side that is not positive and finite.
