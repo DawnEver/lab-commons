@@ -374,6 +374,7 @@ def render_script(plan: Plan, config: Config, run_dir: str) -> str:
     worker = f'{python} -m lab_commons.hpc.worker'
     lane = plan.cpus // plan.lanes
     lines = ['#!/bin/bash', *(f'#SBATCH {d}' for d in directives if d), 'set -eo pipefail']
+    lines += [plan.rooted] if plan.rooted else []  # before the run directory's own paths, which begin at the root
     lines += [
         f'M={sh_path(run_dir)}/manifest.json',
         f'TAIL={sh_path(run_dir)}/{failed_tail_name("${SLURM_ARRAY_TASK_ID}")}',

@@ -115,6 +115,8 @@ class Plan:
     comment: str = ''
     #: The grant's compute-node set-up (``module load ...``), run before the job's own; :func:`allocate` stamps it.
     setup: tuple[str, ...] = ()
+    #: The line that says the account's declared root, the first a script runs (:func:`allocate`); ``''``: none.
+    rooted: str = ''
     #: Tasks of this cost the account's headroom holds NOW (:func:`quota_slots` of what is left); ``None`` unread.
     room: int | None = None
     #: The longest wall (minutes) any open candidate granted when planned; ``None`` when one is unbounded or unread.
@@ -483,8 +485,8 @@ def plan_on(
         raise Unplaceable(msg)
     comment = COMMENT_PREFIX + session.name if session else ''
     # A site may start a job without the submitter's environment, so a declared root is said in the job itself.
-    rooted = (f'export LAB_ROOT={shlex.quote(grant.root)}',) if grant.root else ()
-    return replace(plan, comment=comment, setup=(*rooted, *grant.setup), cores_from=unit.source)
+    rooted = f'export LAB_ROOT={shlex.quote(grant.root)}' if grant.root else ''
+    return replace(plan, comment=comment, rooted=rooted, setup=grant.setup, cores_from=unit.source)
 
 
 def allocate(

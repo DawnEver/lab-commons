@@ -22,6 +22,7 @@ from lab_commons.hpc.cluster import Unreachable, failover_runner, render_script
 from lab_commons.hpc.config import Config, Cost, JobSpec, Limits, Policy
 from lab_commons.hpc.grants import DEFAULT_VERIFICATION_CONCURRENT_CORES, Grant, Machine, Session, load_grants
 from lab_commons.hpc.jobs import built_config, plan_job
+from lab_commons.hpc.layout import JOBS
 from lab_commons.hpc.needsets import Vocabulary
 from lab_commons.hpc.plan import Unplaceable, allocate, free_slots, headroom, make_plan, plan_on, spend
 from lab_commons.hpc.shell import (
@@ -405,16 +406,21 @@ def test_a_grants_setup_runs_first_in_every_task(tmp_path: Path) -> None:
     assert lines.index('module load git/2.42.0') < lines.index('source .venv/bin/activate')
 
 
-def test_a_declared_root_is_said_in_the_job_before_the_setup_that_reads_it(tmp_path: Path) -> None:
-    """2026-12-31: a site started jobs without the submitter's environment, so ``$LAB_ROOT`` was unbound."""
+def test_a_declared_root_is_said_in_the_job_before_any_line_that_reads_it(tmp_path: Path) -> None:
+    """2026-12-31: a site started jobs without the submitter's environment, so ``$LAB_ROOT`` was unbound.
+
+    2027-01-01: it was said after the run directory's own paths, so a task looked for its manifest under ``/jobs``.
+    """
     setup = ('export PATH=$LAB_ROOT/bin:$PATH',)
     config = Config(job=JobSpec(name='j'), source=tmp_path / 'h.toml')
     for root, said in (('/work/p/u', True), ('', False)):
         grant = replace(GRANT, root=root, setup=setup)
         _, plan = allocate(10, Cost(seconds=60), [(grant, _snap())], session=WIDE, policy=Policy())
-        lines = render_script(plan, config, '~/r').splitlines()
+        lines = render_script(plan, config, f'{JOBS}/abc/r').splitlines()
         assert ('export LAB_ROOT=/work/p/u' in lines) is said
-        assert not said or lines.index('export LAB_ROOT=/work/p/u') < lines.index(setup[0])
+        reads = [at for at, line in enumerate(lines) if '$LAB_ROOT' in line]
+        assert len(reads) > 1, 'PLANTED CONTROL: the run directory and the setup both read it'
+        assert not said or lines.index('export LAB_ROOT=/work/p/u') < min(reads)
 
 
 def test_the_grant_table_reads_setup() -> None:
