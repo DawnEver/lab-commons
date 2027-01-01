@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from lab_commons.hpc.artifact import DROP_GIT, WRITE_MANIFEST, enter_lines, reuse_lines
+from lab_commons.hpc.artifact import DROP_GIT, STORE_PACK, WRITE_MANIFEST, enter_lines, reuse_lines
 
 SHA = 'c' * 40
 
@@ -123,3 +123,20 @@ def test_a_pack_leaves_the_git_data_of_a_packed_checkout_behind(tmp_path: Path) 
     done = _sh(tmp_path, [f'cd {_msys(tmp_path)}', DROP_GIT])
     assert done.returncode == 0, done.stderr
     assert sorted(path.name for path in library.iterdir()) == ['.gitattributes', 'recipe.toml']
+
+
+def test_two_builds_of_one_commit_leave_one_whole_artifact(tmp_path: Path) -> None:
+    """2026-12-31: both wrote one ``.part``; one could not rename it and the other's tarball unpacked nowhere."""
+    target = tmp_path / 'artifacts' / f'{SHA}.tar.gz'
+    target.parent.mkdir()
+    lines = [f'A={_msys(target)}']
+    for job in ('1', '2'):
+        pack = tmp_path / job / 'pack'
+        pack.mkdir(parents=True)
+        (pack / 'which').write_text(job, encoding='utf-8')
+        own = '\n'.join([f'S={_msys(tmp_path / job)} SLURM_JOB_ID={job}', *STORE_PACK])
+        lines.append(f'( {own}\n) & pids="$pids $!"')
+    both = _sh(tmp_path, [*lines, 'for p in $pids; do wait "$p"; done', 'tar -xzOf "$A" ./which'])
+    assert both.returncode == 0, both.stderr
+    assert both.stdout in {'1', '2'}, 'one of the two, whole'
+    assert [file.name for file in target.parent.iterdir()] == [target.name], 'no part is left behind'

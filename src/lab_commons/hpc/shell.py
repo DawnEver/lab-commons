@@ -19,6 +19,7 @@ from typing import Any, Final
 
 import lab_commons.launch as _door
 from lab_commons.hpc.builds import FULL, INCREMENTAL, ROOT_PLACEHOLDER, Builds, cargo_target
+from lab_commons.hpc.cluster import EXIT_CLEANUP
 from lab_commons.hpc.layout import (
     BIN,
     CACHES,
@@ -132,7 +133,12 @@ ENV: Final = '. .lab-ci/env.sh'
 #: guards a target with ``flock``, which on the cluster's shared filesystem stops no other node (measured on Ada
 #: 2026-12-22): they overwrote each other's outputs, and every cargo part failed in another crate. A tool cache of the
 #: tree, so what clears a finished tree's caches clears it; set by the account's script, so a tree of any kit has it.
-TASK_CARGO_TARGET: Final = 'export CARGO_TARGET_DIR="$PWD/output/cache/cargo/task-$SLURM_ARRAY_TASK_ID"'
+#: A TASK'S TARGET GOES WITH THE TASK: no later task reads it, and kept until its whole run had ended the targets of
+#: five runs filled an account in three hours, 776 to 1050 GB of a 1000 GB quota (Ada, 2026-12-31).
+TASK_CARGO_TARGET: Final = (
+    'export CARGO_TARGET_DIR="$PWD/output/cache/cargo/task-$SLURM_ARRAY_TASK_ID"; LAB_TASK_TARGET="$CARGO_TARGET_DIR"; '
+    f'{EXIT_CLEANUP}="${{{EXIT_CLEANUP}:-:}}; rm -rf \\"\\$LAB_TASK_TARGET\\""'
+)
 #: AN ENTRY PART'S CARGO BUILDS CARRY NO DEBUG INFO. No verdict reads it: a panic names its file and line without it. It
 #: is also what a build script hands the C compiler as ``-g``; on Ada one dependency's assembly failed in each dev
 #: build and passed in the release build of the same tree (2026-12-22). A value the account sets itself stands.

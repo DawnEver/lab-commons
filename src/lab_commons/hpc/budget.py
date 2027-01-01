@@ -12,8 +12,9 @@ A billed Slurm account (``[hpc.clusters.<name>.slurm_accounts.<account>] billed 
   WHOLE, so a running job's elapsed part is counted twice. The bound errs toward refusing, never toward overspending;
 * ``ask``: this submission's tasks x CPUs x wall.
 
-A declared ``daily`` is the same sum over today alone: the jobs that ran today, those still open, and this ask. A job
-that began yesterday counts whole, so this bound errs toward refusing too.
+A declared ``daily`` is the same sum over the last 24 hours, wherever they fall on the calendar: the jobs that ran in
+them, those still open, and this ask. So many cores may run in one hour and none in the next. A job that began before
+them counts whole, so this bound errs toward refusing too. It is the cluster's own clock that is asked.
 
 A billed account with no budget is refused: an undeclared limit is never read as unlimited. A FREE account is
 never charged and never read. Nothing here submits; the callers (:mod:`lab_commons.hpc.jobs`,
@@ -37,6 +38,8 @@ FIELDS: Final = 'State,ReqCPUS,TimelimitRaw,CPUTimeRAW'
 #: States of a job that may still spend.
 _OPEN: Final = frozenset({'PENDING', 'RUNNING', 'REQUEUED', 'RESIZING', 'SUSPENDED', 'CONFIGURING'})
 _HOUR: Final = 3600.0
+#: The start of the last 24 hours, as ``sacct -S`` reads it on the cluster.
+_A_DAY_AGO: Final = 'now-24hours'
 
 
 class OverBudget(ValueError):
@@ -44,7 +47,7 @@ class OverBudget(ValueError):
 
 
 def ledger_command(grant: Grant, *, today: date, since: str = '') -> str:
-    """The ONE ``sacct`` read of *grant*'s login on its Slurm account, its window's (or *since*'s) start to *today*.
+    """The ONE ``sacct`` read of *grant*'s login on its Slurm account, its window's start (or *since*) to *today*.
 
     Parent rows only.
     """
@@ -52,8 +55,8 @@ def ledger_command(grant: Grant, *, today: date, since: str = '') -> str:
     account = shlex.quote(grant.slurm_account)
     user = shlex.quote(grant.user)
     last = min(today, date.fromisoformat(grant.budget.until) - timedelta(days=1))
-    first = since or grant.budget.since
-    return f'sacct -n -P -X -u {user} -A {account} -S {first}T00:00:00 -E {last}T23:59:59 -o {FIELDS}'
+    first = since or f'{grant.budget.since}T00:00:00'
+    return f'sacct -n -P -X -u {user} -A {account} -S {first} -E {last}T23:59:59 -o {FIELDS}'
 
 
 def _number(text: str) -> float:
@@ -113,8 +116,8 @@ def charge(run: Runner, grant: Grant, ask_core_hours: float, *, today: date | No
     window = f'[{budget.since}, {budget.until})'
     _fits(run(ledger_command(grant, today=day), None), grant, ask_core_hours, budget.core_hours, window)
     if budget.daily is not None:
-        spent_today = run(ledger_command(grant, today=day, since=day.isoformat()), None)
-        _fits(spent_today, grant, ask_core_hours, budget.daily / _HOUR, f'the day {day}')
+        lately = run(ledger_command(grant, today=day, since=_A_DAY_AGO), None)
+        _fits(lately, grant, ask_core_hours, budget.daily / _HOUR, 'the last 24 hours')
 
 
 def _fits(ledger: str, grant: Grant, ask_core_hours: float, limit: float, over: str) -> None:
