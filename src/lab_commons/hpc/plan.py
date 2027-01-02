@@ -408,14 +408,16 @@ def headroom(snapshot: Snapshot, *, ceiling: int | None = None) -> int:
     on the user's association, 80 CPU running, 512 CPU pending on ``Priority`` -- the planner had counted all 592 as
     held and refused every submit). Pending work is bounded by the QOS submit room (:meth:`Quota.submit_room`), not
     here. *ceiling* is the grant's concurrent-core ceiling (:attr:`~lab_commons.hpc.grants.Grant.concurrent_cores`;
-    ``None``: none), a ruling on what the caller's jobs HOLD (U-HPC-CONCURRENT): the room is never more than
-    ``ceiling - held``, pending and running alike.
+    ``None``: none), a ruling on what the caller's jobs hold AT ONCE (U-HPC-CONCURRENT): the room is never more than
+    it less what runs and what waits for room. A task its own array's throttle holds back takes no place
+    (:meth:`~lab_commons.hpc.slurm.Snapshot.claimed_cpus`): counted, 26 running cores and 64 of throttled tasks were a
+    full account of 90, and no other run was submitted (2027-01-02: two accounts at a tenth of their cores).
     """
     quota = snapshot.quota.cpus
     running = snapshot.quota.used.get('cpu', 0.0)
     cap = float(sum(node.cpus for node in snapshot.nodes if node.schedulable)) if quota is None else quota - running
     if ceiling is not None:
-        cap = min(cap, ceiling - sum(one.cpus for one in snapshot.usage.values()))
+        cap = min(cap, ceiling - snapshot.claimed_cpus())
     return max(0, math.floor(cap))
 
 
@@ -427,12 +429,13 @@ def no_room(grant: Grant, snapshot: Snapshot, room: int, cpus: int) -> str:
     ceiling = grant.concurrent_cores
     bound = (
         f'concurrent_cores {ceiling} on your running + pending CPU (from {grant.concurrent_cores_source or "nothing"})'
-        if ceiling is not None and ceiling - sum(h.cpus for h in snapshot.usage.values()) < cpus
+        if ceiling is not None and ceiling - snapshot.claimed_cpus() < cpus
         else f'quota {snapshot.quota.cpus} on your running CPU'
     )
     return (
         f'{grant.name}: headroom {room} CPU < {cpus} per item, bound by {bound} '
-        f'(your jobs on account {snapshot.quota.account!r}: running {running:g} CPU, pending {pending:g} CPU; '
+        f'(your jobs on account {snapshot.quota.account!r}: running {running:g} CPU, pending {pending:g} CPU, of them '
+        f'{snapshot.bound_cpus:g} held back by their own array and not counted; '
         f'by session tag, running + pending, untagged = yours without lc:session: {held or "nothing"}); '
         'it waits for your running cores to end, or the ceiling is raised where it comes from; '
         'why each queued shard waits: `python -m lab_commons.hpc status -c <job>`'
@@ -556,7 +559,8 @@ def spend(
 
     Each task is queued under the plan's QOS AND held -- its CPUs and memory under the plan's session tag, as the
     next probe's ``squeue`` reports it -- so the next band sees them PENDING: the QOS submit room and a
-    concurrent-core ceiling are spent, the running quota is not (:func:`headroom`).
+    concurrent-core ceiling are spent, the running quota is not (:func:`headroom`). The ceiling is spent by the tasks
+    the plan's throttle lets start, never by the whole array.
     ezztz 2026-12-01: only the submit room was spent, so every band saw the same CPUs free; held reached 168 of 96.
     """
     tag = stream_of(plan.comment)
@@ -566,6 +570,8 @@ def spend(
         queued = {**snapshot.quota.queued, plan.qos: snapshot.quota.queued.get(plan.qos, 0) + tasks}
         usage = {**snapshot.usage, tag: snapshot.usage.get(tag, Held()) + debit}
         pending = (*snapshot.pending, *([Held(1, float(plan.cpus), float(plan.mem_mb))] * tasks))
-        return replace(snapshot, quota=replace(snapshot.quota, queued=queued), usage=usage, pending=pending)
+        bound = snapshot.bound_cpus + max(0, tasks - plan.throttle) * plan.cpus
+        quota = replace(snapshot.quota, queued=queued)
+        return replace(snapshot, quota=quota, usage=usage, pending=pending, bound_cpus=bound)
 
     return [(g, submitted(s) if g == grant else s) for g, s in snapshots]
