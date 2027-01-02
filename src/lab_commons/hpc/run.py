@@ -196,9 +196,14 @@ def _state_dir(sha: str, part: str) -> str:
 
 
 def save_state(run: Runner, state: dict[str, Any]) -> None:
-    """Write *state* to its run's ``state.json`` on the cluster *run* reaches."""
+    """Write *state* to its run's ``state.json`` on the cluster *run* reaches, whole or not at all.
+
+    It is written beside its name and renamed: a full disk cut two states at 8 MiB, and no tick could read either
+    again (2026-12-31). A write that fails leaves the last whole state.
+    """
     where = _state_dir(state['sha'], state['platform'])
-    run(f'mkdir -p {where} && cat > {where}/state.json', json.dumps(state))
+    new = f'{where}/state.json.new'
+    run(f'mkdir -p {where} && cat > {new} && mv -f {new} {where}/state.json', json.dumps(state))
 
 
 def drop_state(run: Runner, state: Mapping[str, Any]) -> None:
