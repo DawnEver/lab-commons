@@ -13,18 +13,29 @@ from __future__ import annotations
 import heapq
 import math
 from collections.abc import Sequence
+from dataclasses import replace
+from typing import Final
 
 from lab_commons.hpc.config import Policy
 
 __all__ = ['balance', 'one_wave', 'packed_past']
 
 
+#: What a shard is cut to, in minutes, where the queue has room for the tasks: a longer one is the tail of its round.
+#: An aim, never a refusal: past ``longest_shard`` alone is a plan refused.
+AIM_MINUTES: Final = 30.0
+
+
 def _pack(seconds: Sequence[float], low: float, high: float) -> list[tuple[int, int]]:
-    """Consecutive ranges: close a shard once it holds *low* seconds, never let one pass *high* unless alone."""
+    """Consecutive ranges: close a shard once it holds *low* seconds, never let one pass *high* unless alone.
+
+    An item that fills a shard by itself (*low*) gets one to itself: joined to the short ones before it, it started
+    after them, and a round waited hours for its last two tasks of fifty-nine (2027-01-02).
+    """
     shards: list[tuple[int, int]] = []
     start, held = 0, 0.0
     for index, cost in enumerate(seconds):
-        if index > start and (held >= low or held + cost > high):
+        if index > start and (held >= low or cost >= low or held + cost > high):
             shards.append((start, index))
             start, held = index, 0.0
         held += cost
@@ -52,7 +63,8 @@ def balance(
     within a bin the items keep their original order. The refill is kept only when its slowest shard is
     faster than the given one's, else the input comes back unchanged. Measured 2026-10-11: consecutive
     ranges of collection order put the heaviest files of one directory in one shard -- a 72-min shard
-    beside a median of 8, so the round's wall was its straggler.
+    beside a median of 8, so the round's wall was its straggler. Either way the LONGEST shard comes first: the
+    tasks of an array start in order, and one that starts last ends last.
     """
     slowest = max((sum(seconds[a:b]) for a, b in shards), default=0.0)
     bins: list[list[int]] = [[] for _ in shards]
@@ -62,9 +74,9 @@ def balance(
         bins[n].append(index)
         heapq.heappush(loads, (load + seconds[index], n))
     if not bins or max(load for load, _ in loads) >= slowest:
-        return list(range(len(seconds))), tuple(shards)
+        bins = [list(range(a, b)) for a, b in shards]
     order, ranges, start = [], [], 0
-    for members in bins:
+    for members in sorted(bins, key=lambda one: -sum(seconds[i] for i in one)):  # stable: equals keep their order
         order += sorted(members)
         ranges.append((start, start + len(members)))
         start += len(members)
@@ -92,6 +104,15 @@ def packed_past(padded: Sequence[float], shards: Sequence[tuple[int, int]], long
     return max(widened, default=0)
 
 
+def _joined_past(padded: Sequence[float], shards: Sequence[tuple[int, int]], longest: float) -> bool:
+    """Whether a shard of several items runs past *longest* minutes, whatever they are: more tasks would end it sooner.
+
+    Unlike :func:`packed_past`, which a plan is refused on, an item long by itself is no excuse for what stands behind
+    it. Measured 2027-01-02: of a round's 33973 ids 28722 stood in two tasks behind ids with a wall of two hours.
+    """
+    return any(b - a > 1 and sum(padded[a:b]) / 60 > longest for a, b in shards)
+
+
 def one_wave(
     padded: Sequence[float],
     policy: Policy,
@@ -106,11 +127,14 @@ def one_wave(
     under a 21-min wall, so every task was killed at half the time the round itself expected to take.
     A second wave buys nothing a longer wall does not, and the longer wall is what a slow id needs -- up to
     ``longest_shard``: measured 2026-12-25, 66 items of a memory class that runs 4 at once were one 106-min wave, and
-    the whole round was refused at every tick though the queue had room for more, shorter tasks.
+    the whole round was refused at every tick though the queue had room for more, shorter tasks. A wave is cut to
+    :data:`AIM_MINUTES` first: tasks that wait behind others end sooner than one that holds them all.
     """
+    aim = max(policy.shard_minutes_min, min(policy.shard_minutes_max, AIM_MINUTES))
+    aimed = replace(policy, shard_minutes_max=aim)
     cap = at_once if room is None else min(room, at_once)
-    shards = _shards(padded, policy, cap)
+    shards = _shards(padded, aimed, cap)
     broken = ceiling is not None and _wall(padded, shards) > ceiling
-    if broken or packed_past(padded, shards, policy.shard_minutes_max):
-        shards = _shards(padded, policy, room)
+    if broken or _joined_past(padded, shards, aim):
+        shards = _shards(padded, aimed, room)
     return shards, _wall(padded, shards)

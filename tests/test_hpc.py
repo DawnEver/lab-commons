@@ -24,6 +24,7 @@ from lab_commons.hpc.cluster import _completed, render_script, submit, throttle
 from lab_commons.hpc.config import Cluster, Config, Cost, JobSpec, Limits, Policy, load_config
 from lab_commons.hpc.plan import STALL_MINUTES, Unplaceable, free_slots, make_plan, quota_slots
 from lab_commons.hpc.sacct import job_states, shard_states
+from lab_commons.hpc.shards import one_wave
 from lab_commons.hpc.slurm import parse_minutes, parse_records, parse_snapshot, parse_tres
 from lab_commons.width import fits
 
@@ -476,3 +477,19 @@ def test_a_partitions_memory_share_is_read_and_unlimited_is_none() -> None:
     for said, read in (('2586', 2586), ('UNLIMITED', None), ('0', None)):
         text = IDLE_CALLER.replace('@@@ partitions\n', '@@@ partitions\n' + line.format(said) + '\n')
         assert parse_snapshot(text).partitions['p'].mem_per_cpu_mb == read
+
+
+def test_an_item_that_fills_a_shard_gets_one_to_itself_and_a_wave_is_cut_to_half_an_hour() -> None:
+    """2027-01-02: 57 of 59 tasks of a round had ended within 35 minutes, and two ran four hours on."""
+    policy = Policy(safety=1.0)
+    shards, _ = one_wave([60.0, 60.0, 1200.0, 60.0], policy, None, at_once=90, ceiling=None)
+    assert (2, 3) in shards, 'twenty minutes of one item, never behind the short ones before it'
+    many = [120.0] * 120
+    shards, minutes = one_wave(many, policy, 90, at_once=4, ceiling=None)
+    assert minutes <= 30, 'four at once would hold an hour each: the queue has room for more, shorter tasks'
+    behind = [2.0] * 3000 + [7200.0] + [2.0] * 3000
+    shards, _ = one_wave(behind, policy, 400, at_once=2, ceiling=None)
+    assert (3000, 3001) in shards, 'nothing stands behind an item of two hours, though only two tasks run at once'
+    assert max(sum(behind[a:b]) for a, b in shards if b - a > 1) <= 1800
+    _, minutes = one_wave(many, policy, 4, at_once=4, ceiling=None)
+    assert minutes == 60, 'PLANTED CONTROL: no room for more tasks, so the aim gives way and nothing is refused'

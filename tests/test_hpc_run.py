@@ -2174,6 +2174,7 @@ def test_lpt_refills_the_same_shards_so_the_heavy_items_are_not_neighbors() -> N
     assert max(loads) == 170.0, 'LPT: 100 with the three 1 s items, 90 + 80 beside it'
     assert sorted(order) == list(range(6)), 'a permutation: no item lost or doubled'
     balanced = [10.0, 10.0, 10.0, 10.0]
+    assert balance([1.0, 1.0, 9.0], ((0, 2), (2, 3))) == ([2, 0, 1], ((0, 1), (1, 3))), 'the longest starts first'
     assert balance(balanced, ((0, 2), (2, 4))) == ([0, 1, 2, 3], ((0, 2), (2, 4))), (
         'PLANTED CONTROL: a refill no faster than the input keeps the input'
     )
