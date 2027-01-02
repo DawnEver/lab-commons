@@ -2262,6 +2262,22 @@ def test_every_id_carries_a_wall_derived_from_its_measured_duration() -> None:
     assert {s for n, s in walls.items() if n not in history['durations']} == {900}, 'unmeasured: the declared default'
 
 
+def test_no_test_runs_longer_than_the_run_allows_however_often_it_was_killed() -> None:
+    """2027-01-02: six tests had climbed from 2700 s to a wall of two hours, one kill at a time."""
+    history = {'floors': {'tests/a.py::t1': 5400.0}}
+
+    def wall(longest_s: int | None) -> int:
+        fake = FakeRunCluster()
+        spec = RunSpec(sha=SHA, repo_url='u', builds=Builds(install='true', env_key='k1'), longest_s=longest_s)
+        state = _launch(spec, MACHINE, lambda _g: fake, cost=COST, policy=POLICY, history=history)
+        walls = {node: s for item in fake.manifests[0]['items'] for node, s in item['walls'].items()}
+        assert state['item_wall']['ceiling_s'] == (longest_s or 7200)
+        return walls['tests/a.py::t1']
+
+    assert wall(900) == 900
+    assert wall(None) == 7200, 'PLANTED CONTROL: a promotion or a person asks for the long ones'
+
+
 def test_the_run_state_names_the_build_directories_it_runs_in() -> None:
     """Retention ties ``<root>/envs/<key>`` and ``<root>/native/<key>`` to a run only through these keys."""
     builds = Builds(install='true', env_key='k1', native_key='n1')
