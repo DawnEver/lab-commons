@@ -178,6 +178,9 @@ class RunSpec:
     #: ``(marker, seconds)`` pairs: an id carrying *marker* whose learned time is over *seconds* is set aside, not run,
     #: and named in the record's ``awaiting`` (:func:`lab_commons.hpc.run.set_aside`). Empty sets nothing aside.
     awaiting: tuple[tuple[str, float], ...] = ()
+    #: The most seconds any one test of this run may take, under its declared ceiling (:class:`ItemWall`): a round
+    #: nobody asked the long tests of says it. ``None``: the declared ceiling alone.
+    longest_s: int | None = None
 
     def __post_init__(self) -> None:
         """A run is bound to a full commit id, never to a branch name that moves under it."""

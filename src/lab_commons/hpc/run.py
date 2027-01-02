@@ -236,6 +236,19 @@ def planned(state: Mapping[str, Any]) -> Measured:
     return Measured.of(state['measured']).floored(state['priced'])
 
 
+def _round_wall(spec: RunSpec) -> ItemWall:
+    """The per-test wall of a run of *spec*: its declared one, its ceiling no higher than ``RunSpec.longest_s``.
+
+    Measured 2027-01-02: each kill doubles what a test is priced at, so six tests had climbed from 2700 s to the
+    ceiling of two hours, and every round held its other tests for them.
+    """
+    wall = spec.builds.item_wall
+    if spec.longest_s is None:
+        return wall
+    ceiling = min(wall.ceiling_s, spec.longest_s)
+    return replace(wall, ceiling_s=ceiling, floor_s=min(wall.floor_s, ceiling))
+
+
 def item_walls(ids: Sequence[str], state: Mapping[str, Any]) -> dict[str, int]:
     """Each id's wall in seconds: the run's declared :class:`ItemWall` over what the id was MEASURED to take.
 
@@ -447,7 +460,7 @@ def submit_run(
         'stamp': stamp or time.strftime('%Y%m%d-%H%M%S'),
         'scope': spec.scope,
         'timeout_s': spec.timeout_s,
-        'item_wall': asdict(spec.builds.item_wall),
+        'item_wall': asdict(_round_wall(spec)),
         'platform': spec.part,
         'system': '',
         'env': '',
