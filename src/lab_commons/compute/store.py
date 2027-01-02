@@ -31,7 +31,8 @@ a dropped result is regenerable, so its bytes are never kept (runtime-execution 
 lane stores past 100 GB). The removal renames the result out of place first, retrying a foreign handle's Windows
 refusal per :data:`INSTALL_BACKOFF_S`, so a crash never leaves half of it. A later get answers
 the tombstone (a miss with its reason) until a new result is put. Each tombstone opens the next GENERATION and
-first-wins holds per generation, so the re-put after it is a new result, not a non-determinism. The shared tier
+first-wins holds per generation, so the re-put after it is a new result, not a non-determinism; two processes that
+invalidate one result at once both close that generation, by the tombstone that stood first. The shared tier
 carries the tombstones (``bury`` / ``graves``) and posts per generation, and every get, put and invalidate first
 applies the tier's graves this host has not seen -- an invalidation on one host is seen on all.
 
@@ -354,15 +355,26 @@ class ResultStore:
         return len(self.history(unit_hash))
 
     def _bury(self, tombstone: Tombstone) -> None:
-        """Install *tombstone*'s grave (one rename) and free the live result it buries."""
+        """Install *tombstone*'s grave (one rename) and free the live result it buries.
+
+        Another process may bury the same generation at the same moment: it counted the same tombstones. The first one
+        installed stands and this one is dropped, as of two equal results; the result is buried, which was asked.
+        """
+        target = self._graves(tombstone.unit_hash) / str(tombstone.generation)
+        if (target / TOMBSTONE).is_file():  # what lives now is of a later generation, and not this one's to free
+            return
         grave = self.staging()
         durable_write(grave / TOMBSTONE, tombstone.to_bytes())
         live = self.path(tombstone.unit_hash)
         if (live / RECORD).is_file():
             self._evict(live)
-        target = self._graves(tombstone.unit_hash) / str(tombstone.generation)
         target.parent.mkdir(parents=True, exist_ok=True)
-        grave.rename(target)
+        try:
+            grave.rename(target)
+        except OSError:
+            if not (target / TOMBSTONE).is_file():
+                raise
+            shutil.rmtree(grave, ignore_errors=True)
 
     def _sync(self, unit_hash: str) -> None:
         """Apply the shared tier's tombstones for *unit_hash* that this host has not seen."""
@@ -668,6 +680,8 @@ class ResultStore:
         for wait in (*INSTALL_BACKOFF_S, None):
             try:
                 held.rename(gone / 'evicted')
+                break
+            except FileNotFoundError:  # another process moved it out of place first, and removes it
                 break
             except PermissionError as refused:
                 if wait is None:
