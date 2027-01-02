@@ -287,6 +287,21 @@ def test_an_artifacts_build_waits_for_the_job_that_builds_its_native_and_is_wait
     assert _planted(tmp_path, spec, live='903')[1] == '--parsable --dependency=afterany:903 prep.sbatch'
 
 
+def test_a_state_whose_write_is_cut_leaves_the_last_whole_one(tmp_path: Path) -> None:
+    """2026-12-31: a full disk cut two states at 8 MiB, and no tick could read either again."""
+    lines: list[str] = []
+    run_module.save_state(lambda command, _stdin: lines.append(command) or '', {'sha': SHA, 'platform': BASE})
+    bash, env = shutil.which('bash') or 'bash', f'export LAB_ROOT="$PWD"; {lines[0]}'
+    subprocess.run([bash, '-c', env], cwd=tmp_path, input='whole', text=True, encoding='utf-8', check=True)
+    held = tmp_path / 'runs' / SHA / BASE / 'state.json'
+    assert held.read_text(encoding='utf-8') == 'whole'
+    full = env.replace('cat >', 'head -c 2 >', 1).replace('.new &&', '.new && false &&', 1)
+    assert subprocess.run(
+        [bash, '-c', full], cwd=tmp_path, input='next', text=True, encoding='utf-8', check=False
+    ).returncode
+    assert held.read_text(encoding='utf-8') == 'whole'
+
+
 class _Login:
     """The account's login shell as the cron tick sees it: Slurm's queue and accounting, and the job files."""
 

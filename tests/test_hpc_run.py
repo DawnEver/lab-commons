@@ -664,7 +664,7 @@ class FakeRunCluster:
         if command.startswith('squeue -h -j '):
             return self.queue_prep
         if command.endswith('state.json') and 'cat >' in command:
-            self.state = self.states[command.rsplit('cat > ', maxsplit=1)[-1]] = stdin or ''
+            self.state = self.states[command.rsplit(maxsplit=1)[-1]] = stdin or ''
             return ''
         if command.startswith('rm -f ') and command.endswith('/state.json'):
             self.states.pop(command.rsplit(maxsplit=1)[-1], None)
