@@ -134,6 +134,8 @@ def test_facts_written_by_another_process_are_read_when_the_lineage_moves(tmp_pa
     (lineage,) = (store.root / '.facts').iterdir()
     other = _unit('2', rpm=1.0).identity({})
     (lineage / f'{other.key}.json').write_text(other.canonical, encoding='utf-8')
+    later = lineage.stat().st_mtime_ns + 1_000_000_000
+    os.utime(lineage, ns=(later, later))  # a write inside the folder clock's own tick moves nothing (Windows)
     assert store.lookup(_unit('2', rpm=5.0), {}) is None
     assert _lines(store)[-1]['cache.miss.changed'] == ['params.rpm']
 
