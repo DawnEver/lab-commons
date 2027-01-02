@@ -613,14 +613,16 @@ def _upgraded(text: str) -> dict[int, list[dict[str, Any]]]:
     return results
 
 
-def files_of(run: Runner, run_dir: str) -> tuple[int, bool, tuple[int, ...]]:
-    """How many files *run_dir* holds, whether an earlier worker wrote it, and the shards that kept a failed tail."""
+def files_of(run: Runner, run_dir: str) -> tuple[int, bool, tuple[int, ...], int]:
+    """*run_dir*'s file count, whether an earlier worker wrote it, its failed tails' shards, its results' bytes."""
     quoted = sh_path(run_dir)
     out = run(
         f'find {quoted} -type f | wc -l; [ -d {quoted}/results ] && echo earlier; '
         f'for f in {quoted}/{failed_tail_name("*")} {quoted}/{slurm_log_name("*")}; do '
-        '[ -s "$f" ] && f=${f##*-} && echo "failed:${f%.log}"; done; true',
+        '[ -s "$f" ] && f=${f##*-} && echo "failed:${f%.log}"; done; '
+        f'stat -c "bytes:%s" {quoted}/{RESULTS} 2>/dev/null; true',
         None,
     ).split()
     failed = tuple(sorted({int(word[7:]) for word in out[1:] if word.startswith('failed:') and word[7:].isdigit()}))
-    return (int(out[0]) if out else 0), 'earlier' in out[1:], failed
+    held = sum(int(word[6:]) for word in out[1:] if word.startswith('bytes:') and word[6:].isdigit())
+    return (int(out[0]) if out else 0), 'earlier' in out[1:], failed, held

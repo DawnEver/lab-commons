@@ -166,8 +166,8 @@ def _gather(record: dict[str, Any], machine: Machine, reach: Reach, output: Path
     shards = sum(p['shards'] for p in record['placements'])
     failed = sum(not r['ok'] for r in got.results)
     _out(f'{got.returned}/{shards} shards returned, {len(got.results)} items, {failed} item errors')
-    for name in got.silent:
-        _out(f'{name}: did not answer; its shards are not in this result (retry re-places them)')
+    for name, why in got.silent.items():
+        _out(f'{name}: not read, its shards are not in this result: {why}')
     for line in got.earlier:
         _out(f'{line}: written by an earlier worker, one file per shard; read through the upgrade')
     for line in got.over:
