@@ -68,7 +68,21 @@ RULED_SEATS: Final = {'maxwell': 1}
 #: one is WITHHELD (:func:`withheld`, user ruling 2026-11-18), never lent 1. Every
 #: :data:`~lab_commons.compute.toolchecks.CHECKS` row is here or in :data:`NON_VENDOR_CHECKS`.
 VENDOR_TOOLS: Final = frozenset(
-    {'aedt', 'femm', 'fluent', 'jmag', 'lsdyna', 'mapdl', 'matlab', 'maxwell', 'ngspice', 'openfoam', 'plecs', 'simba'}
+    {
+        'aedt',
+        'femm',
+        'fluent',
+        'jmag',
+        'lsdyna',
+        'mapdl',
+        'matlab',
+        'maxwell',
+        'ngspice',
+        'openfoam',
+        'openmagnetics',
+        'plecs',
+        'simba',
+    }
 )
 
 #: Checked tools that are not vendor seats: a runtime or a free pre-processor on a path (FreeCAD, gmsh), never a

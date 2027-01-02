@@ -51,6 +51,23 @@ def test_simba_is_found_in_the_site_packages_its_home_names(tmp_path: Path) -> N
     assert within(tmp_path) == ('declared home', init)
 
 
+def test_openmagnetics_reads_the_site_packages_its_home_names_and_that_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = CHECKS['openmagnetics']
+    assert check.within is not None
+    assert check.within(tmp_path) is None, 'PLANTED CONTROL: no PyOpenMagnetics under the home'
+    bare = _plant(tmp_path / 'bare', 'PyOpenMagnetics/__init__.py')
+    assert check.version(bare) is None, 'PLANTED CONTROL: a package with no dist-info beside it states no version'
+    init = _plant(tmp_path, 'PyOpenMagnetics/__init__.py')
+    assert check.within(tmp_path) == ('declared home', init)
+    monkeypatch.setattr(toolchecks.importlib.metadata, 'version', _never_imported)
+    meta = tmp_path / 'pyopenmagnetics-1.8.0.dist-info' / 'METADATA'  # the wheel's own folder name
+    meta.parent.mkdir()
+    meta.write_text('Metadata-Version: 2.1\nName: PyOpenMagnetics\nVersion: 1.8.0\n', encoding='utf-8')
+    assert check.version(init) == ('package metadata', '1.8.0')
+
+
 def test_a_standard_install_directory_is_searched_newest_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(toolchecks.shutil, 'which', lambda _binary: None)
     monkeypatch.setitem(toolchecks._INSTALL_DIRS, 'plecs', {'windows': (f'{tmp_path.as_posix()}/PLECS*',)})
@@ -114,7 +131,7 @@ def test_simba_reads_the_version_of_the_site_packages_it_resolved(
 
 
 def _never_imported(_name: str) -> str:
-    msg = 'the running interpreter was asked for its simba version'
+    msg = 'the running interpreter was asked for its own version of a package'
     raise AssertionError(msg)
 
 
