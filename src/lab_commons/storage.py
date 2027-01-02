@@ -35,9 +35,9 @@ program needs a short or local path binds it, e.g. ``vendor_jobs = "C:/vj/{repo}
 ``{repo}`` in a root is the repo's name. A bound root is absolute. Layer placement is refused by
 name: ``roots``, ``reach`` and the floor keys belong to one machine, ``remotes`` to the family; a machine file that
 declares no family layer is a render of family + host and carries the family's ``remotes`` inline. A cache is
-bounded by ``free_floor`` (a size, :mod:`lab_commons.quantity`; default :data:`FREE_FLOOR_DEFAULT`; the door is
-:mod:`lab_commons.compute.floor`),
-never a fixed size. Where an account QUOTA binds below the volume (a shared filesystem), ``quota`` names its probe
+bounded by ``free_floor`` (a size, :mod:`lab_commons.quantity`; undeclared, :data:`FREE_FLOOR_DEFAULT` and at most
+:data:`FREE_FLOOR_SHARE` of the volume; the door is :mod:`lab_commons.compute.floor`), never a fixed size.
+Where an account QUOTA binds below the volume (a shared filesystem), ``quota`` names its probe
 and format (:mod:`lab_commons.headroom`) and the floor holds against the smaller of the two. A kind outside
 :data:`KINDS`, a remote the family does not declare, and a reached remote with no ``credentials_file`` are
 refused by name; so are the retired spellings -- a ``secrets`` directory, a list-form ``reach`` (user ruling
@@ -71,6 +71,7 @@ from lab_commons.quantity import QuantityRefused, Renamed, parse, refuse_renamed
 __all__ = [
     'FAMILY_KEYS',
     'FREE_FLOOR_DEFAULT',
+    'FREE_FLOOR_SHARE',
     'KINDS',
     'TABLE',
     'Remote',
@@ -89,6 +90,10 @@ TABLE: Final = 'storage'
 GIB: Final = 1024**3
 #: The free space (bytes) every regenerable cache leaves on its volume when the machine declares none (D54): 50 GiB.
 FREE_FLOOR_DEFAULT: Final = 50 * GIB
+#: The most of its volume an UNDECLARED floor asks. A server of 45 GiB can never keep 50 GiB free: its supervisor was
+#: refused every cycle for over five weeks, so none of its probes ran (measured 2027-01-02). A declared floor is taken
+#: as it is written.
+FREE_FLOOR_SHARE: Final = 0.1
 
 #: Every kind, with its in-tree default relative to the checkout (``None``: the tool's own default,
 #: outside the checkout -- a package cache).
@@ -159,6 +164,8 @@ class Storage:
     roots: Mapping[str, str] = field(default_factory=dict)
     reach: tuple[Remote, ...] = ()
     free_floor: int = FREE_FLOOR_DEFAULT  # bytes
+    #: The most of a volume the floor asks: :data:`FREE_FLOOR_SHARE` of an undeclared one, ``None`` for a declared one.
+    free_floor_share: float | None = FREE_FLOOR_SHARE
     free_floor_files: int | None = None
     quota: Quota | None = None
     #: The family's ``objects``: the ``<remote>:<path>`` lock-named objects live under; ``None``: undeclared.
@@ -173,7 +180,7 @@ class Storage:
 def free_floor(storage: Storage | None = None) -> Floor:
     """What every regenerable cache on this machine leaves free -- bytes, files, and the quota they hold in (D54)."""
     held = storage if storage is not None else declared()
-    return Floor(held.free_floor, held.free_floor_files, held.quota)
+    return Floor(held.free_floor, held.free_floor_files, held.quota, held.free_floor_share)
 
 
 def _table(layer: Mapping[str, Any], where: str) -> dict[str, Any]:
@@ -203,8 +210,9 @@ def declared(machine: Mapping[str, Any] | None = None, family: Mapping[str, Any]
     roots = _roots(local.get('roots', {}))
     reach = _reach(local.get('reach', {}), shared.get('remotes', {}))
     objects = _objects(shared.get('objects'), shared.get('remotes', {}))
+    share = None if 'free_floor' in local else FREE_FLOOR_SHARE
     return Storage(
-        roots, reach, _floor(local), _files(local), _quota(local.get('quota')), objects,
+        roots, reach, _floor(local), share, _files(local), _quota(local.get('quota')), objects,
         objects.partition(':')[0] if objects else None, None if capless else _objects_cap(shared, objects),
     )  # fmt: skip
 

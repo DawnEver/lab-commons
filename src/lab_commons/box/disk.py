@@ -2,7 +2,8 @@
 
 The box admits on cpu, memory, seats and devices; a run also WRITES, and a full volume blocks every session that
 shares it (WS2, 2026-11-01: D: down to 0.1 MB, nothing warned). The bound is the ONE machine floor every cache
-already keeps (:func:`lab_commons.storage.free_floor`, ``[storage] free_floor``, default "50 GiB"; capped by a
+already keeps (:func:`lab_commons.storage.free_floor`, ``[storage] free_floor``, default "50 GiB" and at
+most a tenth of the volume; capped by a
 declared quota, :mod:`lab_commons.headroom`) -- never a second constant.
 
 THE FLOOR IS MEASURED ON THE VOLUME THE RUN WRITES (ruling 2026-12-01, from the family text "a regenerable cache is
@@ -33,14 +34,13 @@ it does, against the one allow-list here, never by string matching at its caller
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
 from lab_commons import config, storage
 from lab_commons.box import reclaimable
-from lab_commons.compute.floor import measure
+from lab_commons.compute.floor import measure, total_bytes
 from lab_commons.headroom import Floor
 
 __all__ = [
@@ -125,11 +125,6 @@ def watermark(floor: int, total: int) -> int:
     return min(WATERMARK * floor, floor + max(total - floor, 0) // 2)
 
 
-def total_bytes(volume: Path) -> int:
-    """The size of *volume*, in bytes."""
-    return shutil.disk_usage(volume).total
-
-
 def _exact(count: int) -> str:
     return f'{count / _GIB:.3f} GiB ({count} bytes)'
 
@@ -141,7 +136,11 @@ def declarer() -> str:
         declared = config.machine().get(storage.TABLE, {}).get('free_floor')
     except OSError, ValueError:
         declared = None
-    said = f'declared {declared!r}' if declared is not None else 'undeclared there, so the default "50 GiB"'
+    said = (
+        f'declared {declared!r}'
+        if declared is not None
+        else 'undeclared there, so the default "50 GiB", at most a tenth of the volume'
+    )
     return f'[{storage.TABLE}] free_floor of the machine file {where} ({said})'
 
 
@@ -179,10 +178,12 @@ def verdict(
     for volume, roles in volumes(writes, device):
         free, files = measure(volume, floor)
         where = f'the volume of {volume} (holding {roles})'
-        if free < floor.bytes or (files is not None and files[1] < files[0]):
+        total = size(volume)
+        need = floor.on(total)
+        if free < need or (files is not None and files[1] < files[0]):
             counted = f', {files[1]} files left of a {files[0]}-file floor' if files else ''
-            return refusal(volume, where, free, floor.bytes, counted=counted, who=declarer()), None
-        mark = watermark(floor.bytes, size(volume))
+            return refusal(volume, where, free, need, counted=counted, who=declarer()), None
+        mark = watermark(need, total)
         if free < mark:
             warnings.append(f'{where} has {_exact(free)} free, under the watermark {_exact(mark)}')
     for volume, roles in volumes({LEDGER: state} if state is not None else {}, device):

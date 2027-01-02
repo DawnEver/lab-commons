@@ -137,7 +137,19 @@ def test_output_root_derives_from_the_storage_binding(tmp_path: Path, monkeypatc
 def test_the_free_floor_defaults_to_fifty_gib_when_a_machine_declares_none() -> None:
     """PLANTED CONTROL for the declared floor below: an undeclared floor is the family default, not unbounded."""
     assert declared({}, {}).free_floor == storage.FREE_FLOOR_DEFAULT == 50 * 1024**3
-    assert storage.free_floor(declared({}, {})) == Floor(50 * 1024**3)
+    assert storage.free_floor(declared({}, {})) == Floor(50 * 1024**3, share=0.1)
+
+
+def test_an_undeclared_floor_never_asks_more_than_a_tenth_of_the_volume() -> None:
+    """Measured 2027-01-02: a 45 GiB server was asked for 50 GiB, so its supervisor was refused every cycle.
+
+    PLANTED CONTROLS: a large volume keeps the whole default, and a declared floor is taken as written.
+    """
+    gib = 1024**3
+    floor = storage.free_floor(declared({}, {}))
+    assert floor.on(45 * gib) == int(4.5 * gib)
+    assert floor.on(2000 * gib) == 50 * gib
+    assert storage.free_floor(declared({'storage': {'free_floor': '50 GiB'}}, {})).on(45 * gib) == 50 * gib
 
 
 def test_a_machine_declares_its_own_free_floor_as_a_size() -> None:

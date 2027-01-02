@@ -32,7 +32,7 @@ from lab_commons.headroom import Floor, read
 if TYPE_CHECKING:
     from _typeshed import SupportsRichComparison
 
-__all__ = ['BelowFloor', 'free_bytes', 'keep', 'measure']
+__all__ = ['BelowFloor', 'free_bytes', 'keep', 'measure', 'total_bytes']
 
 
 class BelowFloor(OSError):
@@ -71,6 +71,11 @@ def free_bytes(volume: Path) -> int:
     return shutil.disk_usage(volume).free
 
 
+def total_bytes(volume: Path) -> int:
+    """The size of the volume holding *volume*, in bytes."""
+    return shutil.disk_usage(volume).total
+
+
 def measure(volume: Path, floor: Floor) -> tuple[int, tuple[int, int] | None]:
     """The free bytes (volume, capped by the quota) and ``(files floor, files left)`` where a quota limits files."""
     free = free_bytes(volume)
@@ -85,8 +90,8 @@ def measure(volume: Path, floor: Floor) -> tuple[int, tuple[int, int] | None]:
     return free, (files_floor, usage.files_left)
 
 
-def _holds(floor: Floor, free: int, files: tuple[int, int] | None) -> bool:
-    return free >= floor.bytes and (files is None or files[1] >= files[0])
+def _holds(need: int, free: int, files: tuple[int, int] | None) -> bool:
+    return free >= need and (files is None or files[1] >= files[0])
 
 
 def keep[Rank: SupportsRichComparison](
@@ -109,20 +114,21 @@ def keep[Rank: SupportsRichComparison](
         QuotaUnreadable: the floor's declared quota could not be read.
 
     """
+    need = floor.bytes if floor.share is None else floor.on(total_bytes(volume))
     free, files = measure(volume, floor)
-    if _holds(floor, free, files):
+    if _holds(need, free, files):
         return []
     gone: list[Path] = []
     entries = sorted(live, key=lambda entry: entry[0])
     for _, path, _ in entries:
-        if _holds(floor, free, files):
+        if _holds(need, free, files):
             return gone
         if path == keep or path in spare:
             continue
         evict(path)
         gone.append(path)
         free, files = measure(volume, floor)
-    if not _holds(floor, free, files):
+    if not _holds(need, free, files):
         protected = tuple(path for _, path, _ in entries if path in spare and path != keep)
-        raise BelowFloor(volume, floor.bytes, free, files, protected)
+        raise BelowFloor(volume, need, free, files, protected)
     return gone

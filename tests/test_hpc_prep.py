@@ -174,11 +174,15 @@ def test_env_ready_and_prep_needed_read_the_keyed_stamps() -> None:
     assert not prep_needed(run, builds)
 
 
-def test_the_prep_asks_the_allocated_plans_partition_and_account() -> None:
-    plan = Plan(
+def _plan() -> Plan:
+    return Plan(
         partitions=('shortq',), qos='q', account='acct', cpus=2, mem_mb=4096, gpus=0, minutes=60,
         shards=((0, 1),), throttle=1, free_slots=1, makespan_minutes=60, setup=('module load git',),
     )  # fmt: skip
+
+
+def test_the_prep_asks_the_allocated_plans_partition_and_account() -> None:
+    plan = _plan()
     script = prep_script(_spec(), plan, name='run-x')
     for directive in ('--partition=shortq', '--account=acct', '--qos=q', '--mem=4096M', '--time=60'):
         assert f'#SBATCH {directive}\n' in script
@@ -243,6 +247,41 @@ def test_two_env_keys_of_one_account_are_never_built_at_once(tmp_path: Path) -> 
     (tmp_path / 'envs' / 'k2' / '.lab-ci-installed').touch()
     third = dataclasses.replace(other, builds=dataclasses.replace(other.builds, native_key='n3'))
     assert _planted(tmp_path, third, live='902')[1] == '--parsable prep.sbatch'
+
+
+def test_an_artifacts_build_waits_for_the_job_that_builds_its_native_and_is_waited_for(tmp_path: Path) -> None:
+    """Ada 2027-01-02: two commits' artifacts of one native key compiled one cargo target on two nodes at once.
+
+    PLANTED CONTROL: a job that builds nothing waits for nobody and is recorded nowhere.
+    """
+    for where in ('envs', 'native', 'jobs/artifact-b'):
+        (tmp_path / where).mkdir(parents=True)
+    spec = _spec()
+    assert _planted(tmp_path, spec, live='')[0] == '902'
+    lines: list[str] = []
+
+    def run(command: str, _stdin: str | None) -> str:
+        lines.append(command)
+        return '903\n'
+
+    def submitted(native_key: str | None) -> str:
+        prep_module._submitted('true', run, _plan(), 'artifact-b', native_key)
+        done = subprocess.run(
+            [shutil.which('bash') or 'bash', '-c', f'export LAB_ROOT="$PWD" PATH="$PWD/stubs:$PATH"; {lines[-1]}'],
+            cwd=tmp_path, capture_output=True, text=True, encoding='utf-8', check=True,
+            env={**os.environ, 'NEXT': '903'},
+        )  # fmt: skip
+        assert done.stdout.strip() == '903'
+        return (tmp_path / 'sbatch.argv').read_text(encoding='utf-8').strip()
+
+    _planted(tmp_path, spec, live='')
+    stub = (tmp_path / 'stubs' / 'squeue').read_text(encoding='utf-8')
+    (tmp_path / 'stubs' / 'squeue').write_text(stub.replace('case "  "', 'case " 902 "'), encoding='utf-8')
+    assert submitted(None) == '--parsable job.sbatch'
+    assert (tmp_path / 'native' / 'n1.prep').read_text(encoding='utf-8').strip() == '902'
+    assert submitted('n1') == '--parsable --dependency=afterany:902 job.sbatch'
+    assert (tmp_path / 'native' / 'n1.prep').read_text(encoding='utf-8').strip() == '903'
+    assert _planted(tmp_path, spec, live='903')[1] == '--parsable --dependency=afterany:903 prep.sbatch'
 
 
 class _Login:
@@ -560,7 +599,7 @@ class _Builds:
             return self.queued
         if command.startswith('squeue -h -j '):
             return f'{self.states.pop(0)}\n'
-        if 'sbatch --parsable job.sbatch' in command:
+        if ' job.sbatch)' in command:
             self.jobs += 1
             return '901\n'
         if command.startswith('cat ') and command.endswith('/job.sbatch 2>/dev/null || true'):

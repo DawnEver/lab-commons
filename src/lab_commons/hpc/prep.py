@@ -34,6 +34,7 @@ import getpass
 import re
 import shlex
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Final
@@ -205,7 +206,7 @@ def prep_script(spec: RunSpec, plan: Plan, *, name: str) -> str:
 
 
 def submit_line(spec: RunSpec) -> str:
-    """The login shell line that ``sbatch``-es *spec*'s prep BEHIND the live preps whose builds it would meet.
+    """The login shell line that ``sbatch``-es *spec*'s prep BEHIND the live jobs whose builds it would meet.
 
     ONE KEY IS BUILT BY ONE JOB AT A TIME: the build's own ``flock`` lives on the shared root and does not stop
     another node (measured on Ada 2026-12-22: ``look locks``; two preps of one commit compiled one cargo target at
@@ -215,19 +216,29 @@ def submit_line(spec: RunSpec) -> str:
     FOR EACH OTHER TOO (:data:`ENV_BUILDS`): uv compiles a git dependency inside the ONE cache's checkout, so two env
     keys on two nodes replaced each other's outputs there (measured 2026-12-22, a dependency's extension module).
     Submits are serial on the login host (:func:`lab_commons.hpc.run.admission`), so a record is never read half-way.
+    A job's ARTIFACT builds the same native in the same cache, so it records and waits alike (:func:`in_job`): two of
+    them compiled one cargo target on two nodes and one lost an rlib the other replaced (Ada, 2027-01-02).
     """
     builds = spec.builds
     keys = [f'{ENVS}/{shlex.quote(builds.env_key)}'] if builds.env_key else []
     keys += [f'{NATIVE}/{shlex.quote(builds.native_key)}'] if builds.native_key else []
     # every env build of the account ends in the shared uv cache: its record is met only while this env is unbuilt
     shared = f'[ -f {keys[0]}/{INSTALLED} ] || S={ENV_BUILDS}; ' if builds.env_key else ''
+    return _behind(prep_dir(spec.sha, spec.part), 'prep.sbatch', keys, shared)
+
+
+def _behind(where: str, batch: str, keys: Sequence[str], shared: str) -> str:
+    """The line ``sbatch``-ing *batch* in *where* behind the last job recorded for each unbuilt one of *keys*.
+
+    *shared* is shell text setting ``$S``, one more record to meet, or nothing. The new job is recorded for each.
+    """
     unbuilt = f'for K in {" ".join(keys)} $S; do [ -f "$K/{INSTALLED}" ] && continue;'
     return (
-        f'( cd {prep_dir(spec.sha, spec.part)} || exit 1; A=; S=; {shared}'
+        f'( cd {where} || exit 1; A=; S=; {shared}'
         f'{unbuilt} J=$(cat "$K.prep" 2>/dev/null); [ -n "$J" ] || continue; '
         '[ -n "$(squeue -h -o %i -j "$J" 2>/dev/null)" ] || continue; '
         'case "$A:" in *":$J:"*) ;; *) A="$A:$J" ;; esac; done; '
-        'J=$(sbatch --parsable ${A:+--dependency=afterany$A} prep.sbatch) || exit 1; J=${J%%;*}; '
+        'J=$(sbatch --parsable ${A:+--dependency=afterany$A} ' + f'{batch}) || exit 1; J=${{J%%;*}}; '
         f'{unbuilt} mkdir -p "${{K%/*}}"; echo "$J" > "$K.prep"; done; echo "$J" )'
     )
 
@@ -356,6 +367,7 @@ def in_job(
     *,
     name: str,
     ask: PrepAsk,
+    native_key: str | None = None,
     queue_s: float = QUEUE_S,
 ) -> str:
     """Run the shell *script* as the ONE Slurm job *name* of *grant* and wait for it; what it printed.
@@ -368,6 +380,9 @@ def in_job(
     never past *grant*'s ceiling, as an environment job is (:func:`submit_env_prep`): a job's artifact was killed at
     64 GiB and every ask of it failed the same way until a person raised the declaration (2026-12-30).
 
+    A script that BUILDS an env names its *native_key* (``''``: it has no native): its job then waits for the jobs
+    building that native or any env of the account, and the next one waits for it (:func:`submit_line`).
+
     Raises:
         PrepUnsatisfiable: no ceiling of *grant* holds *ask*.
         JobUnfinished: it still waits after *queue_s*, or it ended in another way than by itself; its log is named.
@@ -375,7 +390,7 @@ def in_job(
     """
     where = f'{JOBS}/{name}'
     queued = run(f'squeue -h --me -n {shlex.quote(name)} -o %i', None).split()
-    job_id = queued[0] if queued else _submitted(script, run, _planned(run, ask, [grant]), name)
+    job_id = queued[0] if queued else _submitted(script, run, _planned(run, ask, [grant]), name, native_key)
     while True:
         state = _ended(run, job_id, f'Slurm job {job_id} ({name}) of {grant.name}', queue_s)
         said = run(f'cat {where}/job.log 2>/dev/null || true', None)
@@ -394,16 +409,18 @@ def in_job(
         except PrepUnsatisfiable as ceiling:
             msg = f'{msg} -- and twice that memory: {ceiling}'
             raise JobUnfinished(msg) from ceiling
-        job_id = _submitted(script, run, plan, name)
+        job_id = _submitted(script, run, plan, name, native_key)
 
 
-def _submitted(script: str, run: Runner, plan: Plan, name: str) -> str:
+def _submitted(script: str, run: Runner, plan: Plan, name: str, native_key: str | None) -> str:
     """The id of the job *name* running the shell *script* on *plan*, just submitted from its own directory."""
     where = f'{JOBS}/{name}'
     lines = [*_head(plan, name, 'job.log'), 'bash job.sh < /dev/null']
     run(f'{REQUIRE_ROOT} && mkdir -p {where} && cat > {where}/job.sh', script + '\n')
     run(f'cat > {where}/job.sbatch', '\n'.join(lines) + '\n')
-    out = run(f'cd {where} && rm -f job.log && sbatch --parsable job.sbatch', None)
+    run(f'rm -f {where}/job.log', None)
+    keys = [f'{NATIVE}/{shlex.quote(native_key)}'] if native_key else []
+    out = run(_behind(where, 'job.sbatch', keys, '' if native_key is None else f'S={ENV_BUILDS}; '), None)
     job_id = out.strip().split(';')[0]
     if not job_id.isdigit():
         msg = f'sbatch did not return a job id for {name}: {out!r}'
