@@ -61,6 +61,7 @@ from lab_commons.hpc.span import Placement, span
 from lab_commons.hpc.sshgate import patient
 from lab_commons.hpc.topology import Lane, architecture
 from lab_commons.hpc.waiting import parse_waiting, pending_reasons, waiting_command, waiting_lines
+from lab_commons.hpc.worker import RESULTS
 
 __all__ = [
     'Ensure',
@@ -659,8 +660,8 @@ class Gathered:
     results: list[dict[str, Any]]
     #: Shards returned, over every placement that answered.
     returned: int
-    #: Grants that did not answer: their shards are not in :attr:`results`.
-    silent: list[str]
+    #: Each grant whose results were not read, and why: its shards are not in :attr:`results`.
+    silent: dict[str, str]
     #: One line per run directory holding more files than ``[policy] file_budget``: the job FAILS.
     over: list[str]
     #: Run directories an earlier worker wrote, read through the upgrade and not judged by the budget.
@@ -674,16 +675,18 @@ def gather_job(record: dict[str, Any], machine: Machine, reach: Reach, *, budget
 
     A run directory holding more files than *budget* is named in :attr:`Gathered.over`.
     """
-    merged, returned, silent, over, earlier, failed = [], 0, [], [], [], []
+    merged, returned, over, earlier, failed = [], 0, [], [], []
+    silent: dict[str, str] = {}
     for placement in record['placements']:
         grant = grant_of(placement, machine)
-        run, where = reach(grant), placement['run_dir']
+        run, where, size = reach(grant), placement['run_dir'], ''
         try:
+            files, upgraded, tails, held = files_of(run, where)
+            size = f'{where}/{RESULTS} holds {held / 1e6:.0f} MB: '
             results = gather(run, where)
-            files, upgraded, tails = files_of(run, where)
             where = expanded(where, grant.root)  # printed: the absolute path, never the remote shell's $LAB_ROOT
-        except Unreachable:
-            silent.append(placement['grant'])
+        except Unreachable as why:  # after the count answered, the host is there and the read was too long for it
+            silent[placement['grant']] = f'{size}{why}'
             continue
         if upgraded:
             earlier.append(f'{placement["grant"]}: {where}')

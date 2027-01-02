@@ -87,6 +87,7 @@ class _Login:
 
     def __init__(self, name: str, *, up: bool = True, cluster: str = IDLE) -> None:
         self.name, self.up, self.jobs, self.results, self.files = name, up, 0, '', '3'
+        self.slow = False
         self.cluster = cluster
         self.stdin: dict[str, str] = {}
 
@@ -101,10 +102,13 @@ class _Login:
         if 'sbatch' in command:
             self.jobs += 1
             return f'{self.jobs}{len(self.name)}\n'
-        if 'results.jsonl' in command:
-            return self.results + EARLIER
         if 'find ' in command:
             return self.files
+        if 'results.jsonl' in command:
+            if self.slow:
+                msg = f'{self.name} did not answer `cat` within 300 s'
+                raise Unreachable(msg)
+            return self.results + EARLIER
         return ''
 
 
@@ -188,6 +192,15 @@ def test_when_no_grant_can_build_the_refusal_names_each_build_failure(tmp_path: 
     assert FAR.name in str(refused.value)
 
 
+def test_a_results_file_too_long_to_read_is_named_with_its_size(tmp_path: Path) -> None:
+    """2027-01-02: 3.0 GB of results were never read within the bound, and the gather said to check the grant."""
+    machine, logins = _cluster()
+    record = submit_job(_config(tmp_path), list(range(LARGE)), machine, _reach(logins), stamp='t0')
+    logins['far'].files, logins['far'].slow = '3\nbytes:3000000000\n', True
+    why = gather_job(record, machine, _reach(logins), budget=10).silent[FAR.name]
+    assert 'results.jsonl holds 3000 MB: far did not answer `cat` within 300 s' in why
+
+
 def test_gather_merges_the_slices_back_into_batch_order_and_names_a_silent_grant(tmp_path: Path) -> None:
     machine, logins = _cluster()
     reach = _reach(logins)
@@ -197,10 +210,10 @@ def test_gather_merges_the_slices_back_into_batch_order_and_names_a_silent_grant
     logins['far'].results = _lines(('item', '0', {'shard': 0, 'ok': True, 'value': 'f'}), ('shard', '0', _OK))
     got = gather_job(record, machine, reach, budget=10)
     assert [(r['index'], r['value']) for r in got.results] == [(0, 'n'), (cut, 'f')]
-    assert (got.returned, got.silent, got.over) == (2, [], [])
+    assert (got.returned, got.silent, got.over) == (2, {}, [])
     logins['far'].up = False
     got = gather_job(record, machine, reach, budget=10)
-    assert (len(got.results), got.silent) == (1, [FAR.name])
+    assert (len(got.results), got.silent) == (1, {FAR.name: 'ssh could not reach far'})
     assert status_lines(shard_counts(record, machine, reach))[1] == f'{FAR.name}: did not answer'
 
 
@@ -456,7 +469,7 @@ def _wait_cli(monkeypatch: pytest.MonkeyPatch, polls: list[object]) -> tuple[lis
 
     def gather(*_a: object, **_k: object) -> Gathered:
         gathered.append(1)
-        return Gathered([], 2, [], [], [])
+        return Gathered([], 2, {}, [], [])
 
     monkeypatch.setattr(cli, 'load_grants', lambda: Machine(session=None, grants=(NEAR,)))
     monkeypatch.setattr(cli, 'runner_for', lambda _g, *_a: None)

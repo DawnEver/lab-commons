@@ -17,7 +17,7 @@ _RECORD = {'placements': [{'shards': 2}]}
 
 
 def _gathered(monkeypatch: pytest.MonkeyPatch) -> None:
-    got = Gathered(results=[{'index': 0, 'ok': True, 'status': 'ok'}], returned=2, silent=[], over=[], earlier=[])
+    got = Gathered(results=[{'index': 0, 'ok': True, 'status': 'ok'}], returned=2, silent={}, over=[], earlier=[])
     monkeypatch.setattr(hpc_main, 'gather_job', lambda *_a, **_k: got)
 
 
