@@ -285,6 +285,19 @@ def test_no_room_names_what_runs_what_pends_whose_and_the_door() -> None:
     plan_on(GRANT, _snap(pending='16 (null)\n' * 6), 1, Cost(cpus=16, seconds=60), session=None, policy=Policy())
 
 
+def test_a_task_its_own_array_holds_back_takes_no_place_under_the_ceiling() -> None:
+    """2027-01-02: 26 running cores and 64 of throttled tasks were a full account of 90, and nothing was submitted."""
+    shared = '@@@ shared\n' + '1|1G|1|lc:session=ws-a\n' * 90
+
+    def room(reason: str) -> int:
+        waits = f'{IDLE}{shared}@@@ pending\n' + f'1|1G|1|{reason}\n' * 64
+        return headroom(parse_snapshot(waits, 'acct-free'), ceiling=90)
+
+    assert room('JobArrayTaskLimit') == 64
+    assert room('Dependency') == 64
+    assert room('Priority') == 0, 'PLANTED CONTROL: it waits for room, so it takes its place'
+
+
 def test_headroom_is_held_to_the_grants_concurrent_core_ceiling_pending_and_running_alike() -> None:
     assert headroom(_snap(), ceiling=16) == 16, 'the ceiling, not the quota of 96, bounds what runs at once'
     assert headroom(_snap('10 lc:session=ws-a\n'), ceiling=16) == 6, 'every held task counts against the ceiling'
@@ -355,7 +368,10 @@ def test_a_submit_debits_the_headroom_before_the_next_plans() -> None:
     grant, plan = allocate(3, Cost(seconds=60, cpus=8), [(GRANT, _snap())], session=WIDE, policy=Policy())
     after = spend([(GRANT, _snap())], grant, plan, len(plan.shards))
     assert headroom(after[0][1]) == 96, 'a submitted task pends: the running quota is not charged'
-    assert headroom(after[0][1], ceiling=96) == 96 - 8 * len(plan.shards), 'the next plan sees this one held'
+    started = min(len(plan.shards), plan.throttle)
+    assert headroom(after[0][1], ceiling=96) == 96 - 8 * started, 'the next plan sees what this one runs at once'
+    narrow = spend([(GRANT, _snap())], grant, replace(plan, throttle=1), len(plan.shards))
+    assert headroom(narrow[0][1], ceiling=96) == 96 - 8, 'an array held to one task takes one place, not all'
     assert len(after[0][1].pending) == len(plan.shards), 'and pending, as squeue reports it'
     assert after[0][1].usage['ws-a'].tasks == len(plan.shards), 'held under the plan session tag, as squeue reports it'
     assert after[0][1].quota.queued[plan.qos] == len(plan.shards), 'the QOS submit room is spent alike'

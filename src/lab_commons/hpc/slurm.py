@@ -34,6 +34,7 @@ __all__ = [
     'Quota',
     'Snapshot',
     'is_run_job',
+    'parse_bound',
     'parse_inodes',
     'parse_minutes',
     'parse_pending',
@@ -112,7 +113,7 @@ def probe_command(slurm_account: str = '') -> str:
     return (
         f'{PROBE_COMMAND}; echo "@@@ shared"; '
         f'squeue -h --me -r -t PENDING,RUNNING -A {account} -o "%C|%m|%D|%k|%j"; '
-        f'echo "@@@ pending"; squeue -h --me -r -t PENDING -A {account} -o "%C|%m|%D"'
+        f'echo "@@@ pending"; squeue -h --me -r -t PENDING -A {account} -o "%C|%m|%D|%r"'
     )
 
 
@@ -130,11 +131,22 @@ class Held:
 
 
 def parse_pending(text: str) -> tuple[Held, ...]:
-    """``squeue -r -t PENDING -o "%C|%m|%D"`` lines, one :class:`Held` per waiting task."""
+    """``squeue -r -t PENDING -o "%C|%m|%D|%r"`` lines, one :class:`Held` per waiting task."""
     return tuple(
         sum(parse_usage(f'{line}|').values(), Held())
         for line in filter(None, (raw.strip() for raw in text.splitlines()))
     )
+
+
+#: The reasons (``%r``) of a task no free core would start: its array runs all its throttle lets it, or it waits for
+#: another job. Slurm says these of the task itself; every other reason is a wait for room.
+_OWN_BOUND: Final = frozenset({'JobArrayTaskLimit', 'Dependency', 'DependencyNeverSatisfied'})
+
+
+def parse_bound(text: str) -> float:
+    """The CPUs of the waiting tasks (:func:`parse_pending`'s lines) their own array or a dependency holds back."""
+    rows = (line.split('|') for line in filter(None, (raw.strip() for raw in text.splitlines())))
+    return sum(float(row[0]) for row in rows if row[3:4] and row[3] in _OWN_BOUND)
 
 
 def parse_usage(text: str) -> dict[str, Held]:
@@ -297,6 +309,12 @@ class Snapshot:
     inodes_free: int | None = None
     #: Each task the caller has WAITING on the account, pending only; ``()`` unread.
     pending: tuple[Held, ...] = ()
+    #: The CPUs of those waiting tasks no free core would start (:func:`parse_bound`): they take no one's place.
+    bound_cpus: float = 0.0
+
+    def claimed_cpus(self) -> float:
+        """The CPUs the caller's tasks run on or would start on now: what a concurrent-core ceiling counts."""
+        return sum(one.cpus for one in self.usage.values()) - self.bound_cpus
 
 
 def parse_inodes(text: str) -> int | None:
@@ -420,4 +438,5 @@ def parse_snapshot(text: str, account: str = '') -> Snapshot:
         usage=parse_usage(sections.get('shared', '')),
         inodes_free=parse_inodes(sections.get('files', '')),
         pending=parse_pending(sections.get('pending', '')),
+        bound_cpus=parse_bound(sections.get('pending', '')),
     )
