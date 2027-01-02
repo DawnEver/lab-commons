@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from lab_commons import launch
 from lab_commons.compute import store as store_module
 from lab_commons.compute.store import (
     LOOKUPS,
@@ -276,6 +280,44 @@ def test_a_tombstone_makes_a_get_miss_with_its_reason_and_a_reput_records(tmp_pa
     history = store.history(UNIT)
     assert [t.reason for t in history] == ['mesh was too coarse']
     assert history[0].result_hash == first.record.result_hash
+
+
+#: Says that it is ready, reads when to begin, and drops each unit named, one every tenth of a second, at that instant.
+_DROPS = """
+import sys, time
+from pathlib import Path
+from lab_commons.compute.store import ResultStore
+store = ResultStore(Path(sys.argv[1]))
+print('ready', flush=True)
+begun = float(sys.stdin.readline())
+for at, unit in enumerate(sys.argv[2:]):
+    while time.time() < begun + 0.1 * at:
+        pass
+    store.invalidate(unit, 'starts over', host='h1')
+"""
+
+
+def test_processes_that_invalidate_one_result_at_once_all_succeed(tmp_path: Path) -> None:
+    """Each counted the same tombstones and gave its own the same number, so all but the first failed its rename."""
+    store, units = ResultStore(tmp_path / 'store'), [f'{k:02x}' + 'c' * 62 for k in range(8)]
+    for unit in units:
+        store.put_files({'solved.ans': b'old'}, replace(record_for(), unit_hash=unit))
+    line = [sys.executable, '-c', _DROPS, str(store.root), *units]
+    piped = {'stdin': subprocess.PIPE, 'stdout': subprocess.PIPE, 'stderr': subprocess.PIPE, 'text': True}
+    running = [launch.popen(line, **piped) for _ in range(4)]
+    for one in running:
+        one.stdout.readline()
+    begin = f'{time.time() + 0.5}\n'
+    for one in running:
+        one.stdin.write(begin)
+        one.stdin.flush()
+    assert [(one.communicate()[1], one.returncode) for one in running] == [('', 0)] * len(running)
+    for unit in units:
+        assert isinstance(store.get(unit), Tombstone)
+        # one that came after the others found no live result, and its tombstone opens a generation of its own
+        assert [tomb.generation for tomb in store.history(unit)] == list(range(store.generation(unit)))
+        assert store.history(unit)[0].result_hash
+    assert not list((store.root / '.staging').iterdir())
 
 
 def test_a_drop_frees_the_buried_bytes_and_keeps_only_its_tombstone(tmp_path: Path) -> None:
