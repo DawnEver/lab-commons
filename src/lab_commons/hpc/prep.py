@@ -68,6 +68,7 @@ __all__ = [
     'env_prep_name',
     'env_ready',
     'in_job',
+    'native_ready',
     'own_grants',
     'prep_cost',
     'prep_dir',
@@ -299,6 +300,11 @@ def env_ready(run: Runner, env_key: str) -> bool:
     return _installed(run, f'{ENVS}/{shlex.quote(env_key)}')
 
 
+def native_ready(run: Runner, native_key: str) -> bool:
+    """Whether a commit of *native_key* compiles nothing: it has no native (``''``), or its build is stamped."""
+    return not native_key or _installed(run, f'{NATIVE}/{shlex.quote(native_key)}')
+
+
 def prep_needed(run: Runner, builds: Builds) -> bool:
     """Whether a prep for *builds* must BUILD: its env or its native build is not stamped on this account.
 
@@ -307,7 +313,7 @@ def prep_needed(run: Runner, builds: Builds) -> bool:
     """
     if not env_ready(run, builds.env_key):
         return True
-    return bool(builds.native_key) and not _installed(run, f'{NATIVE}/{shlex.quote(builds.native_key)}')
+    return not native_ready(run, builds.native_key)
 
 
 #: Slurm states of a job still in flight (``squeue`` answers for it; ``sacct`` may lag behind).
@@ -413,14 +419,22 @@ def in_job(
 
 
 def _submitted(script: str, run: Runner, plan: Plan, name: str, native_key: str | None) -> str:
-    """The id of the job *name* running the shell *script* on *plan*, just submitted from its own directory."""
+    """The id of the job *name* running the shell *script* on *plan*, just submitted from its own directory.
+
+    The submitting line asks the queue for *name* once more: two callers that both found none seconds ago each
+    submitted one (two artifacts of one commit, 2027-01-02). A job that is ending is none to join.
+    """
     where = f'{JOBS}/{name}'
     lines = [*_head(plan, name, 'job.log'), 'bash job.sh < /dev/null']
     run(f'{REQUIRE_ROOT} && mkdir -p {where} && cat > {where}/job.sh', script + '\n')
     run(f'cat > {where}/job.sbatch', '\n'.join(lines) + '\n')
     run(f'rm -f {where}/job.log', None)
     keys = [f'{NATIVE}/{shlex.quote(native_key)}'] if native_key else []
-    out = run(_behind(where, 'job.sbatch', keys, '' if native_key is None else f'S={ENV_BUILDS}; '), None)
+    line = _behind(where, 'job.sbatch', keys, '' if native_key is None else f'S={ENV_BUILDS}; ')
+    there = f'squeue -h --me -n {shlex.quote(name)} -t PENDING,RUNNING -o %i'
+    out = run(
+        f'( flock 9; J=$({there} | head -n 1); [ -z "$J" ] || {{ echo "$J"; exit 0; }}; {line} ) 9> {where}.lock', None
+    )
     job_id = out.strip().split(';')[0]
     if not job_id.isdigit():
         msg = f'sbatch did not return a job id for {name}: {out!r}'
