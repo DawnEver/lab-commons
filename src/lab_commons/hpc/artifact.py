@@ -224,7 +224,12 @@ def build_artifact(spec: RunSpec, run: Runner, grant: Grant, fmt: str = TARBALL)
     if '@@@ facts' not in built:
         try:
             built = in_job(
-                artifact_script(spec, fmt), run, grant, name=f'artifact-{spec.sha[:12]}', ask=spec.builds.prep
+                artifact_script(spec, fmt),
+                run,
+                grant,
+                name=f'artifact-{spec.sha[:12]}',
+                ask=spec.builds.prep,
+                native_key=spec.builds.native_key,
             )
         except (JobUnfinished, PrepUnsatisfiable) as why:
             msg = f'the artifact for {spec.sha[:12]} is not built: {why}'
