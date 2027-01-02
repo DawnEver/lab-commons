@@ -265,7 +265,7 @@ def test_an_artifacts_build_waits_for_the_job_that_builds_its_native_and_is_wait
         return '903\n'
 
     def submitted(native_key: str | None) -> str:
-        prep_module._submitted('true', run, _plan(), 'artifact-b', native_key)
+        assert prep_module._submitted('true', run, _plan(), 'artifact-b', native_key) == '903'
         done = subprocess.run(
             [shutil.which('bash') or 'bash', '-c', f'export LAB_ROOT="$PWD" PATH="$PWD/stubs:$PATH"; {lines[-1]}'],
             cwd=tmp_path, capture_output=True, text=True, encoding='utf-8', check=True,
@@ -277,6 +277,9 @@ def test_an_artifacts_build_waits_for_the_job_that_builds_its_native_and_is_wait
     _planted(tmp_path, spec, live='')
     stub = (tmp_path / 'stubs' / 'squeue').read_text(encoding='utf-8')
     (tmp_path / 'stubs' / 'squeue').write_text(stub.replace('case "  "', 'case " 902 "'), encoding='utf-8')
+    for tool, body in (('flock', ':'), ('head', 'read -r one || true; echo "$one"')):
+        (tmp_path / 'stubs' / tool).write_text(f'#!/bin/sh\n{body}\n', encoding='utf-8', newline='\n')
+        (tmp_path / 'stubs' / tool).chmod(0o755)
     assert submitted(None) == '--parsable job.sbatch'
     assert (tmp_path / 'native' / 'n1.prep').read_text(encoding='utf-8').strip() == '902'
     assert submitted('n1') == '--parsable --dependency=afterany:902 job.sbatch'
@@ -586,12 +589,17 @@ class _Builds:
     """A login host that holds no artifact yet and runs one job through *states*; ``jobs`` counts the submissions."""
 
     def __init__(
-        self, *states: str, log: str = '@@@ facts\nartifact=/r/artifacts/x.tar.gz\n', queued: str = ''
+        self,
+        *states: str,
+        log: str = '@@@ facts\nartifact=/r/artifacts/x.tar.gz\n',
+        queued: str = '',
+        native: bool = False,
     ) -> None:
         self.states, self.log, self.queued = list(states), log, queued
         self.probe = FakeRunCluster()
         self.sent: list[tuple[str, str | None]] = []
         self.jobs = 0
+        self.native = native
 
     def __call__(self, command: str, stdin: str | None = None) -> str:
         self.sent.append((command, stdin))
@@ -606,7 +614,9 @@ class _Builds:
             return next((text for sent, text in reversed(self.sent) if text and sent.endswith('/job.sbatch')), '')
         if command.endswith('/job.log 2>/dev/null || true'):
             return self.log
-        return '' if 'A=' in command or 'cat >' in command else self.probe(command, stdin)
+        silent = 'A=' in command or 'cat >' in command
+        stamped = self.native and '/native/' in command and not silent
+        return '' if silent else 'yes' if stamped else self.probe(command, stdin)
 
 
 def _artifact(login: _Builds, monkeypatch: pytest.MonkeyPatch) -> str:
@@ -656,6 +666,16 @@ def test_an_artifact_job_that_waits_or_dies_is_said_with_its_cause(monkeypatch: 
 def _asked(login: _Builds) -> list[str]:
     heads = [text or '' for command, text in login.sent if command.endswith('/job.sbatch') and text]
     return [line for head in heads for line in head.splitlines() if line.startswith('#SBATCH --mem=')]
+
+
+def test_an_artifact_whose_native_stands_asks_a_packs_memory_and_still_grows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2027-01-02: 64 GiB asked for a job that used 4.6 waited for the account's memory limit, and cases behind it."""
+    packs = _Builds('COMPLETED', native=True)
+    assert _artifact(packs, monkeypatch) == '/r/artifacts/x.tar.gz'
+    assert _asked(packs) == ['#SBATCH --mem=16384M']
+    grows = _Builds('OUT_OF_MEMORY', 'COMPLETED', native=True)
+    assert _artifact(grows, monkeypatch) == '/r/artifacts/x.tar.gz'
+    assert _asked(grows) == ['#SBATCH --mem=16384M', '#SBATCH --mem=32768M']
 
 
 def test_an_artifact_job_killed_for_memory_asks_twice_as_much_up_to_a_bound(monkeypatch: pytest.MonkeyPatch) -> None:

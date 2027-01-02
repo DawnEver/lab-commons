@@ -265,6 +265,16 @@ def nap(inputs: Mapping[str, Any], work: Path) -> None:
     (work / 'out').write_text(inputs['tag'], encoding='utf-8')
 
 
+#: Two units that run at once meet here; one that runs alone waits until the barrier breaks, and fails.
+TOGETHER = threading.Barrier(2)
+
+
+def meet(inputs: Mapping[str, Any], work: Path) -> None:
+    """Returns only once another unit is inside it too: the overlap is proved, not timed."""
+    TOGETHER.wait(timeout=20.0)
+    (work / 'out').write_text(inputs['tag'], encoding='utf-8')
+
+
 #: The interrupt's handshake with its sibling: no sleep decides who is running when run() returns.
 SIBLING_HOLDS = threading.Event()
 SIBLING_MAY_END = threading.Event()
@@ -301,13 +311,12 @@ def test_ready_units_the_ledger_admits_run_at_once(tmp_path: Path, monkeypatch: 
     SPANS.clear()
     ex = ledger_executor(tmp_path, monkeypatch, {})
     graph = Graph(
-        {'a': unit('nap', tag='a'), 'b': unit('nap', tag='b'), 'c': unit('nap', tag='c', x=Output('a', 'out'))}
+        {'a': unit('meet', tag='a'), 'b': unit('meet', tag='b'), 'c': unit('nap', tag='c', x=Output('a', 'out'))}
     )
-    got = ex.run(graph)
+    got = ex.run(graph)  # THE CHECK: two independent admissible units are inside `meet` at one time, or both fail
     assert {o.state for o in got.values()} == {RAN}
     assert list(got) == ['a', 'b', 'c']  # outcomes in graph order, whatever order they finished in
-    assert _overlap('a', 'b')  # THE CHECK: two independent admissible units overlap in time
-    assert SPANS['c'][0] >= SPANS['a'][1]  # PLANTED: a dependent waits for its input
+    assert 'c' in SPANS  # a dependent of a met unit runs after it: it reads its output
     assert holdings() == []
 
 
@@ -317,9 +326,9 @@ def test_one_seat_serializes_two_seat_units(tmp_path: Path, monkeypatch: pytest.
     graph = Graph({'a': unit('nap', demand=seat, tag='a'), 'b': unit('nap', demand=seat, tag='b')})
     assert {o.state for o in ledger_executor(tmp_path, monkeypatch, {'jmag': 1}).run(graph).values()} == {RAN}
     assert not _overlap('a', 'b')  # the ledger, not a pool size, bounds a vendor's concurrency
-    SPANS.clear()
-    ledger_executor(tmp_path / 'two', monkeypatch, {'jmag': 2}).run(graph)
-    assert _overlap('a', 'b')  # PLANTED: two seats admit both
+    both = Graph({'a': unit('meet', demand=seat, tag='a'), 'b': unit('meet', demand=seat, tag='b')})
+    two = ledger_executor(tmp_path / 'two', monkeypatch, {'jmag': 2}).run(both)
+    assert {o.state for o in two.values()} == {RAN}  # PLANTED: two seats admit both
 
 
 def test_a_failure_stops_only_its_subtree_while_a_sibling_runs(tmp_path: Path) -> None:

@@ -40,11 +40,12 @@ files, before it runs anything (:func:`enter_lines`); a build reuses an existing
 from __future__ import annotations
 
 import shlex
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
 from lab_commons.hpc.cluster import EXIT_CLEANUP, Runner
 from lab_commons.hpc.layout import ARTIFACTS, REQUIRE_ROOT, UV_CACHE
-from lab_commons.hpc.prep import JobUnfinished, PrepUnsatisfiable, in_job
+from lab_commons.hpc.prep import JobUnfinished, PrepUnsatisfiable, in_job, native_ready
 from lab_commons.hpc.shell import (
     BUILD_FAILED,
     RunSpec,
@@ -57,7 +58,7 @@ from lab_commons.hpc.shell import (
 from lab_commons.hpc.tree import NotSubmitted, fetch
 
 if TYPE_CHECKING:
-    from lab_commons.hpc.builds import Builds
+    from lab_commons.hpc.builds import Builds, PrepAsk
     from lab_commons.hpc.grants import Grant
 
 __all__ = [
@@ -208,6 +209,19 @@ def _pythonpath(builds: Builds, tree: str, native: str) -> str:
     )
 
 
+#: The memory an artifact's job asks when its native stands: it installs an environment and packs it. Measured 4.6 GiB
+#: (2027-01-02), where the declared 64 GiB, a whole native compile's, waited hours for an account's memory limit.
+PACK_MEM_GB: Final = 16.0
+
+
+def _ask(spec: RunSpec, run: Runner) -> PrepAsk:
+    """What *spec*'s artifact job asks: the declared build's, or :data:`PACK_MEM_GB` when nothing is to compile."""
+    declared = spec.builds.prep
+    if not native_ready(run, spec.builds.native_key):
+        return declared
+    return replace(declared, mem_gb=min(declared.mem_gb, PACK_MEM_GB))
+
+
 def build_artifact(spec: RunSpec, run: Runner, grant: Grant, fmt: str = TARBALL) -> str:
     """Make *spec*'s commit's artifact exist on *grant*'s home; the path of its one file.
 
@@ -228,7 +242,7 @@ def build_artifact(spec: RunSpec, run: Runner, grant: Grant, fmt: str = TARBALL)
                 run,
                 grant,
                 name=f'artifact-{spec.sha[:12]}',
-                ask=spec.builds.prep,
+                ask=_ask(spec, run),
                 native_key=spec.builds.native_key,
             )
         except (JobUnfinished, PrepUnsatisfiable) as why:
