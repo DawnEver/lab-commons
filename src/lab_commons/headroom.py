@@ -45,12 +45,18 @@ class Quota:
 class Floor:
     """What every regenerable cache leaves free: *bytes*, and *files* where a quota limits them.
 
-    *files* ``None`` with a file-limited quota keeps 1% of that limit. *quota* ``None``: the volume alone.
+    *files* ``None`` with a file-limited quota keeps 1% of that limit. *quota* ``None``: the volume alone. *share* is
+    the most of a volume's size the floor may ask (:meth:`on`); ``None``: *bytes* whatever the volume.
     """
 
     bytes: int
     files: int | None = None
     quota: Quota | None = None
+    share: float | None = None
+
+    def on(self, total: int) -> int:
+        """The bytes a volume of *total* bytes keeps free."""
+        return self.bytes if self.share is None else min(self.bytes, int(self.share * total))
 
 
 @dataclass(frozen=True)

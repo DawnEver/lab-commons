@@ -167,7 +167,7 @@ def test_a_machine_declares_its_quota_and_files_floor() -> None:
     held = declared(
         {'storage': {'quota': {'probe': ['quota', '-w'], 'format': 'quota-w'}, 'free_floor_files': 5000}}, {}
     )
-    assert storage.free_floor(held) == Floor(50 * 1024**3, 5000, LINUX)
+    assert storage.free_floor(held) == Floor(50 * 1024**3, 5000, LINUX, share=0.1)
 
 
 @pytest.mark.parametrize(
